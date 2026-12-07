@@ -7,6 +7,7 @@ pages, settings file and remote releases on its own Cloudflare R2 bucket.
     cardvision cdn plan    --catalog C --images DIR [--data-file F] [--page F] [--config F] [--offline]
     cardvision cdn publish --catalog C --images DIR [--data-file F] [--page F] [--config F] [--dry-run]
     cardvision cdn publish --config F [--catalog C]      # config.json only; --catalog when it points at a derived set
+                   [--allow-settings-change REASON]     # a file behind the live one: a rollback, a deliberate switch
     cardvision cdn verify  [--samples N] [--catalog C]   # --catalog: also check a derived set live settings point at is complete
     cardvision cdn publish-geo --dir PACKED --expect-sha256 SHA [--dry-run] [--fix-metadata]
     cardvision cdn verify-geo  --dir PACKED --expect-sha256 SHA
@@ -16,7 +17,7 @@ pages, settings file and remote releases on its own Cloudflare R2 bucket.
     cardvision cdn publish-release --release DIR --min-version X [--max-version Y] [--legal DIR]
                    [--geometric FILE --geo-manifest-sha256 SHA] [--data-file F]
                    [--config F [--set-pointer] [--catalog C]] [--verdict-r F --verdict-n F | --no-refresh-gate REASON]
-                   [--sessions] [--fix-metadata] [--dry-run]
+                   [--allow-settings-change REASON] [--sessions] [--fix-metadata] [--dry-run]
     cardvision cdn verify-release-live [--candidate ID | --config-url U] [--expect-id ID] [--sessions]
 
 Each takes ``--cdn-config FILE``, the product's ``cdn/cdn.config.json`` (``cardvision.cdn.config``;
@@ -36,6 +37,13 @@ nothing is overwritten. ``--sessions``
 also starts both ONNX Runtime sessions of the release in Node: use it whenever the detector or
 recognizer differs from what installs run. A refusal exits 3 and writes nothing; a failure after
 the first upload exits 1. Publishing needs the ``cdn`` extra (boto3).
+
+A settings file is compared with the live ``config.json`` first, a dry run too: ``publish
+--config`` refuses one whose ``release`` block differs from the live one, and both it and
+``publish-release --config`` refuse one that drops or changes a live data file's entry (other
+than to the file the run publishes) or turns off a live ``namesOnly``. Card updates change the
+live file on their own, so start from a fresh copy of it; a rollback or a deliberate switch passes
+``--allow-settings-change "<reason>"``, which is logged.
 
 This module only describes the command; the work is imported when it runs.
 """
@@ -100,6 +108,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-refresh-gate", metavar="REASON",
                         help="publish-release, in place of the verdicts: why this release is not a gated card "
                              "refresh (a first release, new models); logged")
+    parser.add_argument("--allow-settings-change", metavar="REASON",
+                        help="publish/publish-release --config: allow a settings file that is behind the live config.json "
+                             "(another release block, a live data file dropped or changed, a live namesOnly turned off): "
+                             "a rollback or a deliberate switch; the reason is logged")
     parser.add_argument("--sessions", action="store_true", help="also start the ONNX Runtime sessions in Node (a new model)")
     parser.add_argument("--candidate", help="verify-release-live: a release id on the CDN, without a pointer")
     parser.add_argument("--config-url", help="verify-release-live: read the pointer from this config.json")
