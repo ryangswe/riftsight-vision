@@ -33,7 +33,7 @@ from typing import Callable, Optional, Sequence
 
 from cardvision.cdn.art import Plan, catalog_art_paths, catalog_card_ids, execute, make_plan, print_plan, read_live_index, scan_images
 from cardvision.cdn import config as _config
-from cardvision.cdn.config import CONFIG_KEY, CdnConfig, Refused
+from cardvision.cdn.config import CONFIG_KEY, RESERVED_FIELDS, CdnConfig, Refused
 from cardvision.cdn.derived import derived_switch_problem, plan_derived, read_live_derived, uses_derived
 from cardvision.cdn.geo import check_release_geometric
 from cardvision.cdn.node import NodeCheck, node_check
@@ -114,17 +114,25 @@ def planned_config(product: CdnConfig, args, block: dict, data_files: Sequence[D
 _UNREAD = object()
 
 
-def read_live_config(product: CdnConfig, public_base: str, get: Optional[Get] = None) -> tuple[int, Optional[dict]]:
-    """The live config.json: (HTTP status, the file when it is a JSON object, else None)."""
+LiveConfig = tuple[int, Optional[dict], str]
+
+
+def read_live_config(product: CdnConfig, public_base: str, get: Optional[Get] = None) -> LiveConfig:
+    """The live config.json: (HTTP status, the file when it is a JSON object else None, the fetch's
+    error text when there is one). A fetch that raises is refused (nothing has been written)."""
     get = get or product_get(product)
-    status, _, body = get(f"{public_base}/{CONFIG_KEY}?{cache_bust()}")
+    try:
+        status, headers, body = get(f"{public_base}/{CONFIG_KEY}?{cache_bust()}")
+    except Exception as e:  # noqa: BLE001 - any failure to read means the file cannot be compared
+        raise Refused(f"the live config.json cannot be read ({type(e).__name__}: {e}); nothing written") from e
+    note = str((headers or {}).get("x-error") or "")
     if status != 200:
-        return status, None
+        return status, None, note
     try:
         doc = json.loads(body)
     except ValueError:
-        return status, None
-    return status, doc if isinstance(doc, dict) else None
+        return status, None, note
+    return status, doc if isinstance(doc, dict) else None, note
 
 
 def read_live_release(product: CdnConfig, public_base: str, get: Optional[Get] = None) -> Optional[dict]:
@@ -205,7 +213,7 @@ SETTINGS_FLAG = "--allow-settings-change"
 
 def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional[bytes], data_files: Sequence[DataFile] = (),
                        get: Optional[Get] = None, check_release: bool = True,
-                       live_config: Optional[tuple[int, Optional[dict]]] = None) -> Optional[str]:
+                       live_config: Optional[LiveConfig] = None) -> Optional[str]:
     """A config.json about to replace the live one: why it may not, or None. Card updates change the
     live file on their own (``publish-release --set-pointer`` writes the pointer and the data
     files' entries), and a product's own copy of it catches up only later, so a copy can be behind.
@@ -213,18 +221,19 @@ def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional
     language's card details, say) or undo an emergency ``namesOnly``. So: the file's ``release``
     block must equal the live one (not checked for ``publish-release``, which sets it); every data
     file the live file names must be named, by the same entry or by the file this run publishes
-    (new ones may be added); and a live ``namesOnly: true`` must stay on. A rollback or a deliberate
+    (new ones may be added), including a kind this cdn.config.json does not declare (a checkout
+    that is behind has an old cdn.config.json too); and a live ``namesOnly: true`` must stay on. A rollback or a deliberate
     switch passes ``--allow-settings-change "<reason>"``. No live file (HTTP 404), or one that is
     not a JSON object, has nothing to keep, so it passes. `live_config` is ``read_live_config``'s
     answer when the caller has read it already."""
     if cfg_bytes is None:
         return None
-    status, live = live_config or read_live_config(product, public_base, get)
+    status, live, note = live_config or read_live_config(product, public_base, get)
     if status == 404:
         return None
     if status != 200:
-        return (f"could not read the live config.json to compare with (HTTP {status}); try again, or pass "
-                f'{SETTINGS_FLAG} "<reason>"')
+        return (f"could not read the live config.json to compare with (HTTP {status}{', ' + note if note else ''}); "
+                f'try again, or pass {SETTINGS_FLAG} "<reason>"')
     if live is None:
         return None
     cfg = json.loads(cfg_bytes)
@@ -240,14 +249,21 @@ def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional
         else:
             problems.append(f"it names release {mine}, but the live file names {theirs}")
     published = {d.kind.name: d.entry for d in data_files}
-    for kind in product.data_files:
-        entry = live.get(kind.name)
+    declared = [k.name for k in product.data_files]
+    # A live data-file entry this cdn.config.json does not declare: the checkout is behind the product.
+    undeclared = sorted(k for k, v in live.items() if k not in RESERVED_FIELDS and k not in declared and is_data_entry(v))
+    for kind in declared + undeclared:
+        entry = live.get(kind)
         if not entry:
             continue
-        if not cfg.get(kind.name):
-            problems.append(f"it drops the live {kind.name} entry ({entry.get('path') if isinstance(entry, dict) else entry})")
-        elif cfg[kind.name] != entry and cfg[kind.name] != published.get(kind.name):
-            problems.append(f"it changes the live {kind.name} entry to a file this run does not publish")
+        if not is_data_entry(entry):
+            problems.append(f"the live {kind} entry is not a data-file entry ({json.dumps(entry)[:80]}); look at the live file")
+            continue
+        extra = ", which this cdn.config.json does not declare (is this checkout behind?)" if kind in undeclared else ""
+        if not cfg.get(kind):
+            problems.append(f"it drops the live {kind} entry ({entry['path']}){extra}")
+        elif cfg[kind] != entry and cfg[kind] != published.get(kind):
+            problems.append(f"it changes the live {kind} entry to a file this run does not publish{extra}")
     if live.get("namesOnly") is True and cfg.get("namesOnly") is not True:
         problems.append("it turns off the live namesOnly switch")
     if not problems:
@@ -257,11 +273,18 @@ def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional
             f'your copy up to date first (for a rollback or a deliberate switch, pass {SETTINGS_FLAG} "<reason>")')
 
 
+def is_data_entry(value: object) -> bool:
+    """A settings field shaped like a data-file entry: {"path": str, "sha256": str, ...}."""
+    return isinstance(value, dict) and isinstance(value.get("path"), str) and isinstance(value.get("sha256"), str)
+
+
 def settings_change_reason(args) -> Optional[str]:
     """The reason given with --allow-settings-change, checked, or None when it was not given."""
     reason = getattr(args, "allow_settings_change", None)
     if reason is None:
         return None
+    if getattr(args, "command", None) == "plan":
+        raise Refused(f"{SETTINGS_FLAG} is for publish and publish-release (plan writes nothing)")
     if not getattr(args, "config", None):
         raise Refused(f"{SETTINGS_FLAG} goes with --config (it allows a settings file that differs from the live one)")
     if not reason.strip() or any(not ch.isprintable() for ch in reason):
@@ -271,7 +294,7 @@ def settings_change_reason(args) -> Optional[str]:
 
 def settings_guard(product: CdnConfig, args, public_base: str, cfg_bytes: Optional[bytes], data_files: Sequence[DataFile],
                    get: Optional[Get], log: Callable[[str], None], check_release: bool,
-                   live_config: Optional[tuple[int, Optional[dict]]] = None) -> None:
+                   live_config: Optional[LiveConfig] = None) -> None:
     """Run ``live_settings_gate``: refuse, or with --allow-settings-change log what it lets through."""
     reason = settings_change_reason(args)
     if cfg_bytes is None:
@@ -282,6 +305,23 @@ def settings_guard(product: CdnConfig, args, public_base: str, cfg_bytes: Option
         raise Refused(problem + "; nothing written")
     if reason is not None:
         log(f"settings change allowed ({reason}): " + (problem or "the file does not differ from the live one where it is checked"))
+
+
+def settings_recheck(product: CdnConfig, args, public_base: str, cfg_bytes: bytes, data_files: Sequence[DataFile],
+                     get: Optional[Get], log: Callable[[str], None], check_release: bool) -> bool:
+    """Just before config.json is written, after the uploads it follows: the live file again, since
+    another run may have changed it meanwhile. True when config.json must not be written (logged).
+    With --allow-settings-change the differences were accepted, so it is not read again."""
+    if settings_change_reason(args) is not None:
+        return False
+    try:
+        problem = live_settings_gate(product, public_base, cfg_bytes, data_files, get=get, check_release=check_release)
+    except Refused as e:
+        problem = str(e)
+    if problem:
+        log(f"the live config.json changed during this run: {problem}; config.json NOT written")
+        return True
+    return False
 
 
 VERDICT_GATES = (("R", "verdict_r", "--verdict-r"), ("N", "verdict_n", "--verdict-n"))
@@ -519,6 +559,8 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
     if config is None:
         log("no --config: the release folder is published; the pointer is not moved")
         return 0
+    if settings_recheck(product, args, t.public_base, config, data_files, get, log, check_release=False):
+        return 1
     if args.set_pointer:
         Path(args.config).write_bytes(config)
         log(f"{args.config}: release" + (" and " + ", ".join(d.kind.name for d in data_files) if data_files else "") + " set")
@@ -658,4 +700,11 @@ def plan_or_publish(product: CdnConfig, args, t: Target, s3=None, get: Optional[
         print("config: config.json" + (", uploaded last" if config is not None else " not uploaded (no --config)"))
     if args.command == "plan" or getattr(args, "dry_run", False):
         return 0
+    if config is not None and (plan or data_files or page is not None):
+        # The files config.json follows first, then the live file again: another run may have changed it meanwhile.
+        if execute(product, s3, t.bucket, plan, None, data_files=data_files, page=page, log=log):
+            return 1
+        if settings_recheck(product, args, t.public_base, config, data_files, get, log, check_release=True):
+            return 1
+        return 1 if execute(product, s3, t.bucket, None, config, log=log) else 0
     return 1 if execute(product, s3, t.bucket, plan, config, data_files=data_files, page=page, log=log) else 0

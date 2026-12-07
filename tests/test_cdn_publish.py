@@ -1135,3 +1135,90 @@ def test_the_command_line_takes_the_override(setup, monkeypatch, capsys):
     args = parser.parse_args(["publish", "--config", str(stale), "--allow-settings-change", "drop Japanese (test)"])
     assert commands.run(args) == 0 and s3.put_keys == [CONFIG_KEY]
     assert "settings change allowed (drop Japanese (test))" in capsys.readouterr().out
+
+
+def test_a_live_data_file_this_checkout_does_not_declare_is_kept(tmp_path):
+    """A checkout that is behind has an old cdn.config.json too: a data file the live settings name
+    is kept even when this product config does not declare its kind."""
+    from cardvision.cdn.publish import live_settings_gate
+    p = product(PANEL_CONFIG, tmp_path)  # declares `details` only
+    gate = lambda cfg, live=LIVE: live_settings_gate(p, BASE, json.dumps(cfg).encode(), get=live_is(live))
+    msg = gate({k: v for k, v in LIVE.items() if k != "detailsJa"})
+    assert f"drops the live detailsJa entry ({JA['path']}), which this cdn.config.json does not declare" in msg
+    assert "does not declare" in gate(LIVE | {"detailsJa": EN})
+    assert gate(LIVE) is None, "kept as it is: passes"
+    assert gate(CFG | {"release": NEW, "details": EN}, live=LIVE | {"update": {"path": "x", "sha256": "y"}, "other": 1}) is not None
+    assert gate(CFG | {"release": NEW, "details": EN, "detailsJa": JA},
+                live=LIVE | {"update": {"path": "x", "sha256": "y"}, "other": {"a": 1}}) is None, \
+        "a reserved field or a field of another shape is not a data file"
+
+
+def test_a_live_file_that_cannot_be_judged_says_why(tmp_path):
+    from cardvision.cdn.publish import live_settings_gate
+    p = product(TWO_KINDS, tmp_path)
+    cfg = json.dumps(LIVE).encode()
+    assert "the live details entry is not a data-file entry" in live_settings_gate(p, BASE, cfg, get=live_is(LIVE | {"details": "x"}))
+    down = lambda url, **k: (0, {"x-error": "URLError: no route"}, b"")
+    assert "(HTTP 0, URLError: no route)" in live_settings_gate(p, BASE, cfg, get=down)
+
+    def boom(url, **k):
+        raise RuntimeError("socket")
+    with pytest.raises(Refused, match=r"cannot be read \(RuntimeError: socket\); nothing written"):
+        live_settings_gate(p, BASE, cfg, get=boom)
+
+
+def test_plan_does_not_take_the_override(setup):
+    p = product(TWO_KINDS, setup.tmp)
+    setup.cfg_file.write_text(json.dumps(LIVE))
+    with pytest.raises(Refused, match="is for publish and publish-release"):
+        plan_or_publish(p, publish_args(command="plan", config=str(setup.cfg_file), allow_settings_change="x"), TGT,
+                        s3=FakeS3(), get=live_is(LIVE))
+
+
+def test_a_settings_change_during_the_uploads_stops_before_config_json(tmp_path, setup):
+    """The live file is read again just before config.json: a pointer another run moved while this
+    one uploaded is not moved back."""
+    moved = LIVE | {"release": OLD}
+    reads = []
+
+    def get(url, **k):
+        if url.split("?")[0].endswith(CONFIG_KEY):
+            reads.append(url)
+            return live_is(LIVE if len(reads) == 1 else moved)(url)
+        return live_is(LIVE)(url)
+    p = product(TWO_KINDS, tmp_path)
+    mine = load_data_file(p, details_file(tmp_path, {"2": []}))
+    cfg_file = tmp_path / "current.json"
+    cfg_file.write_text(json.dumps(LIVE | {"details": mine.entry}))
+    s3, logged = FakeS3(), []
+    args = publish_args(config=str(cfg_file), data_files=[str(tmp_path / mine.key.rsplit("/", 1)[1])])
+    assert plan_or_publish(p, args, TGT, s3=s3, get=get, pointer_check=lambda b, r: None, log=logged.append) == 1
+    assert s3.put_keys == [mine.key] and len(reads) == 2, "the data file went out, config.json did not"
+    assert any("changed during this run" in line and "config.json NOT written" in line for line in logged)
+    reads.clear()
+    s3 = FakeS3()
+    assert plan_or_publish(p, args, TGT, s3=s3, get=live_is(LIVE), pointer_check=lambda b, r: None, log=quiet) == 0
+    assert s3.put_keys == [mine.key, CONFIG_KEY], "unchanged: config.json last"
+
+    # publish-release: the folder, then the live file again, then config.json
+    setup.cfg_file.write_text(json.dumps(LIVE))
+    flipped = {"now": False}
+    live_then = lambda url, **k: live_is(LIVE | {"namesOnly": True} if flipped["now"] else LIVE)(url)  # an emergency stop meanwhile
+    s3, logged = FakeS3(), []
+    args = SimpleNamespace(**{**vars(setup.args), "set_pointer": True, "dry_run": False})
+    assert publish_release(p, args, TGT, s3=s3, node=node_ok, log=logged.append, get=live_then,
+                           runtimes=same_models(setup.refs), verify_after=lambda b, s: 0,
+                           verify_live=lambda *a, **k: (flipped.update(now=True), 0)[1]) == 1
+    assert CONFIG_KEY not in s3.put_keys and json.loads(setup.cfg_file.read_text()) == LIVE, "neither config written"
+    assert any("changed during this run" in line for line in logged)
+
+
+def test_publish_release_replaces_a_live_entry_with_the_file_it_publishes(setup):
+    p = product(TWO_KINDS, setup.tmp)
+    setup.cfg_file.write_text(json.dumps(LIVE))
+    newer = details_file(setup.tmp, {"3": []})
+    s3 = FakeS3()
+    args = SimpleNamespace(**{**vars(setup.args), "set_pointer": True, "dry_run": False, "data_files": [str(newer)]})
+    assert pr(p, args, s3, setup.refs, get=live_is(LIVE), verify_live=lambda *a, **k: 0) == 0
+    out = json.loads(s3.objects[CONFIG_KEY]["Body"])
+    assert out["details"]["path"] == f"data/{newer.name}" and out["detailsJa"] == JA and out["release"]["id"] == RID

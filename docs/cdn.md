@@ -199,7 +199,8 @@ cardvision cdn verify --env-file .env
 - `publish --config config.json` alone publishes the settings file, for a switch such as
   `namesOnly: true` or `primary: null`. Start from a fresh copy of the live file, since card
   updates change it on the host (see [Safety checks](#safety-checks)):
-  `curl -s https://<host>/config.json -o live.json`, edit that, and publish it.
+  `curl -s "https://<host>/config.json?cb=$RANDOM" -o live.json` (the query skips the cache),
+  edit that, and publish it.
 - A replaced image reaches viewers within a day (`max-age=86400`), or at once after a cache
   purge.
 
@@ -446,16 +447,22 @@ JSON. With a geometric pointer it also checks `geometric.json` and its index's b
   and a product's own copy of it catches up only later. Publishing a copy that is behind would
   move installs back to an older release, drop or roll back a data file, or undo an emergency
   `namesOnly`. So before anything is written, a dry run too, the file is compared with the live
-  one, read once with a cache-busting query:
-  - `publish --config`: its `release` block must equal the live one;
+  one (read with a cache-busting query; `publish` reads it once for this and the pointer checks):
+  - `publish --config`: its `release` block must equal the live one, so a pointer move by
+    `publish --config`, forward or back, passes the override below;
   - `publish --config` and `publish-release --config` (with or without `--set-pointer`): every
     data file the live file names must still be named, by the same entry or by the file this run
-    publishes (new kinds may be added), and a live `namesOnly: true` must stay on.
+    publishes (new kinds may be added), and a live `namesOnly: true` must stay on. A live field
+    shaped like a data-file entry (`path` and `sha256`) counts even when this `cdn.config.json`
+    does not declare its kind, since a checkout that is behind has an old one too.
   `publish-release` sets the pointer itself, so its `release` block is not compared. A host with
-  no `config.json` yet (HTTP 404), or one that is not a JSON object, passes; one that cannot be
-  read is refused. A rollback or a deliberate switch passes `--allow-settings-change "REASON"`:
-  the reason must be one line of printable text, and the log prints it with what the check would
-  have refused.
+  no `config.json` yet (HTTP 404) passes, and so does a `publish` over one that is not a JSON
+  object; one that cannot be read is refused. When files go out before `config.json` (pictures,
+  data files, a page, a release folder), the live file is read again just before `config.json`
+  is written: if another run changed it meanwhile so that this file is now behind, `config.json`
+  is not written and the run exits 1. A rollback or a deliberate switch passes
+  `--allow-settings-change "REASON"`: the reason must be one line of printable text, and the log
+  prints it with what the check would have refused.
 - **Upload order:** pictures, then their index, then data files and pages, then `config.json`.
   Within a release folder: pinned and legal files, then `geometric.json`, then `release.json`.
   A failure stops the run before anything that depends on it.
