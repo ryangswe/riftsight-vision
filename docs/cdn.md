@@ -452,7 +452,8 @@ JSON. With a geometric pointer it also checks `geometric.json` and its index's b
     `publish --config`, forward or back, passes the override below;
   - `publish --config` and `publish-release --config` (with or without `--set-pointer`): every
     data file the live file names must still be named, by the same entry or by the file this run
-    publishes (new kinds may be added), and a live `namesOnly: true` must stay on. A live field
+    publishes (new kinds may be added), and a live `namesOnly: true` must stay on, as must a live
+    `geometric: false` (the geometric stage switched off). A live field
     shaped like a data-file entry (`path` and `sha256`) counts even when this `cdn.config.json`
     does not declare its kind, since a checkout that is behind has an old one too.
   `publish-release` sets the pointer itself, so its `release` block is not compared. A host with

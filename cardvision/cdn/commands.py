@@ -41,7 +41,7 @@ the first upload exits 1. Publishing needs the ``cdn`` extra (boto3).
 A settings file is compared with the live ``config.json`` first, a dry run too: ``publish
 --config`` refuses one whose ``release`` block differs from the live one, and both it and
 ``publish-release --config`` refuse one that drops or changes a live data file's entry (other
-than to the file the run publishes) or turns off a live ``namesOnly``. Card updates change the
+than to the file the run publishes) or undoes a live ``namesOnly: true`` or ``geometric: false``. Card updates change the
 live file on their own, so start from a fresh copy of it; a rollback or a deliberate switch passes
 ``--allow-settings-change "<reason>"``, which is logged.
 
@@ -110,7 +110,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "refresh (a first release, new models); logged")
     parser.add_argument("--allow-settings-change", metavar="REASON",
                         help="publish/publish-release --config: allow a settings file that is behind the live config.json "
-                             "(another release block, a live data file dropped or changed, a live namesOnly turned off): "
+                             "(another release block, a live data file dropped or changed, a live namesOnly or "
+                             "geometric: false undone): "
                              "a rollback or a deliberate switch; the reason is logged")
     parser.add_argument("--sessions", action="store_true", help="also start the ONNX Runtime sessions in Node (a new model)")
     parser.add_argument("--candidate", help="verify-release-live: a release id on the CDN, without a pointer")
