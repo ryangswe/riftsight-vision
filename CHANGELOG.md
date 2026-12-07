@@ -9,6 +9,23 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-07
+
+A WebAssembly-only build of the browser runtime, Python 3.14, four more hover browser test
+checks with a timings baseline, a store check on every pull request, and a check that keeps
+`cardvision cdn` from publishing a settings file that is behind the live one. The browser
+runtime's source is unchanged (the new build is made from the same source), no model, release
+document or recognizer decision changes, and the contract's `PROTOCOL_VERSION` stays 2. Changes
+that may need action:
+
+- `cardvision cdn publish --config` and `publish-release --config` refuse a settings file that is
+  behind the live `config.json`. Publish from a fresh copy of the live file; a rollback now passes
+  `--allow-settings-change "REASON"` (see Changed).
+- `vendor --harness` copies the harness's declarations too. When a product next vendors, it removes
+  `@ts-expect-error` from those imports and drops any `--unmanaged` rule that names one of the new
+  files (see Changed).
+- The lock files move to NumPy 2.3.2, and Python 3.14 installs ONNX Runtime 1.24.1.
+
 ### Added
 
 - A WebAssembly-only build of the browser runtime, `dist/wasm/`: `cardvision.js` and `worker.js`
@@ -2092,7 +2109,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.14.1...v0.15.0
 [0.15.0rc1]: https://github.com/ryangswe/riftsight-vision/compare/v0.14.1...v0.15.0rc1
 [0.14.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.14.0...v0.14.1
