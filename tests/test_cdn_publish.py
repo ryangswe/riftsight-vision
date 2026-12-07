@@ -1222,3 +1222,35 @@ def test_publish_release_replaces_a_live_entry_with_the_file_it_publishes(setup)
     assert pr(p, args, s3, setup.refs, get=live_is(LIVE), verify_live=lambda *a, **k: 0) == 0
     out = json.loads(s3.objects[CONFIG_KEY]["Body"])
     assert out["details"]["path"] == f"data/{newer.name}" and out["detailsJa"] == JA and out["release"]["id"] == RID
+
+
+def test_a_failed_upload_before_config_json_still_stops_it(tmp_path):
+    p = product(TWO_KINDS, tmp_path)
+    mine = load_data_file(p, details_file(tmp_path, {"4": []}))
+    cfg_file = tmp_path / "current.json"
+    cfg_file.write_text(json.dumps(LIVE | {"details": mine.entry}))
+    s3 = FakeS3(fail=[mine.key])
+    args = publish_args(config=str(cfg_file), data_files=[str(tmp_path / mine.key.rsplit("/", 1)[1])])
+    assert plan_or_publish(p, args, TGT, s3=s3, get=live_is(LIVE), pointer_check=lambda b, r: None, log=quiet) == 1
+    assert CONFIG_KEY not in s3.put_keys
+
+
+def test_the_override_is_not_undone_by_the_reread_before_config_json(setup):
+    """With --allow-settings-change the differences were accepted: the read just before config.json
+    does not refuse them again (a rollback with a data file, or any publish-release)."""
+    p = product(TWO_KINDS, setup.tmp)
+    stale = LIVE | {"detailsJa": None}
+    setup.cfg_file.write_text(json.dumps(stale))
+    s3 = FakeS3()
+    args = SimpleNamespace(**{**vars(setup.args), "set_pointer": True, "dry_run": False,
+                              "allow_settings_change": "drop Japanese on purpose (test)"})
+    assert pr(p, args, s3, setup.refs, get=live_is(LIVE), verify_live=lambda *a, **k: 0) == 0
+    assert json.loads(s3.objects[CONFIG_KEY]["Body"])["detailsJa"] is None
+    mine = load_data_file(p, details_file(setup.tmp, {"5": []}))
+    cfg_file = setup.tmp / "rollback.json"
+    cfg_file.write_text(json.dumps(stale | {"release": OLD, "details": mine.entry}))
+    s3 = FakeS3()
+    args = publish_args(config=str(cfg_file), data_files=[str(setup.tmp / mine.key.rsplit("/", 1)[1])],
+                        allow_settings_change="roll back (test)")
+    assert plan_or_publish(p, args, TGT, s3=s3, get=live_is(LIVE), pointer_check=lambda b, r: None, log=quiet) == 0
+    assert s3.put_keys == [mine.key, CONFIG_KEY]

@@ -460,7 +460,8 @@ JSON. With a geometric pointer it also checks `geometric.json` and its index's b
   object; one that cannot be read is refused. When files go out before `config.json` (pictures,
   data files, a page, a release folder), the live file is read again just before `config.json`
   is written: if another run changed it meanwhile so that this file is now behind, `config.json`
-  is not written and the run exits 1. A rollback or a deliberate switch passes
+  is not written and the run exits 1 (not with `--allow-settings-change`, whose differences were
+  accepted). A rollback or a deliberate switch passes
   `--allow-settings-change "REASON"`: the reason must be one line of printable text, and the log
   prints it with what the check would have refused.
 - **Upload order:** pictures, then their index, then data files and pages, then `config.json`.
