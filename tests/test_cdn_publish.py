@@ -37,6 +37,19 @@ def extension_ids(monkeypatch):
         monkeypatch.setenv(f"{product_config['envPrefix']}_EXTENSION_IDS", "e" * 32)
 
 
+@pytest.fixture(autouse=True)
+def no_live_settings(monkeypatch):
+    """A call that injects no `get` meets a CDN with no live config.json (HTTP 404), which the
+    settings gate passes; any other fetch without an injected `get` still fails (no_urlopen)."""
+    from cardvision.cdn import publish as publish_mod
+    real = publish_mod.product_get
+
+    def fake(p):
+        inner = real(p)
+        return lambda url, **k: (404, {}, b"") if url.split("?")[0].endswith("/" + CONFIG_KEY) else inner(url, **k)
+    monkeypatch.setattr(publish_mod, "product_get", fake)
+
+
 def no_pointer(url, **k):
     """A live CDN whose config.json has no release pointer and nothing else."""
     return (200, {}, json.dumps(CFG).encode()) if url.split("?")[0].endswith(CONFIG_KEY) else (404, {}, b"")
@@ -480,9 +493,12 @@ def test_publish_config_runs_both_gates_even_in_a_dry_run(setup, data_cdn, capsy
         plan_or_publish(p, publish_args(config=str(cfg_file), dry_run=True), TGT, s3=s3, get=data_cdn.cdn,
                         pointer_check=lambda base, rel: (checked.append(rel), "release x: does not verify")[1])
     assert checked and not s3.puts
-    assert plan_or_publish(p, publish_args(config=str(cfg_file), dry_run=True), TGT, s3=s3, get=data_cdn.cdn,
-                           pointer_check=lambda base, rel: None) == 0 and not s3.puts
-    assert plan_or_publish(p, publish_args(config=str(cfg_file)), TGT, s3=s3, get=data_cdn.cdn,
+    with pytest.raises(Exception, match=f"names release {RID}, but the live file names none"):
+        plan_or_publish(p, publish_args(config=str(cfg_file), dry_run=True), TGT, s3=s3, get=data_cdn.cdn,
+                        pointer_check=lambda base, rel: None)
+    assert plan_or_publish(p, publish_args(config=str(cfg_file), dry_run=True, allow_settings_change="the first pointer (test)"), TGT, s3=s3, get=data_cdn.cdn,
+                           pointer_check=lambda base, rel: None, log=quiet) == 0 and not s3.puts
+    assert plan_or_publish(p, publish_args(config=str(cfg_file), allow_settings_change="the first pointer (test)"), TGT, s3=s3, get=data_cdn.cdn,
                            pointer_check=lambda base, rel: None, log=quiet) == 0
     assert s3.put_keys == [CONFIG_KEY] and s3.objects[CONFIG_KEY]["Body"] == cfg_file.read_bytes(), "the file's own bytes"
 
@@ -529,8 +545,10 @@ def test_publish_data_file_page_and_config(setup):
     page = setup.tmp / "privacy.html"
     page.write_bytes(b"<!doctype html><p>policy</p>")
     s3 = FakeS3()
+    only_settings = lambda url, **k: ((404, {}, b"") if url.split("?")[0].endswith(CONFIG_KEY)
+                                      else pytest.fail("the gate fetched for the file this run publishes"))
     assert plan_or_publish(p, publish_args(config=str(cfg_file), data_files=[str(details)], page=str(page)), TGT, s3=s3,
-                           get=lambda *a, **k: pytest.fail("the gate fetched for the file this run publishes"), log=quiet) == 0
+                           get=only_settings, log=quiet) == 0
     assert s3.put_keys == [d.key, "privacy.html", CONFIG_KEY]
     other = setup.tmp / "c2.json"
     other.write_text(json.dumps(CFG))
@@ -580,7 +598,8 @@ def move(setup):
     cfg_file.write_text(json.dumps(CFG | {"release": block}))
 
     def call(s3, dry_run=False, get=no_pointer, log=quiet):
-        return plan_or_publish(p, publish_args(config=str(cfg_file), dry_run=dry_run), TGT, s3=s3, get=get,
+        return plan_or_publish(p, publish_args(config=str(cfg_file), dry_run=dry_run, allow_settings_change="a rollback (test)"),
+                               TGT, s3=s3, get=get,
                                pointer_check=lambda base, rel: None, log=log)
     return SimpleNamespace(p=p, block=block, call=call, cfg_file=cfg_file)
 
@@ -722,7 +741,7 @@ def test_a_pointer_move_reads_the_live_config_once(setup, move, gate, monkeypatc
     def counting(url, **k):
         urls.append(url)
         return gate.off(url, **k)
-    args = publish_args(config=str(move.cfg_file), dry_run=True)
+    args = publish_args(config=str(move.cfg_file), dry_run=True, allow_settings_change="a rollback (test)")
     assert plan_or_publish(move.p, args, TGT, s3=FakeS3(), get=counting, log=quiet) == 0
     assert sum(CONFIG_KEY in u for u in urls) == 1 and any(gate.ptr["path"] in u for u in urls), "the default pointer gate ran"
 
@@ -958,3 +977,161 @@ def test_publish_release_catalog_without_a_derived_set_in_the_settings_is_refuse
     w = derived_world(setup.tmp)
     with pytest.raises(Refused, match="--catalog on publish-release"):
         release_run(setup, w, setup.cfg_file, FakeS3(), catalog=w.catalog)
+
+
+# ------------------------------------------------------------ the live-settings gate (a copy behind the live file)
+
+TWO_KINDS = {**PANEL_CONFIG, "dataFiles": {
+    "details": PANEL_CONFIG["dataFiles"]["details"],
+    "detailsJa": {**PANEL_CONFIG["dataFiles"]["details"], "namePattern": "details-ja-<sha8>.json"}}}
+OLD = {"id": "f" * 16, "path": f"{PREFIX}{'f' * 16}/release.json", "sha256": "1" * 64, "minimumExtensionVersion": "0.3.0"}
+NEW = {"id": "e" * 16, "path": f"{PREFIX}{'e' * 16}/release.json", "sha256": "2" * 64, "minimumExtensionVersion": "0.3.0"}
+EN_BYTES = json.dumps({"schemaVersion": 1, "cards": {"1": ["en"]}}).encode()
+JA_BYTES = json.dumps({"schemaVersion": 1, "cards": {"1": ["ja"]}}).encode()
+EN = {"path": f"data/details-{hashlib.sha256(EN_BYTES).hexdigest()[:8]}.json", "sha256": hashlib.sha256(EN_BYTES).hexdigest()}
+JA = {"path": f"data/details-ja-{hashlib.sha256(JA_BYTES).hexdigest()[:8]}.json", "sha256": hashlib.sha256(JA_BYTES).hexdigest()}
+LIVE = CFG | {"release": NEW, "details": EN, "detailsJa": JA}
+
+
+def live_is(doc, status=200):
+    """A CDN whose config.json is `doc` (bytes as they are), with both live data files, and nothing else."""
+    body = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
+    files = {EN["path"]: EN_BYTES, JA["path"]: JA_BYTES}
+
+    def get(url, **k):
+        path = url.split("?")[0].removeprefix(BASE + "/")
+        if path == CONFIG_KEY:
+            return status, {}, body
+        return (200, {}, files[path]) if path in files else (404, {}, b"")
+    return get
+
+
+def test_the_live_settings_gate(tmp_path):
+    from cardvision.cdn.publish import live_settings_gate
+    p = product(TWO_KINDS, tmp_path)
+    gate = lambda cfg, live=LIVE, **k: live_settings_gate(p, BASE, json.dumps(cfg).encode(), get=k.pop("get", None) or live_is(live), **k)
+    assert gate(LIVE) is None, "the live file itself"
+    assert gate(LIVE | {"namesOnly": True}) is None, "an emergency namesOnly"
+    assert gate(LIVE | {"fallbacks": [{"id": "x", "template": BASE + "/x/{art}"}], "updatedAt": "later"}) is None, "other fields may change"
+    assert gate(LIVE, live=LIVE | {"detailsJa": None}) is None, "a new language"
+    assert f"names release {OLD['id']}, but the live file names {NEW['id']}" in gate(LIVE | {"release": OLD}), "a copy behind the pointer"
+    assert f"both name release {NEW['id']}" in gate(LIVE | {"release": {**NEW, "maximumExtensionVersion": "0.9.0"}})
+    assert f"names release none, but the live file names {NEW['id']}" in gate({k: v for k, v in LIVE.items() if k != "release"})
+    assert f"drops the live detailsJa entry ({JA['path']})" in gate({k: v for k, v in LIVE.items() if k != "detailsJa"})
+    assert "drops the live detailsJa entry" in gate(LIVE | {"detailsJa": None}), "null drops it too"
+    assert "changes the live details entry" in gate(LIVE | {"details": {**EN, "path": "data/details-cccccccc.json"}})
+    assert "turns off the live namesOnly switch" in gate(LIVE, live=LIVE | {"namesOnly": True})
+    every = gate(CFG | {"release": OLD, "namesOnly": False}, live=LIVE | {"namesOnly": True})
+    assert every.count("; ") >= 3 and "--allow-settings-change" in every, "every problem at once, and the way out"
+    assert gate(LIVE, get=live_is(b"", 404)) is None, "no live file yet"
+    assert gate(LIVE, get=live_is(b"not json")) is None and gate(LIVE, get=live_is(b"[1]")) is None, "nothing to keep"
+    assert "HTTP 503" in gate(LIVE, get=live_is(b"", 503)), "the live file can't be read: refused, not passed"
+    assert gate(LIVE | {"release": OLD}, check_release=False) is None, "publish-release sets the pointer itself"
+    assert "drops" in gate(LIVE | {"detailsJa": None}, check_release=False), "and keeps the rest of the live file"
+    assert live_settings_gate(p, BASE, None, get=lambda *a, **k: pytest.fail("fetched")) is None, "no config: nothing to check"
+
+
+def test_this_runs_own_data_file_may_replace_the_live_entry(tmp_path):
+    from cardvision.cdn.publish import live_settings_gate
+    p = product(TWO_KINDS, tmp_path)
+    mine = load_data_file(p, details_file(tmp_path, {"1": []}))
+    cfg = json.dumps(LIVE | {"details": mine.entry}).encode()
+    assert live_settings_gate(p, BASE, cfg, [mine], get=live_is(LIVE)) is None
+    assert "changes the live details entry" in live_settings_gate(p, BASE, cfg, [], get=live_is(LIVE))
+
+
+def test_the_stale_copy_incident_replayed_through_publish(tmp_path, capsys):
+    """A product's own copy of config.json, from before a card update moved the pointer and added a
+    language: `publish --config` with it would move installs back and drop the language. The dry run
+    refuses it and nothing is written; with --allow-settings-change it goes ahead, logged."""
+    p = product(TWO_KINDS, tmp_path)
+    stale = tmp_path / "config.json"
+    stale.write_text(json.dumps(CFG | {"release": OLD, "details": EN, "namesOnly": True}))
+    calls = []
+    for dry_run in (True, False):
+        s3 = FakeS3()
+        with pytest.raises(Refused) as e:
+            plan_or_publish(p, publish_args(config=str(stale), dry_run=dry_run), TGT, s3=s3, get=live_is(LIVE),
+                            pointer_check=lambda base, rel: (calls.append(rel), None)[1])
+        assert not s3.puts and "nothing written" in str(e.value)
+        assert f"names release {OLD['id']}" in str(e.value) and "drops the live detailsJa entry" in str(e.value)
+    logged = []
+    s3 = FakeS3()
+    args = publish_args(config=str(stale), allow_settings_change="  roll back to f-release, the e-release hides cards  ")
+    assert plan_or_publish(p, args, TGT, s3=s3, get=live_is(LIVE), pointer_check=lambda base, rel: None,
+                           log=logged.append) == 0
+    assert s3.put_keys == [CONFIG_KEY]
+    said = [line for line in logged if line.startswith("settings change allowed")]
+    assert said and said[0].startswith("settings change allowed (roll back to f-release, the e-release hides cards): "
+                                       "this config.json is behind the live one: it names release")
+
+
+def test_publish_release_checks_everything_but_the_pointer(setup):
+    """publish-release --set-pointer replaces the release block and publishes the rest of --config as
+    given: a copy that drops a live language or undoes a live namesOnly is refused, before anything is
+    written; a current copy moves the pointer."""
+    p = product(TWO_KINDS, setup.tmp)
+    live = LIVE | {"release": OLD}
+    for stale, why in ((LIVE | {"detailsJa": None}, "drops the live detailsJa entry"),
+                       (LIVE | {"namesOnly": False}, "turns off the live namesOnly switch")):
+        setup.cfg_file.write_text(json.dumps(stale))
+        on = live | {"namesOnly": True} if "namesOnly" in why else live
+        for dry_run in (True, False):
+            s3 = FakeS3()
+            args = SimpleNamespace(**{**vars(setup.args), "set_pointer": True, "dry_run": dry_run})
+            with pytest.raises(Refused, match=why):
+                pr(p, args, s3, setup.refs, get=live_is(on), verify_live=lambda *a, **k: 0)
+            assert not s3.puts and json.loads(setup.cfg_file.read_text()) == stale, "nothing written, the file untouched"
+        args = SimpleNamespace(**{**vars(setup.args), "set_pointer": True, "allow_settings_change": "a deliberate switch (test)"})
+        assert pr(p, args, FakeS3(), setup.refs, get=live_is(on)) == 0, "the override lets it through"
+    setup.cfg_file.write_text(json.dumps(LIVE))
+    s3 = FakeS3()
+    args = SimpleNamespace(**{**vars(setup.args), "set_pointer": True, "dry_run": False})
+    assert pr(p, args, s3, setup.refs, get=live_is(live), verify_live=lambda *a, **k: 0) == 0
+    assert json.loads(s3.objects[CONFIG_KEY]["Body"])["release"]["id"] == RID, "a current copy moves the pointer"
+
+
+@pytest.mark.parametrize("reason", ["", "   ", "two\nlines", "tab\there"])
+def test_the_override_needs_a_one_line_reason(setup, reason):
+    p = product(TWO_KINDS, setup.tmp)
+    setup.cfg_file.write_text(json.dumps(LIVE))
+    s3 = FakeS3()
+    with pytest.raises(Refused, match="needs the reason"):
+        plan_or_publish(p, publish_args(config=str(setup.cfg_file), allow_settings_change=reason), TGT, s3=s3,
+                        get=live_is(LIVE), pointer_check=lambda base, rel: None)
+    assert not s3.puts
+    with pytest.raises(Refused, match="needs the reason"):
+        pr(p, SimpleNamespace(**{**vars(setup.args), "set_pointer": True, "allow_settings_change": reason}), FakeS3(),
+           setup.refs, get=live_is(LIVE))
+
+
+def test_the_override_goes_with_a_settings_file(setup):
+    p = product(TWO_KINDS, setup.tmp)
+    page = setup.tmp / "privacy.html"
+    page.write_bytes(b"<!doctype html><p>policy</p>")
+    with pytest.raises(Refused, match="goes with --config"):
+        plan_or_publish(p, publish_args(page=str(page), allow_settings_change="why"), TGT, s3=FakeS3(), get=live_is(LIVE))
+    with pytest.raises(Refused, match="goes with --config"):
+        pr(p, release_args(setup.folder, setup.legal, None, allow_settings_change="why"), FakeS3(), setup.refs,
+           get=live_is(LIVE))
+
+
+def test_the_command_line_takes_the_override(setup, monkeypatch, capsys):
+    import argparse
+
+    from cardvision.cdn import commands, config as cdn_config, publish as publish_mod, target as target_mod
+    p = product(TWO_KINDS, setup.tmp)
+    stale = setup.tmp / "stale.json"
+    stale.write_text(json.dumps(LIVE | {"detailsJa": None}))
+    s3 = FakeS3()
+    monkeypatch.setattr(cdn_config, "load_cdn_config", lambda path: p)
+    monkeypatch.setattr(target_mod, "target_from_env", lambda product, **k: TGT)
+    monkeypatch.setattr(publish_mod, "r2_client", lambda t: s3)
+    monkeypatch.setattr(publish_mod, "product_get", lambda product: live_is(LIVE))
+    parser = argparse.ArgumentParser()
+    commands.add_arguments(parser)
+    assert commands.run(parser.parse_args(["publish", "--config", str(stale), "--dry-run"])) == 3 and not s3.puts
+    assert "drops the live detailsJa entry" in capsys.readouterr().err
+    args = parser.parse_args(["publish", "--config", str(stale), "--allow-settings-change", "drop Japanese (test)"])
+    assert commands.run(args) == 0 and s3.put_keys == [CONFIG_KEY]
+    assert "settings change allowed (drop Japanese (test))" in capsys.readouterr().out

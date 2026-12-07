@@ -197,7 +197,9 @@ cardvision cdn verify --env-file .env
   `config.json` (`--config`) last. A failed image keeps its path out of the index and stops
   before `config.json`; a re-run retries it. Nothing is ever deleted.
 - `publish --config config.json` alone publishes the settings file, for a switch such as
-  `namesOnly: true` or `primary: null`.
+  `namesOnly: true` or `primary: null`. Start from a fresh copy of the live file, since card
+  updates change it on the host (see [Safety checks](#safety-checks)):
+  `curl -s https://<host>/config.json -o live.json`, edit that, and publish it.
 - A replaced image reaches viewers within a day (`max-age=86400`), or at once after a cache
   purge.
 
@@ -439,6 +441,21 @@ JSON. With a geometric pointer it also checks `geometric.json` and its index's b
 - **A settings file never names a data file that is not there.** Each one it names is
   published by the same run, before it, or is already live with exactly those bytes. This holds
   for a dry run too.
+- **A settings file is never behind the live one.** Card updates change the live `config.json`
+  on their own (`publish-release --set-pointer` writes the pointer and the data files' entries),
+  and a product's own copy of it catches up only later. Publishing a copy that is behind would
+  move installs back to an older release, drop or roll back a data file, or undo an emergency
+  `namesOnly`. So before anything is written, a dry run too, the file is compared with the live
+  one, read once with a cache-busting query:
+  - `publish --config`: its `release` block must equal the live one;
+  - `publish --config` and `publish-release --config` (with or without `--set-pointer`): every
+    data file the live file names must still be named, by the same entry or by the file this run
+    publishes (new kinds may be added), and a live `namesOnly: true` must stay on.
+  `publish-release` sets the pointer itself, so its `release` block is not compared. A host with
+  no `config.json` yet (HTTP 404), or one that is not a JSON object, passes; one that cannot be
+  read is refused. A rollback or a deliberate switch passes `--allow-settings-change "REASON"`:
+  the reason must be one line of printable text, and the log prints it with what the check would
+  have refused.
 - **Upload order:** pictures, then their index, then data files and pages, then `config.json`.
   Within a release folder: pinned and legal files, then `geometric.json`, then `release.json`.
   A failure stops the run before anything that depends on it.
@@ -461,11 +478,16 @@ JSON. With a geometric pointer it also checks `geometric.json` and its index's b
 
 ## Rolling back
 
-Publish the settings file as it was before, then check it:
+Publish the settings file as it was before, then check it. Its `release` block differs from the
+live one on purpose, so the run passes `--allow-settings-change` with the reason; check that the
+log lists only the changes you mean, since a data file the live file gained since then is dropped
+too:
 
 ```
-cardvision cdn publish --env-file .env --config previous-config.json --dry-run
-cardvision cdn publish --env-file .env --config previous-config.json
+cardvision cdn publish --env-file .env --config previous-config.json --dry-run \
+    --allow-settings-change "roll back to 0123456789abcdef: <why>"
+cardvision cdn publish --env-file .env --config previous-config.json \
+    --allow-settings-change "roll back to 0123456789abcdef: <why>"
 cardvision cdn verify --env-file .env
 cardvision cdn verify-release-live --env-file .env --expect-id 0123456789abcdef
 ```

@@ -64,6 +64,15 @@ break the public surface; this file names each break and how to migrate.
 
 ### Changed
 
+- `cardvision cdn publish --config` and `publish-release --config` compare the settings file with
+  the live `config.json` before anything is written, a dry run included, and refuse a file that is
+  behind it: `publish` one whose `release` block differs from the live one, and both one that drops
+  or changes a live data file's entry (other than to the file the run publishes) or turns off a
+  live `namesOnly`. Card updates change the live file on their own, so a product's own copy of it
+  can be behind, and publishing it would move installs back to an older release or drop a language.
+  **Migration:** publish from a fresh copy of the live file. A rollback, or another deliberate
+  switch, now passes `--allow-settings-change "REASON"` (one line, logged with what it lets
+  through); see "Rolling back" in `docs/cdn.md`.
 - `RELEASING.md` states two standing rules: a red downstream canary is fixed in the toolkit, never
   by asking a product to change (a breaking change needs the maintainer's explicit approval), and
   the browser page API (`loadRelease`, `createSession`, `analyzeFrame`, `hoverAt` and their face
