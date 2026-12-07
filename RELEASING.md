@@ -84,8 +84,19 @@ merge past.
 - A check on a pull request fails only on what that pull request can fix.
 - Something that can only happen after the merge, such as a page going live, is a warning on the
   pull request. The tag's build or the upload enforces it.
-- A toolkit change that would break a product goes in two steps: the product first merges a change
-  that works with both the current toolkit and the new one, and then the toolkit change merges.
+- A toolkit change that would break a product is fixed in the toolkit, never by asking the product
+  to change. Products take a new toolkit build only when they choose to: for a fix to a bug their
+  users see, or for their own release. A breaking change needs the maintainer's explicit approval,
+  and then goes in two steps: the product first merges a change that works with both the current
+  toolkit and the new one, and then the toolkit change merges.
+
+## The browser API stays compatible
+
+The browser runtime's page API, `loadRelease`, `createSession`, `analyzeFrame`, `hoverAt` and the
+face results they return (README, "Use it in a page"), changes only by addition: a new optional
+option, a new field or a new function. Removing or renaming any of them, making an option
+required, or changing what an existing field means is a breaking change (see "What a red check
+means"). A product that vendors any later build keeps working without a code change.
 
 ## The downstream canary
 
@@ -94,7 +105,7 @@ vendor the browser runtime. It runs on every pull request and every push to `mai
 product it names, it checks out the current commit of the product's branch, vendors this
 checkout's build into it with the options the product's own vendor manifest records, and runs the
 product's own checks. It is not a required check, but a red run still means do not merge (see
-"What a red check means"). What a pull request cannot fix is a warning instead: a product that
+"What a red check means"): fix the change in the toolkit. What a pull request cannot fix is a warning instead: a product that
 cannot be read or installed is not tried. When a check fails, it also runs on a copy of the product
 without the new build, and a check that fails there too cannot judge this change.
 

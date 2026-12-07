@@ -8,8 +8,9 @@
 # own vendored folder; the vendor step checks it against opencv.lock.json. The product's install
 # scripts and tests do run here, with no secret to read; nothing is pushed anywhere.
 #
-# It is not a required check, but red still means do not merge: fix the change, or merge a change
-# in the product that works with both toolkits first (RELEASING.md, "What a red check means").
+# It is not a required check, but red still means do not merge: fix the change in the toolkit. Only a
+# breaking change the maintainer approved goes through a product change first (RELEASING.md, "What a
+# red check means").
 # What a pull request cannot fix is a warning: a product that cannot be read or installed, or a
 # check that also fails on a copy of the product without the new build. That copy runs only after
 # a check has failed, so a passing product runs its checks once.

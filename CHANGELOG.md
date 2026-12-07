@@ -64,6 +64,10 @@ break the public surface; this file names each break and how to migrate.
 
 ### Changed
 
+- `RELEASING.md` states two standing rules: a red downstream canary is fixed in the toolkit, never
+  by asking a product to change (a breaking change needs the maintainer's explicit approval), and
+  the browser page API (`loadRelease`, `createSession`, `analyzeFrame`, `hoverAt` and their face
+  results) changes only by addition.
 - The downstream canary can follow a product's branch: a `CANARY_TARGETS` entry names `branch`
   instead of a fixed `sha`, and each run tests that branch's current commit.
 - `vendor --harness` also copies the harness's `.d.mts` declarations. When a product next vendors,
