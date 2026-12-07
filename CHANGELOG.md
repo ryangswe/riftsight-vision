@@ -66,10 +66,11 @@ break the public surface; this file names each break and how to migrate.
 
 - `cardvision cdn publish --config` and `publish-release --config` compare the settings file with
   the live `config.json` before anything is written, a dry run included, and refuse a file that is
-  behind it: `publish` one whose `release` block differs from the live one, and both one that drops
-  or changes a live data file's entry (other than to the file the run publishes) or turns off a
-  live `namesOnly`, including a data file whose kind this `cdn.config.json` does not declare. Card
-  updates change the live file on their own, so a product's own copy of it can be behind, and
+  behind it. `publish` refuses one whose `release` block differs from the live one. Both refuse one
+  that drops a live data file's entry or changes it to a file the run does not publish (a field
+  shaped like a data-file entry counts even when this `cdn.config.json` does not declare its
+  kind), that turns off a live `namesOnly: true`, or that turns a live `geometric: false` back on.
+  Card updates change the live file on their own, so a product's own copy of it can be behind, and
   publishing it would move installs back to an older release or drop a language. When other files
   go out first, the live file is read again just before `config.json`, which is not written (exit
   1) if another run changed it meanwhile (not with the override below).

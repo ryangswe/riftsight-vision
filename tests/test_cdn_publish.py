@@ -1021,6 +1021,10 @@ def test_the_live_settings_gate(tmp_path):
     assert "drops the live detailsJa entry" in gate(LIVE | {"detailsJa": None}), "null drops it too"
     assert "changes the live details entry" in gate(LIVE | {"details": {**EN, "path": "data/details-cccccccc.json"}})
     assert "turns off the live namesOnly switch" in gate(LIVE, live=LIVE | {"namesOnly": True})
+    assert "turns the geometric stage back on" in gate(LIVE, live=LIVE | {"geometric": False}), "a stage switched off"
+    assert "turns the geometric stage back on" in gate(LIVE | {"geometric": None}, live=LIVE | {"geometric": False})
+    assert gate(LIVE | {"geometric": False}, live=LIVE | {"geometric": False}) is None, "kept off"
+    assert gate(LIVE | {"geometric": False}) is None, "switching it off is an emergency stop, like namesOnly"
     every = gate(CFG | {"release": OLD, "namesOnly": False}, live=LIVE | {"namesOnly": True})
     assert every.count("; ") >= 3 and "--allow-settings-change" in every, "every problem at once, and the way out"
     assert gate(LIVE, get=live_is(b"", 404)) is None, "no live file yet"

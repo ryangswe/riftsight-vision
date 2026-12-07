@@ -222,7 +222,8 @@ def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional
     block must equal the live one (not checked for ``publish-release``, which sets it); every data
     file the live file names must be named, by the same entry or by the file this run publishes
     (new ones may be added), including a kind this cdn.config.json does not declare (a checkout
-    that is behind has an old cdn.config.json too); and a live ``namesOnly: true`` must stay on. A rollback or a deliberate
+    that is behind has an old cdn.config.json too); and a live ``namesOnly: true`` or ``geometric:
+    false`` (the geometric stage switched off) must stay as it is. A rollback or a deliberate
     switch passes ``--allow-settings-change "<reason>"``. No live file (HTTP 404), or one that is
     not a JSON object, has nothing to keep, so it passes. `live_config` is ``read_live_config``'s
     answer when the caller has read it already."""
@@ -266,6 +267,8 @@ def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional
             problems.append(f"it changes the live {kind} entry to a file this run does not publish{extra}")
     if live.get("namesOnly") is True and cfg.get("namesOnly") is not True:
         problems.append("it turns off the live namesOnly switch")
+    if live.get("geometric") is False and cfg.get("geometric") is not False:
+        problems.append("it turns the geometric stage back on (the live file says geometric: false)")
     if not problems:
         return None
     return ("this config.json is behind the live one: " + "; ".join(problems) + ". Card updates change the live "
