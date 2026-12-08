@@ -196,11 +196,17 @@ function turnedOutline(card: LayerCard | null): { rotation: number; localWidth: 
   return rotation > -45 && rotation <= 45 && localWidth > 0 && localWidth <= 1 && localHeight > 0 && localHeight <= 1 ? { rotation, localWidth, localHeight } : {};
 }
 
+/** Whether two fraction boxes are the same box: all four sides agree to 1e-6. Height counts, so a
+ *  card with the shown card's top-left corner and width but another height is a different box. */
+function sameBox(a: FractionBox, b: FractionBox): boolean {
+  return Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6 && Math.abs(a.width - b.width) < 1e-6 && Math.abs(a.height - b.height) < 1e-6;
+}
+
 /** The boxes of an analysis's named and unnamed hover cards other than `box`, in fractions. */
 export function neighborBoxes(analysis: FrameAnalysis, box: FractionBox, limit = MAX_OTHER_BOXES): FractionBox[] {
   return (analysis.hover?.cards ?? [])
     .map((c) => c.bounds)
-    .filter((b) => b && !(Math.abs(b.x - box.x) < 1e-6 && Math.abs(b.y - box.y) < 1e-6 && Math.abs(b.width - box.width) < 1e-6))
+    .filter((b) => b && !sameBox(b, box))
     .slice(0, limit)
     .map((b) => ({ x: b.x, y: b.y, width: b.width, height: b.height }));
 }
@@ -215,9 +221,8 @@ function neighborFaceBoxes(analysis: FrameAnalysis, box: FractionBox, limit: num
   const own = neighborBoxes(analysis, box, Infinity);
   const groups = unverifiedGroupBoxesOf(analysis);
   if (groups.length === 0) return own.slice(0, limit);
-  const same = (a: FractionBox, b: FractionBox): boolean => Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6 && Math.abs(a.width - b.width) < 1e-6;
-  const first = groups.filter((b) => !same(b, box));
-  const rest = own.filter((o) => !first.some((g) => same(g, o)));
+  const first = groups.filter((b) => !sameBox(b, box));
+  const rest = own.filter((o) => !first.some((g) => sameBox(g, o)));
   return [...first, ...rest.slice(0, Math.max(0, limit - first.length))];
 }
 
