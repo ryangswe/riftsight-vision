@@ -143,6 +143,23 @@ def test_the_run_record_repeats_for_a_seed(data, tmp_path):
     assert not {"time", "date", "started", "wallMinutes"} & set(a)
 
 
+def test_a_failed_save_leaves_the_earlier_checkpoint_whole(data, tmp_path, monkeypatch):
+    config = parse_config(small_recipe(data, steps=2))
+    train(config, tmp_path / "run", init="random", device="cpu")
+    checkpoint = tmp_path / "run" / "last.pth"
+    before = checkpoint.read_bytes()
+
+    def broken(obj, path, *args, **kwargs):
+        Path(path).write_bytes(b"partial")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(torch, "save", broken)
+    with pytest.raises(OSError):
+        train(config, tmp_path / "run", init="random", device="cpu", overwrite=True)
+    assert checkpoint.read_bytes() == before
+    assert not list((tmp_path / "run").glob("*.tmp"))
+
+
 # ------------------------------------------------------------- starting from a checkpoint
 def test_a_run_starts_from_another_run_s_checkpoint_and_says_so(smoke, data, tmp_path, monkeypatch):
     _, folder, _ = smoke

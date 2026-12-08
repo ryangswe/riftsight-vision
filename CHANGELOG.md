@@ -51,6 +51,31 @@ break the public surface; this file names each break and how to migrate.
 - `cardvision pack-features` writes the shards first and the manifest last, each file through a
   temporary name, so a write that stops part way never leaves a manifest that names shards that are
   not there.
+- `cardvision infer --prefill-out` writes the pre-fill file under a temporary name and renames it
+  when the run finishes, so a run that fails no longer leaves a partial pre-fill that the labeling
+  tool would load. An earlier file of that name stays as it was.
+- `cardvision infer` on a video that stops reading well short of the frame count and duration the
+  file reports: it now prints one note on standard error (where it stopped and what the file
+  claimed) and processes the frames it read, with the same exit code as before. A damaged file does
+  this, and so does a healthy one that was cut without re-encoding or whose audio is longer than its
+  video, so the note is not an error.
+- `cardvision train-detector` saves `last.pth` under a temporary name and renames it over the old one
+  when the save is complete. A run that fails while saving, or earlier, no longer deletes the
+  checkpoint of the run it was replacing with `--overwrite`; after such a failure the old `last.pth`
+  stays beside the `run.json` and log of the new run.
+- The labeler writes `meta.json` before `frames.jsonl` when it saves, so a failure between the two
+  writes can no longer leave a set marked blind beside frames that used a pre-fill.
+- `cardvision make-composites --workers N`: when a worker process is killed (for example when the
+  system runs out of memory), the command stops with an error that says so instead of waiting
+  forever.
+- Downloads that read a link (`build-bank` and the contact sheet of `infer` fetching card images,
+  `import-catalog --download`, `fetch-textures`) stop reading a body that takes longer than an
+  overall deadline, which a per-read timeout did not catch. `build-bank` and `infer` also stop at
+  50 MB per image; `import-catalog` keeps its own 5 MB limit. A body that ends before the length the
+  server promised is reported as cut short. `fetch-weights` uses the same code.
+- `fetch-textures` and the download of the public pretrained weights for `train-detector` report a
+  reply that is cut off in the middle like any other failed download, instead of ending in a
+  traceback.
 - `store-upload.mjs upload`: when the Chrome Web Store is still processing an upload after the last
   status check, the error says so instead of saying the upload "ended in IN_PROGRESS". It is not a
   failure, but nothing was submitted for review: wait a few minutes and run the upload again, which

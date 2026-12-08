@@ -9,6 +9,7 @@ it until a video is opened.
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -132,7 +133,10 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
     Frames are named ``<video name>-f00001.jpg``, ``-f00002.jpg`` and so on, in order; with
     ``image_format`` ``png`` the names end in ``.png``, and a frame written under its name is
     then stored without loss. Raises ``VideoSupportMissing`` when OpenCV is not installed and
-    ``ValueError`` when the file cannot be opened or holds no frames.
+    ``ValueError`` when the file cannot be opened or holds no frames. When reading stops well short
+    of the frame count and duration the file reports, one note goes to standard error and the
+    frames read are still yielded: a damaged file does this, and so does a healthy one that was
+    cut without re-encoding or whose audio outlasts its video.
 
     **Times are the frames' own.** The file is read from its start, frame by frame, and each
     frame's time is its presentation timestamp as the container gives it. So everything below
@@ -175,6 +179,7 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
         from cardvision.data.extract import frame_stamp, on_screen_time
 
         index = 0  # position of the next frame in the stream
+        last_time = 0.0
         taken = 0
         moment = 0  # the next frame is taken for the moment `moment * every` seconds
         every_frame = every * fps <= 1.0
@@ -182,7 +187,7 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
         while True:
             if not capture.grab():
                 break
-            time = frame_stamp(capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.0, index, fps)
+            time = last_time = frame_stamp(capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.0, index, fps)
             if held is not None:
                 name, started, rgb = held
                 held = None
@@ -204,6 +209,19 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
             yield Frame(name=name, source=str(path), t=on_screen_time(started, None, fps), rgb=rgb)
         if taken == 0:
             raise ValueError(f"{path}: no frame could be read")
+        # A failed read ends the loop like the end of the file does. When the container claimed more
+        # (a frame count and a duration, the count over the rate), say so once: the file may be damaged,
+        # but a lossless cut or an audio track longer than the video gives the same numbers on a
+        # healthy file, so the frames read are processed and this is a note, never an error. Both numbers
+        # are checked because either alone can be an estimate in a file of variable frame rate.
+        expected = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        if expected and expected == expected and expected > 0:
+            duration = expected / fps
+            if index < expected - max(2.0, expected * 0.01) and last_time < duration - max(1.0, duration * 0.01):
+                print(f"warning: {path}: reading stopped at frame {index}, {last_time:.1f} s in, but the file reports about "
+                      f"{int(expected)} frames and {duration:.1f} s. A video cut without re-encoding, or one whose audio is "
+                      "longer than its video, does this and is fine; a damaged or cut-off file does too, and then the rest "
+                      "was not read.", file=sys.stderr)
     finally:
         capture.release()
 

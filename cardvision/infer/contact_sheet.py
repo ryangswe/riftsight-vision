@@ -29,6 +29,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from cardvision.core.catalog import IDENTITY_NAME, Catalog, is_url
+from cardvision.core.body import ART_LIMIT, read_capped
 from cardvision.core.tls import CERTIFICATE_HELP, CertificatesMissing, is_certificate_failure, tls_context
 from cardvision.infer.pipeline import FrameResult
 from cardvision.recognize import Recognition
@@ -77,7 +78,7 @@ def _fetch(url: str, timeout: float) -> bytes:
     context = tls_context() if url.lower().startswith("https://") else None
     try:
         with urllib.request.urlopen(url, timeout=timeout, context=context) as response:  # noqa: S310 - http(s) only, see ArtLibrary
-            return response.read()
+            return read_capped(response, ART_LIMIT)
     except OSError as error:
         if is_certificate_failure(error):
             raise CertificatesMissing(f"{url}: {CERTIFICATE_HELP}") from None

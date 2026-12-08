@@ -98,6 +98,33 @@ def _start_worker(catalog, art_dir, textures_dir, split, kinds, settings, seed, 
                    seed=seed, out_dir=Path(out_dir), card_aspect=card_aspect)
 
 
+class WorkerLost(RuntimeError):
+    """A worker process ended while scenes were still to come (killed, or out of memory)."""
+
+
+WORKER_POLL_SECONDS = 5.0  # how long to wait for a chunk before checking that the workers are alive
+
+
+def _results(processes, chunks: list[list[int]]):
+    """The workers' answers for ``chunks``, in order. ``Pool.imap`` waits forever for the chunk
+    a killed worker was holding; this checks on the workers whenever an answer is slow and
+    raises ``WorkerLost`` if one has gone."""
+    import multiprocessing
+
+    # The pool's own processes where the pool lets us see them, else every child of this process.
+    workers = list(getattr(processes, "_pool", None) or multiprocessing.active_children())
+    results = processes.imap(_work, chunks)
+    for _ in chunks:
+        while True:
+            try:
+                yield results.next(timeout=WORKER_POLL_SECONDS)
+                break
+            except multiprocessing.TimeoutError:
+                if not all(worker.is_alive() for worker in workers):
+                    raise WorkerLost("a worker process ended before it finished its scenes (it may have been killed or "
+                                     "run out of memory); try fewer --workers, then run the command again") from None
+
+
 def _work(indices: list[int]) -> list[str]:
     w = _worker
     return [_scene_line(w["pool"], w["out_dir"], w["split"], index, w["seed"], w["settings"], w["card_aspect"])
@@ -257,7 +284,7 @@ def generate(catalog: Catalog, art_dir: str | Path, out_dir: str | Path, n: int,
             start = (catalog, str(art_dir), None if textures_dir is None else str(textures_dir), split, kinds,
                      settings, seed, str(out_dir), card_aspect)
             with multiprocessing.get_context("spawn").Pool(workers, _start_worker, start) as processes:
-                for lines in processes.imap(_work, chunks):
+                for lines in _results(processes, chunks):
                     keep(lines, handle)
 
     resolved = settings.to_json()

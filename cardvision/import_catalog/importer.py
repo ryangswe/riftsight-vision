@@ -75,6 +75,7 @@ from cardvision.core.catalog import (
     parse_catalog,
 )
 from cardvision.core.files import write_text_atomic
+from cardvision.core.body import read_body
 from cardvision.core.tls import CERTIFICATE_HELP, CertificatesMissing, is_certificate_failure, tls_context
 
 # The catalog fields a column can fill, and the headers that fill them by themselves (compared
@@ -495,7 +496,7 @@ class _Downloader:
                 expected = int(length) if length is not None and length.strip().isdigit() else None
                 if expected is not None and expected > limit:
                     raise _Failure(f"larger than {limit} bytes ({expected})")
-                data = response.read(limit + 1)  # the cap holds while reading, with or without a length
+                data = read_body(response, limit)  # the cap holds while reading, with or without a length
         except urllib.error.HTTPError as error:
             raise _Failure(f"HTTP {error.code}", again=error.code >= 500 or error.code == 429) from None
         except http.client.IncompleteRead as error:

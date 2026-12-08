@@ -208,6 +208,23 @@ def test_every_optional_output(setup, capsys, tmp_path):
     assert "no card image could be loaded" not in err
 
 
+def test_a_failed_run_leaves_no_partial_prefill_file(setup, capsys, tmp_path, monkeypatch):
+    from cardvision.infer import prefill
+
+    out = tmp_path / "prefill.jsonl"
+    out.write_text("an earlier run\n", encoding="utf-8")
+
+    def broken(result):
+        raise ValueError("the run stopped here")
+
+    monkeypatch.setattr(prefill, "prefill_record", broken)
+    code = cli.main(["infer", str(setup.image), *setup.arguments(), "--prefill-out", str(out)])
+    capsys.readouterr()
+    assert code == 2
+    assert out.read_text(encoding="utf-8") == "an earlier run\n"   # the earlier file is as it was
+    assert sorted(path.name for path in tmp_path.glob("prefill*")) == ["prefill.jsonl"]   # and no partial one beside it
+
+
 def test_the_contact_sheet_without_art_says_so_and_is_still_written(setup, capsys, tmp_path):
     sheet = tmp_path / "sheet.png"
     code, _, err = run(capsys, str(setup.image), *setup.arguments(), "--contact-sheet", str(sheet))

@@ -34,6 +34,7 @@ log: the file's name, its SHA-256, and what was done with the class layers.
 
 from __future__ import annotations
 
+import http.client
 import os
 import urllib.request
 from collections.abc import Mapping
@@ -150,7 +151,7 @@ def fetch_pretrained(download: bool = False, path: Path | None = None, url: str 
                   open(partial, "wb") as handle):
                 for block in iter(lambda: response.read(1 << 20), b""):
                     handle.write(block)
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:  # a cut-off reply is one
             partial.unlink(missing_ok=True)
             if is_certificate_failure(error):
                 raise InitError(f"could not download {url}: {CERTIFICATE_HELP}") from None
