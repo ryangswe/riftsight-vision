@@ -2066,6 +2066,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with GATE.read():  # the run is checked and the save written with no switch in between
                 self._post(parts, body)
+        except ConnectionError:
+            raise  # the page went away while being answered: nothing more can reach it
         except OSError as error:
             # A label file that could not be written (a full disk, a folder that can't be written):
             # the page shows this reason, not "the server did not answer".

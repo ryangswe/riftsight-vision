@@ -265,7 +265,9 @@ class Fixture(unittest.TestCase):
                 serve._atomic_write = real
             self.assertEqual(st, 500, res)
             self.assertIn(said, res["error"])
+            self.assertEqual(res.get("problem"), "write-failed" if isinstance(problem, OSError) else None)
             self.assertIn("Traceback", terminal.getvalue())
+            self.assertEqual(serve.SAVES.in_flight, 0)   # the failed save no longer counts as running
         # the tool keeps answering, and the frame saves once the folder can be written again
         self.assertEqual(self.post("/api/labels/vidA/frames/f00002.jpg", {"frame": self.corner_frame()})[0], 200)
 
