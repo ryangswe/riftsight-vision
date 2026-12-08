@@ -15,7 +15,7 @@ the same list; each command has its own `--help`.
 | `cardvision check-catalog` | Load a catalog as every other command does, and print its card count, how many cards have no art, its identity rule and its game. A bad catalog exits 1 with the loader's message (the card id and position). With `--art DIR`, also look at the image of every card, as `check-bank-art` does with no bank. |
 | `cardvision check-bank-art` | With no bank, look at the image of every card of a catalog and list the cards whose image is missing or needs a look. With `--bank`, report which rows of the bank were embedded from the images now in your folder, and which were not. Either way it lists the images that deserve a second look: not a picture, a placeholder, or one file under different cards. |
 | `cardvision build-bank` | Build the bank and its identity groups from card images, or extend an existing bank (`--base`): rows whose image changed are embedded again in place, new cards are added. |
-| `cardvision infer` | Detect and name the cards in images or video, with the models from a release document (`--release`) or from separate files. Can also write annotated frames, crops, a contact sheet, and a pre-fill file for the labeling tool. |
+| `cardvision infer` | Detect and name the cards in images or video, with the models from a release document (`--release`) or from separate files. Can also write annotated frames, crops, a contact sheet, and a pre-fill file for the labeling tool. The pre-fill file is written under a temporary name and put in place only when the run finishes, so a failed run leaves none (an earlier one stays). A video that stops reading well short of the frame count and duration it reports (a damaged file) is an error, exit code 2, not a shorter video; the frames read before the stop are still written. |
 | `cardvision build-release` | Pin models, bank, identity groups, catalog and settings in one release document. |
 | `cardvision verify-release` | Check a release document and every file it pins. |
 | `cardvision convert-release` | Write a release with smaller files and the same values: the bank as `bank.bin`, its binary form, and the catalog as compact JSON. The new release has a new id and scores exactly as the original. [Below](#cardvision-convert-release). |
@@ -243,7 +243,8 @@ in UTF-8 with or without a byte-order mark. One card a row.
   files of at most 5 MB are kept, by their first bytes; a download that fails leaves the card
   without art, with the reason in the report. A request is made once more, and only once,
   after a server error (HTTP 5xx), HTTP 429, a timeout, or a dropped connection or a body
-  cut short; never after any other failure. Redirects go only to http(s), never from https
+  cut short; never after any other failure. A body is also cut off when it is over the size limit
+  or takes more than two minutes (longer for a larger limit). Redirects go only to http(s), never from https
   to http. A file already there is not downloaded again, so a run
   that stopped can be run again with `--overwrite`.
 - **Checks.** A row without an id or a name, an id used twice, and a `printing_of` that names

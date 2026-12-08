@@ -21,6 +21,27 @@ break the public surface; this file names each break and how to migrate.
 
 ### Fixed
 
+- `cardvision infer --prefill-out` writes the pre-fill file under a temporary name and renames it
+  when the run finishes, so a run that fails no longer leaves a partial pre-fill that the labeling
+  tool would load. An earlier file of that name stays as it was.
+- `cardvision infer` on a damaged video: when reading stops well short of the frame count and duration the file
+  reports, it is now an error (exit code 2) naming the frame where it stopped, instead of ending
+  quietly with fewer frames and exit code 0. The frames read before that point are still processed.
+- `cardvision train-detector` saves `last.pth` under a temporary name and renames it over the old one
+  when the save is complete. A run that fails while saving, or earlier, no longer deletes the
+  checkpoint of the run it was replacing with `--overwrite`.
+- The labeler writes `meta.json` before `frames.jsonl` when it saves, so a failure between the two
+  writes can no longer leave a set marked blind beside frames that used a pre-fill.
+- `cardvision make-composites --workers N`: when a worker process is killed (for example when the
+  system runs out of memory), the command stops with an error that says so instead of waiting
+  forever.
+- Downloads of card images (`build-bank`, the contact sheet of `infer`, `import-catalog --download`)
+  and texture scans (`fetch-textures`) stop reading a body that is over the size limit (50 MB for
+  card images) or that takes longer than the overall deadline, which a per-read timeout did not
+  catch. `fetch-weights` uses the same code.
+- `fetch-textures` and the download of the public pretrained weights for `train-detector` report a
+  reply that is cut off in the middle like any other failed download, instead of ending in a
+  traceback.
 - `store-upload.mjs upload`: when the Chrome Web Store is still processing an upload after the last
   status check, the error says so instead of saying the upload "ended in IN_PROGRESS". It is not a
   failure, but nothing was submitted for review: wait a few minutes and run the upload again, which

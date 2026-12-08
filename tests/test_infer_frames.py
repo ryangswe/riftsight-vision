@@ -105,6 +105,32 @@ def test_video_is_sampled_once_a_second_by_default(clip):
     assert all(frame.source == str(clip) for frame in frames)
 
 
+def test_a_video_that_stops_reading_early_is_an_error_not_a_shorter_video(clip, monkeypatch):
+    import cv2
+
+    real = cv2.VideoCapture
+
+    class Damaged:
+        """The real capture, whose reads fail after 12 of the 30 frames the file reports."""
+
+        def __init__(self, name):
+            self.inner, self.grabbed = real(name), 0
+
+        def grab(self):
+            self.grabbed += 1
+            return self.grabbed <= 12 and self.inner.grab()
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    monkeypatch.setattr(cv2, "VideoCapture", Damaged)
+    got = []
+    with pytest.raises(ValueError, match="stopped at frame 12 of about 30"):
+        for frame in read_video(clip, every=0.5):
+            got.append(frame)
+    assert len(got) == 3   # the frames read before the failure are still handed on
+
+
 def test_video_sampling_interval(clip):
     frames = list(read_video(clip, every=0.5))
     assert [frame.t for frame in frames] == [0.05, 0.55, 1.05, 1.55, 2.05, 2.55]

@@ -37,6 +37,7 @@ import hashlib
 import json
 import re
 import time
+import http.client
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -45,6 +46,7 @@ from typing import Any
 
 import cardvision
 from cardvision.composites.surfaces import INDEX_NAME
+from cardvision.core.body import read_body
 from cardvision.core.tls import CERTIFICATE_HELP, is_certificate_failure, tls_context
 
 ACCEPTED_LICENSE = "CC0 1.0"
@@ -122,7 +124,7 @@ def _get(url: str, limit: int, timeout: float) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": f"cardvision/{cardvision.__version__} fetch-textures"})
     context = tls_context() if url.lower().startswith("https://") else None
     with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
-        data = response.read(limit + 1)
+        data = read_body(response, limit)
     if len(data) > limit:
         raise FetchError(f"{url}: larger than the {limit} bytes expected")
     return data
@@ -171,7 +173,7 @@ def fetch_textures(index: str | Path, out_dir: str | Path, delay: float = 0.3, t
                 got = hashlib.sha256(data).hexdigest()
                 if got != asset["sha256"]:
                     raise FetchError(f"sha256 is {got}, the list says {asset['sha256']}")
-            except (FetchError, OSError, urllib.error.URLError, json.JSONDecodeError) as error:
+            except (FetchError, OSError, urllib.error.URLError, http.client.HTTPException, json.JSONDecodeError) as error:
                 if is_certificate_failure(error):
                     raise FetchError(f"{asset['source']} {asset['assetId']}: {CERTIFICATE_HELP}") from None
                 failed.append({"source": asset["source"], "assetId": asset["assetId"], "reason": str(error)})

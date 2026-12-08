@@ -24,6 +24,7 @@ from pathlib import Path
 
 import cardvision
 from cardvision import release_assets
+from cardvision.core.body import BodyTooSlow, read_body
 from cardvision.core.tls import CERTIFICATE_HELP, is_certificate_failure, tls_context
 
 SUMMARY = "Download the released weights into a folder, check every file, then verify the release."
@@ -75,21 +76,11 @@ def _get(url: str, limit: int) -> bytes:
         raise FetchWeightsError(f"refused link {url!r}: only http and https are fetched")
     request = urllib.request.Request(url, headers={"User-Agent": f"cardvision/{cardvision.__version__} fetch-weights"})
     opener = urllib.request.build_opener(_HttpOnlyRedirects(), urllib.request.HTTPSHandler(context=tls_context()))
-    started = time.monotonic()
-    allowed = max(MIN_DEADLINE, limit / MIN_RATE)
-    chunks: list[bytes] = []
-    total = 0
     try:
         with opener.open(request, timeout=TIMEOUT) as response:
-            while total <= limit:
-                chunk = response.read1(min(1 << 16, limit + 1 - total))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-                if time.monotonic() - started > allowed:
-                    raise FetchWeightsError(f"{url}: too slow ({total} bytes in {time.monotonic() - started:.0f} s; "
-                                            f"the limit is {allowed:.0f} s)")
+            return read_body(response, limit, min_deadline=MIN_DEADLINE, min_rate=MIN_RATE)
+    except BodyTooSlow as error:
+        raise FetchWeightsError(f"{url}: {error}") from None
     except urllib.error.HTTPError as error:
         raise FetchWeightsError(f"could not fetch {url}: HTTP {error.code}") from None
     except (urllib.error.URLError, OSError) as error:
@@ -100,7 +91,6 @@ def _get(url: str, limit: int) -> bytes:
                                 "check the connection and run the command again") from None
     except http.client.HTTPException as error:
         raise FetchWeightsError(f"could not fetch {url}: {type(error).__name__} {error}".rstrip()) from None
-    return b"".join(chunks)
 
 
 def parse_sums(text: str) -> dict[str, str]:

@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import statistics
 import sys
 from pathlib import Path
@@ -158,9 +159,13 @@ def _run(args: argparse.Namespace) -> int:
     rows: list[SheetRow] = []
     skipped_rows = 0
     prefill = None
+    prefill_tmp: Path | None = None
     if args.prefill_out:
         Path(args.prefill_out).parent.mkdir(parents=True, exist_ok=True)
-        prefill = open(args.prefill_out, "w", encoding="utf-8")
+        # Written beside the final name and renamed on success, so a failed run leaves no
+        # partial pre-fill (an earlier file stays as it was).
+        prefill_tmp = Path(str(args.prefill_out) + ".tmp")
+        prefill = open(prefill_tmp, "w", encoding="utf-8")
     frames = faces = backs = named = 0
     faces_per_frame: list[int] = []
     backs_per_frame: list[int] = []
@@ -190,9 +195,14 @@ def _run(args: argparse.Namespace) -> int:
                 room = max(0, max_rows - len(rows))
                 rows.extend(new_rows[:room])
                 skipped_rows += len(new_rows) - min(room, len(new_rows))
-    finally:
+    except BaseException:
         if prefill is not None:
             prefill.close()
+            prefill_tmp.unlink(missing_ok=True)
+        raise
+    if prefill is not None:
+        prefill.close()
+        os.replace(prefill_tmp, args.prefill_out)
 
     if args.contact_sheet:
         art = ArtLibrary(catalog, args.art)

@@ -125,6 +125,7 @@ from cardvision.core.bank import (
 from cardvision.core.catalog import Catalog, is_url
 from cardvision.core.onnx import output_width, run_batched
 from cardvision.core.preprocess import CONTRACTS, FULL128, POOL_V2, input_size, preprocessor
+from cardvision.core.body import ART_LIMIT, read_capped
 from cardvision.core.tls import CERTIFICATE_HELP, CertificatesMissing, is_certificate_failure, tls_context
 
 BANK_SCHEMA_VERSION = 1
@@ -170,7 +171,7 @@ def read_art(location: str, timeout: float = 60.0) -> bytes:
     context = tls_context() if location.lower().startswith("https://") else None
     try:
         with urllib.request.urlopen(request, timeout=timeout, context=context) as response:  # noqa: S310 - http(s) only
-            return response.read()
+            return read_capped(response, ART_LIMIT)
     except OSError as error:
         if is_certificate_failure(error):
             raise CertificatesMissing(f"{location}: {CERTIFICATE_HELP}") from None

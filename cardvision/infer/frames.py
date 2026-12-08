@@ -132,7 +132,8 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
     Frames are named ``<video name>-f00001.jpg``, ``-f00002.jpg`` and so on, in order; with
     ``image_format`` ``png`` the names end in ``.png``, and a frame written under its name is
     then stored without loss. Raises ``VideoSupportMissing`` when OpenCV is not installed and
-    ``ValueError`` when the file cannot be opened or holds no frames.
+    ``ValueError`` when the file cannot be opened, holds no frames, or stops well short of the
+    frame count and duration it reports (a damaged file); the frames read before that point are yielded first.
 
     **Times are the frames' own.** The file is read from its start, frame by frame, and each
     frame's time is its presentation timestamp as the container gives it. So everything below
@@ -175,6 +176,7 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
         from cardvision.data.extract import frame_stamp, on_screen_time
 
         index = 0  # position of the next frame in the stream
+        last_time = 0.0
         taken = 0
         moment = 0  # the next frame is taken for the moment `moment * every` seconds
         every_frame = every * fps <= 1.0
@@ -182,7 +184,7 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
         while True:
             if not capture.grab():
                 break
-            time = frame_stamp(capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.0, index, fps)
+            time = last_time = frame_stamp(capture.get(cv2.CAP_PROP_POS_MSEC) / 1000.0, index, fps)
             if held is not None:
                 name, started, rgb = held
                 held = None
@@ -204,6 +206,17 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
             yield Frame(name=name, source=str(path), t=on_screen_time(started, None, fps), rgb=rgb)
         if taken == 0:
             raise ValueError(f"{path}: no frame could be read")
+        # A failed read ends the loop like the end of the file does. Tell them apart by what the
+        # container reports about its length: a damaged file stops short of both the frame count
+        # and the duration (the count over the rate) it reports. Both are checked because either
+        # alone can be an estimate: a file of variable frame rate may report a count that its
+        # frames never reach, or a rate that does not give its duration.
+        expected = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+        if expected and expected == expected and expected > 0:
+            duration = expected / fps
+            if index < expected - max(2.0, expected * 0.01) and last_time < duration - max(1.0, duration * 0.01):
+                raise ValueError(f"{path}: reading stopped at frame {index} of about {int(expected)}, {last_time:.1f} s into "
+                                 f"about {duration:.1f} s; the file may be damaged or cut short, and the rest was not read")
     finally:
         capture.release()
 

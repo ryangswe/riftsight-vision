@@ -31,6 +31,7 @@ leaves ``DIVERGED.json``.
 from __future__ import annotations
 
 import json
+import os
 import random
 import time
 from collections.abc import Callable
@@ -172,7 +173,8 @@ def train(config: Config, out_dir: str | Path, *, init: str | Path | None = None
     # Nothing is written, and nothing of an earlier run removed, until the run can start.
     out_dir.mkdir(parents=True, exist_ok=True)
     for name in earlier:
-        (out_dir / name).unlink()
+        if name != CHECKPOINT_NAME:  # replaced only once the new one is whole, below
+            (out_dir / name).unlink()
     record = run_record(config, streams, init_record, chosen, config_sha256)
     (out_dir / RUN_RECORD).write_text(json.dumps(record, indent=1) + "\n", encoding="utf-8")
     say(f"training {config.steps} steps of {config.batch_size} on {chosen}; streams: "
@@ -250,8 +252,16 @@ def train(config: Config, out_dir: str | Path, *, init: str | Path | None = None
         return {name: value.detach().cpu() for name, value in module.state_dict().items()}
 
     # Tensors and plain containers only, so that the file reads back in PyTorch's restricted mode.
-    torch.save({"model": on_cpu(ema.ema), "raw": on_cpu(model), "summary": summary, "config": config.to_json(),
-                "init": init_record}, out_dir / CHECKPOINT_NAME)
+    # Written beside the final name and renamed over it, so a failed save leaves an earlier
+    # checkpoint intact and never a partial file.
+    checkpoint_tmp = out_dir / (CHECKPOINT_NAME + ".tmp")
+    try:
+        torch.save({"model": on_cpu(ema.ema), "raw": on_cpu(model), "summary": summary, "config": config.to_json(),
+                    "init": init_record}, checkpoint_tmp)
+        os.replace(checkpoint_tmp, out_dir / CHECKPOINT_NAME)
+    except BaseException:
+        checkpoint_tmp.unlink(missing_ok=True)
+        raise
     (out_dir / METRICS_NAME).write_text(json.dumps(summary, indent=1) + "\n", encoding="utf-8")
     say(f"wrote {out_dir / CHECKPOINT_NAME}: loss {summary['firstLoss']:.4f} at step 1, "
         f"{summary['lastLoss']:.4f} at step {summary['steps']}")

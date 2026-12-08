@@ -253,7 +253,8 @@ wrote 60 scenes to $WORK/composites/train: 860 positive faces showing 20 differe
 For your game:
 
 - The released runs used 8,000 scenes. `--workers N` spreads the work over processes; the
-  output does not depend on it.
+  output does not depend on it. If a worker process is killed (for example by the system when
+  memory runs out), the command stops with an error that says so; run it again with fewer workers.
 - The scenes assume cards of 63 x 88 mm. If your cards are another size, give it in
   millimeters, width first: for example `--card-size 59x86` for 59 x 86 mm cards.
 - `--closeups SHARE` draws that share of the scenes as close-ups: one large card, sometimes

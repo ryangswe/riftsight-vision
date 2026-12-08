@@ -56,7 +56,7 @@ def _make_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _make(args: argparse.Namespace) -> int:
     from cardvision.composites.cards import load_kinds
-    from cardvision.composites.dataset import generate, positive_cards
+    from cardvision.composites.dataset import WorkerLost, generate, positive_cards
     from cardvision.composites.geometry import card_aspect, parse_card_size
     from cardvision.composites.scene import Settings
     from cardvision.composites.validate import validate_labels
@@ -76,7 +76,7 @@ def _make(args: argparse.Namespace) -> int:
         manifest = generate(catalog, args.art, args.out, args.n, seed=args.seed, split=args.split,
                             textures_dir=args.textures, settings=settings, kinds=kinds, workers=args.workers,
                             overwrite=args.overwrite, progress=progress, card_aspect=aspect)
-    except (CatalogError, OSError, ValueError) as error:
+    except (CatalogError, OSError, ValueError, WorkerLost) as error:
         return _fail("make-composites", str(error))
     counts = manifest["counts"]
     # A positive face is one a detector should find. The others show too little of the card or

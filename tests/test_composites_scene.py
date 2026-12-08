@@ -373,6 +373,23 @@ def test_the_number_of_worker_processes_does_not_change_the_output(toy, catalog,
     assert sorted(a) == sorted(b) and all(a[name] == b[name] for name in a)
 
 
+def test_a_killed_worker_ends_the_run_with_an_error_instead_of_hanging(toy, catalog, tmp_path, monkeypatch):
+    import multiprocessing
+    import os
+    import signal
+
+    def killed(indices):
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    killed.__module__, killed.__qualname__ = dataset_module.__name__, "_work"
+    monkeypatch.setattr(dataset_module, "_work", killed)
+    monkeypatch.setattr(dataset_module, "WORKER_POLL_SECONDS", 0.2)
+    real_context = multiprocessing.get_context
+    monkeypatch.setattr(multiprocessing, "get_context", lambda name=None: real_context("fork"))  # keeps the patch above
+    with pytest.raises(dataset_module.WorkerLost, match="worker process ended"):
+        generate(catalog, toy[1], tmp_path / "out", n=3, seed=9, kinds=KINDS, workers=2)
+
+
 def test_photometric_effects_do_not_move_anything(toy, catalog):
     pool = CardPool(catalog, toy[1], kinds=KINDS)
     with_effects, jpeg = build_scene(pool, "train", 1, seed=11)
