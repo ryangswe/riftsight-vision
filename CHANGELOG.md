@@ -35,6 +35,10 @@ break the public surface; this file names each break and how to migrate.
   SHA-256 against it, as `evaluate` already did. `make-composites --overwrite` removes the old
   `manifest.json` before it starts, so a replacing run that stops early no longer leaves the earlier
   run's manifest beside the new, shorter labels. A folder `make-composites` finished reads as before.
+- A shown card's `others` no longer leaves out a card whose box has the shown card's top-left
+  corner and width but another height. Boxes were compared on x, y and width only, so such a card
+  counted as the shown card itself, and a host could place the tooltip over it. Focus scope's
+  overlap groups compared faces the same way and now compare all four sides too.
 
 ## [0.16.0] - 2026-12-07
 

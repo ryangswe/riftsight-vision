@@ -262,7 +262,7 @@
         },
         {
           "file": "session-core.test.ts",
-          "line": 2240,
+          "line": 2247,
           "target": false
         }
       ],
@@ -394,42 +394,42 @@
       "tests": [
         {
           "file": "session-core.test.ts",
-          "line": 2768,
+          "line": 2775,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2781,
+          "line": 2788,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2793,
+          "line": 2800,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2807,
+          "line": 2814,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2822,
+          "line": 2829,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2853,
+          "line": 2860,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2868,
+          "line": 2875,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2758,
+          "line": 2765,
           "target": false
         },
         {
@@ -589,12 +589,12 @@
         },
         {
           "file": "session-core.test.ts",
-          "line": 2831,
+          "line": 2838,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2847,
+          "line": 2854,
           "target": false
         },
         {
@@ -895,7 +895,7 @@
         },
         {
           "file": "session-core.test.ts",
-          "line": 2557,
+          "line": 2564,
           "target": false
         }
       ],
@@ -920,7 +920,7 @@
         },
         {
           "file": "session-core.test.ts",
-          "line": 2545,
+          "line": 2552,
           "target": false
         },
         {
@@ -955,27 +955,27 @@
       "tests": [
         {
           "file": "session-core.test.ts",
-          "line": 2696,
+          "line": 2703,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2708,
+          "line": 2715,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2748,
+          "line": 2755,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2889,
+          "line": 2896,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2911,
+          "line": 2918,
           "target": false
         },
         {
@@ -1300,7 +1300,7 @@
         },
         {
           "file": "session-core.test.ts",
-          "line": 2943,
+          "line": 2950,
           "target": false
         }
       ],
@@ -1375,7 +1375,7 @@
         },
         {
           "file": "session-core.test.ts",
-          "line": 2431,
+          "line": 2438,
           "target": false
         }
       ],
@@ -1414,7 +1414,7 @@
       "tests": [
         {
           "file": "geometric-focus.test.ts",
-          "line": 1316,
+          "line": 1329,
           "target": false
         }
       ],
@@ -1639,12 +1639,12 @@
         },
         {
           "file": "session-core.test.ts",
-          "line": 2889,
+          "line": 2896,
           "target": false
         },
         {
           "file": "session-core.test.ts",
-          "line": 2911,
+          "line": 2918,
           "target": false
         },
         {
@@ -1729,7 +1729,7 @@
       "tests": [
         {
           "file": "geometric-focus.test.ts",
-          "line": 1424,
+          "line": 1437,
           "target": false
         },
         {
@@ -2402,7 +2402,7 @@
       "tests": [
         {
           "file": "geometric-focus.test.ts",
-          "line": 1316,
+          "line": 1329,
           "target": false
         }
       ],

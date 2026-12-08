@@ -1170,6 +1170,19 @@ describe("rows 9 and 10: a focus result is read only where its group is verified
 
   const fr = (b: Candidate) => JSON.stringify({ x: b.aabb.x / 800, y: b.aabb.y / 450, width: b.aabb.width / 800, height: b.aabb.height / 450 });
 
+  it("a card with a group face's top-left corner and width but another height is still listed", async () => {
+    // An unverified group of two faces, the second 40 px below the first (IoU 0.56), and a short
+    // card over the top of the first face: same x, y and width, 40 px tall, so too little overlap
+    // (IoU 0.29) to join the group, and none with the second face.
+    const aabb = { x: 300, y: 20, width: 100, height: 40 };
+    const short: Candidate = { aabb, rect: rectOf(aabb), score: 0.9, cls: 0 };
+    const group = [{ box: box(300, 20), red: 100 }, { box: box(300, 60), red: 100 }];
+    const cards = [...group, { box: short, red: 250 }, { box: box(600, 20), red: 250 }];
+    const focus = await othersAt(cards, 650, { geometricScope: "focus" }, fakeStage());
+    expect(focus.shown?.cardId).toBe("A");
+    expect([...focus.others].sort()).toEqual([box(300, 20), box(300, 60), short].map(fr).sort());
+  });
+
   it("row 10 v6: a group with an unverified face lists every face, one that focus suppresses and all keeps included", async () => {
     // U (unverified, boosted once verified) overlaps X, X overlaps Z, U and Z do not overlap. In
     // "all" the boosted U suppresses X and Z is kept; in focus U has no card, X wins and Z is

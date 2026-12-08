@@ -2050,6 +2050,13 @@ describe("neighborBoxes", () => {
     ]);
     expect(neighborBoxes(analysis, { x: 0.3, y: 0.1, width: 0.1, height: 0.2 }, 1)).toHaveLength(1);
   });
+
+  it("keeps a card with the shown card's top-left corner and width but another height", () => {
+    const shown = { x: 0.3, y: 0.1, width: 0.1, height: 0.2 };
+    const shorter = { x: 0.3, y: 0.1, width: 0.1, height: 0.05 };
+    const analysis = { hover: { cards: [{ bounds: shown }, { bounds: shorter }] } } as unknown as FrameAnalysis;
+    expect(neighborBoxes(analysis, shown)).toEqual([shorter]);
+  });
 });
 
 describe("SessionCore: looks refused by the page", () => {
