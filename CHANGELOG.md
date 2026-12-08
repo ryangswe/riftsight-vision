@@ -18,15 +18,20 @@ browser tests that replay recorded looks. Nothing is removed or renamed, no mode
 or recognizer decision changes, and the contract's `PROTOCOL_VERSION` stays 2. Changes that may need
 action:
 
-- `cdn publish-release` checks a refresh verdict's new `candidate.releases` field and refuses a
-  verdict that names another release. A verdict without the field, such as one your own tool
-  writes, is still accepted, with a warning. To have it checked, write
-  `"candidate": {"releases": ["<release id>"]}` (see Fixed).
+- `cdn publish-release` checks a refresh verdict's new `candidate.releases` field. It refuses a
+  verdict that names another release, several releases, or a judged run that recorded no release
+  id, which is what `evaluate hover` records when it is given model files instead of `--release`:
+  run it with `--release`. A verdict without the field, such as one your own tool writes, is still
+  accepted, with a warning. To have it checked, write `"candidate": {"releases": ["<release id>"]}`
+  (see Fixed).
+- `train-detector` and `train-recognizer` refuse a composites folder with no `manifest.json`, or
+  whose `labels.jsonl` was changed after `make-composites` wrote it. Generate the scenes again
+  (see Fixed).
 - `cardvision infer` on a video that reads short of its reported length prints a note on standard
   error. A script that treats any output there as a failure should look for the exit code instead
   (see Fixed).
-- The lock files move to opencv-python-headless 5.1 and cryptography 51, among other
-  updates.
+- The lock files move to opencv-python-headless 5.1 and ml_dtypes 0.7, among other updates;
+  ONNX Runtime and NumPy are unchanged.
 
 ### Changed
 
