@@ -107,10 +107,12 @@ export async function chromeUpload(
     state = (await chromeStatus(item)).lastAsyncUploadState ?? state;
   }
   if (state === "IN_PROGRESS") {
-    // Not a failure: the store may still accept it. Uploading again now would be refused anyway.
+    // Not a failure, but nothing was submitted yet. A re-run is refused while the store still
+    // processes (chromeDecision), then uploads and finishes the run.
     throw new StoreError(
-      `Chrome Web Store is still processing the upload after ${maxPolls} status checks; it may still succeed. ` +
-        "Check the item in the developer dashboard, and upload again only if it failed",
+      `Chrome Web Store is still processing the upload after ${maxPolls} status checks. This is not a failure, ` +
+        "but nothing was submitted for review. Wait a few minutes, then run the upload again: it is refused while " +
+        "the store is still processing, then finishes. Do not upload in the dashboard",
     );
   }
   if (state !== "SUCCEEDED") throw new StoreError(`Chrome Web Store upload ended in ${state}`);
