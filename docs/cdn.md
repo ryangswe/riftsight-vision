@@ -356,10 +356,13 @@ runs first, a dry run included:
    must be a PASS of its own gate, with `rehearsal` present and false, and both must name the
    same rule SHA-256. A release that is not a gated card refresh, such as a first release or one
    with new models, passes `--no-refresh-gate "REASON"` instead; the reason must not be empty and
-   is logged. Each verdict must also name the release being published as the candidate it judged
-   (`candidate.releases`, which `cardvision refresh verdict` records from the runs it judged); a
-   verdict that names another release, or none (one written by an earlier version, or from runs
-   that record no release id), is refused with a request to run `refresh verdict` again. The log
+   is logged. When a verdict carries `candidate` (`cardvision refresh verdict` always writes it,
+   as `{"releases": ["<release id>"]}`, the release id the judged runs record), `candidate.releases`
+   must be exactly the release being published: another id, several ids, an empty list or a
+   `null` (a judged run that recorded no release id) refuses the run, and the message says which.
+   A verdict without `candidate`, written by another tool or by an earlier version, is accepted
+   as before, with a warning that the gate cannot check it is for this release; a tool that writes
+   verdicts can add the field to have it checked. The log
    names each verdict file with its SHA-256, for the update's record. Without `--config` there is no gate.
 
    **`--verdict-r` alone** is accepted when the update adds no cards (for example, only

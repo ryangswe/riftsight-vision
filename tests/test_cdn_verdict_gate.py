@@ -585,13 +585,15 @@ def test_an_upload_whose_first_index_write_fails_is_refused_before_the_folder(se
 @pytest.mark.parametrize("gate", ["R", "N"])
 @pytest.mark.parametrize("dry_run", [True, False])
 @pytest.mark.parametrize("over, reason", [
-    ({"candidate": None}, "does not name the release it judged.*re-run `cardvision refresh verdict`"),
-    ({"candidate": {"releases": []}}, "does not name the release it judged"),
+    ({"candidate": {"releases": []}}, "its candidate names no release"),
+    ({"candidate": "x"}, "its candidate names no release"),
+    ({"candidate": NULL}, "its candidate names no release"),
+    ({"candidate": {"releases": [None]}}, "includes a run that recorded no release id"),
+    ({"candidate": {"releases": [RID, None]}}, "includes a run that recorded no release id"),
     ({"candidate": {"releases": ["f" * 16]}}, f"judged release {'f' * 16}, not {RID}"),
     ({"candidate": {"releases": [RID, "f" * 16]}}, f"judged release {RID}, {'f' * 16}, not {RID}"),
-    ({"candidate": "x"}, "does not name the release it judged"),
 ])
-def test_a_verdict_for_another_release_or_none_is_refused_before_anything(setup, gate, dry_run, over, reason):
+def test_a_verdict_that_names_another_release_or_none_is_refused_before_anything(setup, gate, dry_run, over, reason):
     verdict(setup.tmp / ("replay" if gate == "R" else "newcard"), gate, **over)
     s3 = FakeS3()
     with pytest.raises(Refused, match=reason):
@@ -609,3 +611,13 @@ def test_a_failed_upload_leaves_the_local_settings_file_as_it_was(setup):
     ok = FakeS3()
     assert run(setup, with_args(setup, dry_run=False), ok) == 0
     assert json.loads(setup.cfg_file.read_text())["release"]["id"] == RID, "after a good upload it is written"
+
+
+@pytest.mark.parametrize("gate", ["R", "N"])
+def test_a_verdict_without_a_candidate_is_accepted_with_a_warning(setup, gate):
+    verdict(setup.tmp / ("replay" if gate == "R" else "newcard"), gate, candidate=None)
+    lines: list[str] = []
+    assert run(setup, with_args(setup, dry_run=False), FakeS3(), log=lines.append) == 0
+    warned = [x for x in lines if x.startswith("warning:") and f"VERDICT-{gate}.json" in x]
+    assert len(warned) == 1 and "does not name the release it judged" in warned[0] and '"candidate"' in warned[0]
+    assert not [x for x in lines if x.startswith("warning:") and f"VERDICT-{'N' if gate == 'R' else 'R'}.json" in x]

@@ -23,18 +23,22 @@ break the public surface; this file names each break and how to migrate.
 
 - `cardvision refresh verdict` removes the folder's old `VERDICT-R.json` or `VERDICT-N.json` before it
   judges, so a run that stops early no longer leaves an earlier PASS behind. A verdict now records
-  `candidate.releases`, the release id the judged runs name (an added field). `cdn publish-release`
-  refuses a verdict that names another release than the one being published, or none: a verdict
-  written by an earlier version has no such field, so run `refresh verdict` again on the same
-  folder. Nothing else about verdicts changes.
+  `candidate.releases`, the release id the judged runs name (an added field; `null` stands for a run
+  that recorded no id), and the command prints it on its last line. `cdn publish-release` refuses a
+  verdict that carries `candidate` but names another release than the one being published, several,
+  or a run with no id. A verdict without `candidate` (written by another tool or an earlier
+  version) is accepted as before, with a warning that the gate cannot check it is for this release;
+  a tool that writes verdicts can add `"candidate": {"releases": ["<release id>"]}`.
 - `cdn publish-release --set-pointer` writes the settings file after `config.json` is uploaded, not
   before. A failed upload leaves your copy as it was, and the log says so.
 - `cdn publish` with a settings file or an index that fails to upload now ends with the usual
   `FAILED ... Re-run to retry.` message and a failure exit, instead of a traceback. This covers
   the art index, the derived-set indexes and `config.json`.
-- The Node check of a release folder that `cdn publish-release` runs after the upload gives up after
-  10 minutes. It then says that the folder is already uploaded, that `config.json` was not changed, and
-  to check with `cdn verify-release-live --candidate ID` and run `publish-release` again.
+- The Node check of a release folder on the CDN (`cdn verify-release-live`, and the check
+  `cdn publish-release` runs after the upload) gives up after 10 minutes. It then says the check
+  changed nothing, to run `cdn verify-release-live --candidate ID` again, and, for a
+  `publish-release` run, that the folder is uploaded and `config.json` was not written, so run
+  `publish-release` again to finish.
 - `cdn verify` and `verify-release-live` treat a response cut off part way (an incomplete read) as an
   unreachable address, with the usual message, instead of a traceback.
 - `cardvision pack-features` writes the shards first and the manifest last, each file through a

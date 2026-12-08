@@ -28,9 +28,10 @@ def node_verify(product: CdnConfig, args: list[str], run=None, timeout: float = 
     except subprocess.TimeoutExpired:
         if "--url" in args:  # the check of a release folder that is already on the CDN
             where = args[args.index("--expect-id") + 1] if "--expect-id" in args else "ID"
-            done = (f"the release folder is already uploaded and config.json was not changed; check it with "
-                    f"`cardvision cdn verify-release-live --candidate {where}`, then publish-release again to finish "
-                    "(it finds the files there and uploads nothing)")
+            done = (f"this check only reads the CDN and changed nothing; run it again with "
+                    f"`cardvision cdn verify-release-live --candidate {where}`. If it ran at the end of publish-release, "
+                    "the release folder is already uploaded and config.json was not written: run publish-release again "
+                    "to finish (it finds the files there and uploads nothing)")
         else:
             done = "nothing was uploaded by this check"
         return {"ok": False, "reason": f"{product.verify_script.name} did not answer within {timeout:g} seconds; {done}"}

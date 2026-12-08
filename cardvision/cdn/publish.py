@@ -340,8 +340,10 @@ def refresh_gate(args, log: Callable[[str], None] = print, record: Optional[dict
     alone is accepted too, but only when the release has no new card ids against the live one:
     returns True then, and the caller must run ``no_new_cards_gate`` once it has read the live
     release (it refuses before anything is written). Otherwise returns False. A verdict
-    does not name the candidate it judged, so the log names each file with its SHA-256: which
-    files allowed the move can be checked afterwards. `record`, when given, is filled with what the
+    that carries ``candidate.releases`` (``cardvision refresh verdict`` always writes it) must list
+    exactly `release_id`; a verdict without it, written by another tool or an older version, is
+    accepted with a warning that its freshness cannot be checked. The log names each file with its
+    SHA-256: which files allowed the move can be checked afterwards. `record`, when given, is filled with what the
     release index keeps (it adds ``at`` when it writes): the hashes (cleared), or ``waived`` (the
     reason stays in the log, since the index is public)."""
     reason = getattr(args, "no_refresh_gate", None)
@@ -389,16 +391,24 @@ def refresh_gate(args, log: Callable[[str], None] = print, record: Optional[dict
         if not isinstance(doc.get("rule"), str) or not SHA256_RE.fullmatch(doc["rule"]):
             raise Refused(f"{flag} {path}: no rule SHA-256")
         if release_id is not None:
-            candidate = doc.get("candidate")
-            judged = candidate.get("releases") if isinstance(candidate, dict) else None
-            if not isinstance(judged, list) or not judged or not all(isinstance(i, str) for i in judged):
-                raise Refused(f"{flag} {path}: it does not name the release it judged (an older verdict, or a replay "
-                              f"whose runs record no release id); re-run `cardvision refresh verdict` on the "
-                              f"{'replay' if gate == 'R' else 'new-card'} folder to get a verdict for release {release_id}")
-            if judged != [release_id]:
-                raise Refused(f"{flag} {path}: it judged release {', '.join(judged)}, not {release_id}; re-run the "
-                              f"{'replay' if gate == 'R' else 'new-card check'} for this release, then "
-                              "`cardvision refresh verdict`")
+            if "candidate" not in doc:
+                log(f"warning: {flag} {path} does not name the release it judged, so the gate cannot check that it "
+                    "is for this release; a verdict tool can add "
+                    '"candidate": {"releases": ["<release id>"]} to have it checked')
+            else:
+                candidate = doc["candidate"]
+                judged = candidate.get("releases") if isinstance(candidate, dict) else None
+                what = "replay" if gate == "R" else "new-card check"
+                if not isinstance(judged, list) or not judged:
+                    raise Refused(f"{flag} {path}: its candidate names no release; re-run the {what} and the verdict "
+                                  f"for release {release_id}")
+                if any(not isinstance(i, str) or not i for i in judged):
+                    raise Refused(f"{flag} {path}: it includes a run that recorded no release id (null), so it cannot "
+                                  f"be tied to release {release_id}; re-run the {what} with a release that records "
+                                  "its id, then the verdict")
+                if judged != [release_id]:
+                    raise Refused(f"{flag} {path}: it judged release {', '.join(judged)}, not {release_id}; re-run the "
+                                  f"{what} for this release, then the verdict")
         seen[gate] = (path, doc["rule"], hashlib.sha256(data).hexdigest())
     if "N" in seen and seen["R"][1] != seen["N"][1]:
         raise Refused(f"the verdicts were judged under different rules: R {seen['R'][1]}, N {seen['N'][1]}")

@@ -27,7 +27,8 @@ An input that is missing or not shaped as the tools write it gives INVALID, neve
 traceback. A folder that does not exist gives INVALID and nothing is written; a verdict file
 that cannot be written turns the verdict into INVALID, so that no PASS goes unrecorded. A run
 removes the folder's old verdict file before it judges, so a run that stops early leaves none. The
-verdict records ``candidate.releases``, the release id the judged runs name.
+verdict records ``candidate.releases``, the release id the judged runs name (``null`` for a run
+that names none).
 
 ``realFacesBySource`` counts, for each source, the readable faces of every source type that
 equals one of its ``types`` or starts with one of its ``prefixes``.
@@ -384,15 +385,15 @@ def gate_n(p: Mapping[str, Any], d: str | Path, rule: str | Path | None = None,
 
 
 # --------------------------------------------------------------------------- who was judged
-def candidate_releases(gate: str, p: Mapping[str, Any], folder: str | Path) -> list[str]:
+def candidate_releases(gate: str, p: Mapping[str, Any], folder: str | Path) -> list[str | None]:
     """The release ids the judged runs record for the candidate, sorted and without repeats.
 
     Gate R reads ``candidate.release`` of each ``diff-*.json`` the rule names; gate N reads the
-    release id in each ``cand[-<arm>]/evaluate-hover.json``. A run that records no id adds none, so
-    an empty list means the verdict cannot say which release it judged.
+    release id in each ``cand[-<arm>]/evaluate-hover.json``. A run that records no id adds ``None``
+    (last), so the list says that some judged run did not name its release; an input that cannot
+    be read gives ``[None]``.
     """
     folder = Path(folder)
-    found: set[str] = set()
     try:
         if gate == "replay":
             files = [folder / f"diff-{data}{_suffix(arm)}.json" for data in p["datasets"] for arm in _arms(p)]
@@ -403,9 +404,10 @@ def candidate_releases(gate: str, p: Mapping[str, Any], folder: str | Path) -> l
                 configuration = _read(folder / f"cand{_suffix(arm)}" / "evaluate-hover.json").get("configuration") or {}
                 ids.append(configuration.get("release") or configuration.get("releaseId"))
     except INPUT_ERRORS:
-        return []
-    found.update(i for i in ids if isinstance(i, str) and i)
-    return sorted(found)
+        return [None]
+    named = sorted({i for i in ids if isinstance(i, str) and i})
+    missing = not ids or any(not (isinstance(i, str) and i) for i in ids)
+    return named + [None] if missing else named
 
 
 # --------------------------------------------------------------------------- one entry point
@@ -434,7 +436,7 @@ def judge(gate: str, folder: str | Path, rule: str | Path, *, sha_file: str | Pa
             pass
         except OSError as error:
             return {"gate": GATES[gate], "rule": None, "verdict": "INVALID",
-                    "notes": [f"could not remove the old {stale}: {error}"], "detail": {}, "candidate": {"releases": []},
+                    "notes": [f"could not remove the old {stale}: {error}"], "detail": {}, "candidate": {"releases": [None]},
                     "rehearsal": bool(rehearsal)}
     p, sha = load_rule(rule, sha_file)
     if rehearsal is None:
@@ -453,7 +455,7 @@ def judge(gate: str, folder: str | Path, rule: str | Path, *, sha_file: str | Pa
             verdict, notes, rows = "INVALID", [f"unreadable input: {type(error).__name__}: {error}"], {}
     out = {"gate": GATES[gate], "rule": sha, "verdict": verdict, "notes": notes, "detail": rows,
            "rehearsal": rehearsal,
-           "candidate": {"releases": candidate_releases(gate, p, folder) if present else []}}
+           "candidate": {"releases": candidate_releases(gate, p, folder) if present else [None]}}
     if write and present:
         target = Path(folder, f"VERDICT-{out['gate']}.json")
         try:

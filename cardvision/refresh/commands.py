@@ -183,4 +183,6 @@ def _verdict(args: argparse.Namespace) -> int:
     for key, value in out["detail"].items():
         shown = {kk: vv for kk, vv in value.items() if kk != "events"} if isinstance(value, dict) else value
         print(key, json.dumps(shown))
+    releases = out["candidate"]["releases"]
+    print("candidate releases: " + ", ".join(r if r else "(a run that recorded no release id)" for r in releases))
     return EXIT[out["verdict"]]

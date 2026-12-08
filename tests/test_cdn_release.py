@@ -331,7 +331,7 @@ def test_a_node_check_that_does_not_answer_in_time_is_a_refusal_that_says_what_i
         raise subprocess.TimeoutExpired(cmd, k["timeout"])
     out = node_verify(p, ["--url", "U", "--expect-id", RID], run=hang, timeout=5)
     assert seen["timeout"] == 5 and out["ok"] is False
-    assert "did not answer within 5 seconds" in out["reason"] and "already uploaded" in out["reason"]
-    assert f"verify-release-live --candidate {RID}" in out["reason"] and "config.json was not changed" in out["reason"]
+    assert "did not answer within 5 seconds" in out["reason"] and "changed nothing" in out["reason"]
+    assert f"verify-release-live --candidate {RID}" in out["reason"] and "publish-release again" in out["reason"]
     before = node_verify(p, ["--dir", "D", "--expect-id", RID], run=hang, timeout=5)
     assert before["ok"] is False and "nothing was uploaded" in before["reason"]

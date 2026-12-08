@@ -331,7 +331,7 @@ cardvision cdn publish-release --env-file "$ENV" --release "$UPD/rel/$ID" --lega
 Add `--geometric "$UPD/geometric.json" --geo-manifest-sha256 "$MANIFEST_SHA"` for the stage, a
 `--data-file` for each data file the product publishes with a release, and `--sessions` when the
 tool asks for it. The two verdicts are the ones from steps 4 and 5: the tool refuses to move the pointer
-unless both are a PASS, not a rehearsal, under the same rule. For an update with no new cards
+unless both are a PASS, not a rehearsal, under the same rule, and each `candidate.releases` is this release (a verdict without it passes with a warning). For an update with no new cards
 (step 5), leave out `--verdict-n`; the tool checks that no card id is new before it writes anything.
 
 - **Expect:** the refresh gate's two lines (each verdict file with its SHA-256), the seal, the

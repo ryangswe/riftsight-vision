@@ -80,9 +80,10 @@ gets no file; a verdict file that cannot be written turns the verdict into INVAL
 removes the folder's old verdict file before it judges, so a run that stops early leaves none
 rather than an earlier PASS. The verdict records the release the judged runs name as the
 candidate, as `candidate.releases` (gate R reads it from each `diff-*.json`'s `candidate.release`,
-gate N from each `cand*/evaluate-hover.json`); `cdn publish-release` refuses a verdict that does
-not name the release it publishes. A verdict written by an earlier version has no such field: run
-`verdict` again on the same folder.
+gate N from each `cand*/evaluate-hover.json`); `cdn publish-release` refuses a verdict whose
+`candidate.releases` is not exactly the release it publishes (a run that records no id appears as
+`null`); a verdict without the field is accepted with a warning. `verdict` prints the releases it
+recorded on its last line.
 
 What `verdict` reads, for one arm (with arms, every name ends in `-<arm>`):
 

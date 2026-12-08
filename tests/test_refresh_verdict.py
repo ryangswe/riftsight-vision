@@ -585,3 +585,26 @@ def test_an_old_verdict_does_not_survive_a_run_that_stops_before_writing(tmp_pat
     rule.write_text(rule.read_text() + "edited\n", encoding="utf-8")  # no longer the frozen hash: refused
     assert refresh(["verdict", "replay", str(folder), "--rule", str(rule)]) == 3
     assert not (folder / "VERDICT-R.json").exists(), "the earlier PASS is gone"
+
+
+def test_a_run_that_records_no_release_id_is_listed_as_null(tmp_path):
+    rule = write_rule(tmp_path / "rule", PARAMS)
+    folder = replay_folder(tmp_path / "replay")
+    doc = json.loads((folder / "diff-generated.json").read_text())
+    doc["candidate"]["release"] = None
+    (folder / "diff-generated.json").write_text(json.dumps(doc), encoding="utf-8")
+    out = judge("replay", folder, rule)
+    assert out["verdict"] == "PASS" and out["candidate"] == {"releases": [CAND_ID, None]}
+    assert json.loads((folder / "VERDICT-R.json").read_text())["candidate"] == {"releases": [CAND_ID, None]}
+
+
+def test_the_verdict_command_prints_the_candidate_releases_it_recorded(tmp_path, capsys):
+    rule = write_rule(tmp_path / "rule", PARAMS)
+    assert refresh(["verdict", "replay", str(replay_folder(tmp_path / "a")), "--rule", str(rule)]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == f"candidate releases: {CAND_ID}"
+    folder = replay_folder(tmp_path / "b")
+    doc = json.loads((folder / "diff-real.json").read_text())
+    doc["candidate"]["release"] = None
+    (folder / "diff-real.json").write_text(json.dumps(doc), encoding="utf-8")
+    refresh(["verdict", "replay", str(folder), "--rule", str(rule)])
+    assert capsys.readouterr().out.splitlines()[-1] == f"candidate releases: {CAND_ID}, (a run that recorded no release id)"
