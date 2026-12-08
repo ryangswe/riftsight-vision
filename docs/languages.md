@@ -144,7 +144,10 @@ otherwise.
 Card numbers usually match across a game's language editions, but not always for alternate
 arts (parallels, reprints with new artwork). The same number in another language can be a
 different artwork, so a number alone is not enough. Compare the artwork itself, leaving out the
-text box, and match each printing in three steps:
+text box and anything printed in different places across editions, such as a watermark on preview
+pictures. In one game, one edition printed its watermark lower on the card than the others, so for
+that language the comparison used only the artwork between 10% and 40% of the card's height,
+which ends above the watermark. Match each printing in three steps:
 
 1. **Same number, confirmed by the artwork.** Take the printing with the same number in that
    language when its artwork scores above a high threshold.

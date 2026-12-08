@@ -18,6 +18,13 @@ break the public surface; this file names each break and how to migrate.
   check, 15 for the release job and 10 for attaching to the release. A
   stalled download or upload no longer holds a job for GitHub's six-hour default. A product that
   copied the templates can add the same lines; a test checks that every template job has one.
+- The workflows' ffmpeg install step runs with `set -euo pipefail`, so an ffmpeg or ffprobe binary
+  that cannot run fails the step instead of passing it and failing in a later one.
+- `vendor` says, when OpenCV.js is not in `dist/`, to build it with
+  `node scripts/build-opencv.mjs --work FOLDER` and then `npm run build`, which copies it into
+  `dist/`, or to vendor with `--no-opencv`. It used to ask only for the toolkit build, which copies
+  OpenCV.js only once it has been built.
+- `tests/shard_seconds.json` has new per-file seconds, so the test parts are balanced again.
 
 ### Fixed
 

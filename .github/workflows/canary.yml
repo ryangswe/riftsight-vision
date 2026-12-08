@@ -126,6 +126,7 @@ jobs:
         env:
           FFMPEG_RELEASE: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/ffmpeg"
           cd "$RUNNER_TEMP/ffmpeg"
           for program in ffmpeg ffprobe; do
