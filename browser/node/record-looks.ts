@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Record what the pipeline answers, look by look, on frames cut from a real video, so that tests
 // can replay a recording's jittering boxes and missed looks through the hover session
-// (test/recorded-looks.test.ts). The models run on ONNX Runtime Web's WebAssembly backend under
+// (test/recorded-hover.test.ts). The models run on ONNX Runtime Web's WebAssembly backend under
 // Node, as `agreement.ts` runs them.
 //
 // Usage: node scripts/record-looks.mjs JOB.json > RECORDING.json
 //
-//   JOB.json  {"release": "<path of a release document>", "source": {...},
-//              "frames": [{"t": <seconds into the clip>, "rgba": "<path of raw RGBA bytes>",
+//   JOB.json  {"release": "<path of a release document>", "about": "<what the frames are>",
+//              "source": {...}, "frames": [{"t": <seconds into the clip>, "rgba": "<path of raw RGBA bytes>",
 //                          "width": W, "height": H}]}
 //
 // Each frame is analyzed alone (the pipeline is reset before it), so any look can answer any
 // request in any order. A recording keeps numbers only: the frame size, each box with its
 // detector score and, for a face, the card id the accept rule named (or none), the best row's
 // id, the score, the margin and whether the box was kept. Card names are left out; the replay
-// uses the id in their place. `source` is copied as it is: what the frames were cut from.
+// uses the id in their place. `about` and `source` are copied as they are: what the frames were
+// cut from, in words and as fields. The file is written one look a line, as the fixtures in
+// test/fixtures/recorded-looks are.
 
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -24,6 +26,7 @@ import { fetchFile } from "./files.js";
 
 interface Job {
   release: string;
+  about: string;
   source: Record<string, unknown>;
   frames: Array<{ t: number; rgba: string; width: number; height: number }>;
 }
@@ -34,6 +37,7 @@ async function main(): Promise<void> {
   const jobPath = process.argv[2];
   if (!jobPath) throw new Error("usage: node scripts/record-looks.mjs JOB.json");
   const job = JSON.parse(await readFile(jobPath, "utf-8")) as Job;
+  if (typeof job.about !== "string" || job.about === "") throw new Error("JOB.json: about must say what the frames are");
   const loaded = await loadRelease(pathToFileURL(job.release), { providers: ["wasm"], deps: { fetchFn: fetchFile } });
   const looks = [];
   let frame: { width: number; height: number } | null = null;
@@ -64,9 +68,11 @@ async function main(): Promise<void> {
     });
   }
   await loaded.dispose();
-  process.stdout.write(
-    `${JSON.stringify({ release: loaded.release.id, selection: loaded.release.hover.selection, maxAgeMs: loaded.release.hover.maxAgeMs, source: job.source, frame, looks })}\n`,
-  );
+  const head = { about: job.about, release: loaded.release.id, selection: loaded.release.hover.selection, maxAgeMs: loaded.release.hover.maxAgeMs, source: job.source, frame };
+  const lines = ["{", ...Object.entries(head).map(([key, value]) => `  ${JSON.stringify(key)}: ${JSON.stringify(value)},`), '  "looks": ['];
+  looks.forEach((look, i) => lines.push(`    ${JSON.stringify(look)}${i < looks.length - 1 ? "," : ""}`));
+  lines.push("  ]", "}");
+  process.stdout.write(`${lines.join("\n")}\n`);
 }
 
 main().catch((error: unknown) => {

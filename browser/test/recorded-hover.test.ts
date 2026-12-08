@@ -217,7 +217,11 @@ describe("the reading hold on recorded looks", () => {
     // Atlas: OGN-232 at (1018, 500) beside the big card preview the game shows over the board
     // (SFD-167 and SFD-206, looks 15 to 17, the same box). Look 47 shows another big card, VEN-083,
     // in that box and over the pointer: a new card landing where an old neighbor was. The session
-    // must see an odd look (start at 6.5 s, one look a second) to see look 47.
+    // must see an odd look (start at 6.5 s, one look a second) to see look 47. This guards the
+    // outcome, with two rules in play: a remembered neighbor matches a new card only by card as
+    // well as box, and the previews have long been forgotten by look 47 (the hold remembers the
+    // overlapping cards of its last few sightings). Loosening either rule alone still passes here;
+    // the session-core tests pin each one.
     it("a new card lands where an old neighbor was", () => {
       const [x, y] = [1024, 502];
       expect(namedAt(atlas, 13, x, y)).toBe("OGN-232");
