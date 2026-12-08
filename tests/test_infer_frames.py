@@ -150,7 +150,7 @@ def made(tmp_path_factory):
     video = ["-f", "lavfi", "-i", "testsrc=size=160x120:rate=30"]
     sound = ["-f", "lavfi", "-i", "sine=frequency=440"]
     source = folder / "source.mp4"
-    _ffmpeg(*video, *sound, "-t", "30", "-c:v", "mpeg4", "-g", "30", "-c:a", "aac", "-movflags", "+faststart", str(source))
+    _ffmpeg(*video, *sound, "-t", "30", "-c:v", "mpeg4", "-g", "90", "-c:a", "aac", "-movflags", "+faststart", str(source))
     cut = folder / "cut.mp4"   # a lossless cut: its edit list makes the file report more frames than it holds
     _ffmpeg("-ss", "7.3", "-i", str(source), "-t", "20", "-c", "copy", str(cut))
     longer = folder / "longer-audio.mkv"   # 10 s of video beside 15 s of audio
@@ -164,7 +164,7 @@ def made(tmp_path_factory):
 def test_a_video_cut_without_re_encoding_is_read_whole(made, capsys):
     frames = list(read_video(made["cut"], every=1.0))
     assert len(frames) >= 19   # about 20 s of video, a frame a second; no error
-    capsys.readouterr()
+    assert "warning:" in capsys.readouterr().err   # the edit list's lead-in makes it read short of its count
 
 
 def test_a_video_whose_audio_outlasts_its_video_is_read_whole(made, capsys):
