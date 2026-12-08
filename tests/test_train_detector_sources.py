@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import pickle
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -201,6 +202,19 @@ def test_the_composites_stream_reads_a_generated_folder(data):
     S.check_stream(stream)
     with pytest.raises(S.SourceError, match="no labels.jsonl"):
         S.composites_stream(config_for({"composites": {"folder": str(folder / "images")}}, ["composites"]))
+
+
+def test_the_composites_stream_refuses_a_folder_whose_run_did_not_finish(data, tmp_path):
+    copy = tmp_path / "composites"
+    shutil.copytree(data["streams"]["composites"]["folder"], copy)
+    config = config_for({"composites": {"folder": str(copy)}}, ["composites"])
+    labels = (copy / "labels.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+    (copy / "labels.jsonl").write_text("".join(labels[:5]), encoding="utf-8")   # 5 of the 8 scenes
+    with pytest.raises(S.SourceError, match="not the file the generator finished writing"):
+        S.composites_stream(config)
+    (copy / "manifest.json").unlink()
+    with pytest.raises(S.SourceError, match="did not finish"):
+        S.composites_stream(config)
 
 
 # ------------------------------------------------------------------------- negatives stream

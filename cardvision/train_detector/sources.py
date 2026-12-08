@@ -347,13 +347,15 @@ def real_stream(config: Config) -> Stream:
 
 def composites_stream(config: Config) -> Stream:
     """The ``composites`` stream: a folder written by ``cardvision make-composites``."""
-    from cardvision.composites.dataset import LABELS_NAME, MANIFEST_NAME, read_labels
+    from cardvision.composites.dataset import (LABELS_NAME, MANIFEST_NAME, UnfinishedFolder, finished_manifest,
+                                               read_labels)
 
     options = _options(config, "composites", ("folder",), ())
     folder = Path(options["folder"])
-    if not (folder / LABELS_NAME).is_file():
-        raise SourceError(f"{folder}: no {LABELS_NAME}; the composites stream reads a folder written by "
-                          "cardvision make-composites")
+    try:
+        generated = finished_manifest(folder)
+    except UnfinishedFolder as error:
+        raise SourceError(f"the composites stream: {error}") from None
     scenes = read_labels(folder)
     if not scenes:
         raise SourceError(f"{folder}: {LABELS_NAME} lists no scene")
@@ -364,10 +366,8 @@ def composites_stream(config: Config) -> Stream:
     targets = [composite_targets(scene) for scene in scenes]
     record: dict[str, Any] = {"scenes": len(scenes), "labelsSha256": file_sha256(folder / LABELS_NAME),
                               **count_targets(targets)}
-    if (folder / MANIFEST_NAME).is_file():
-        generated = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
-        record["generator"] = {key: generated.get(key) for key in ("format", "formatVersion", "split", "seed")}
-        record["manifestSha256"] = file_sha256(folder / MANIFEST_NAME)
+    record["generator"] = {key: generated.get(key) for key in ("format", "formatVersion", "split", "seed")}
+    record["manifestSha256"] = file_sha256(folder / MANIFEST_NAME)
     frames = ImageFrames(paths, width=config.store_width, draft=True)
     return Stream("composites", frames, targets, record=record)
 
