@@ -27,7 +27,7 @@ const TICK_MS = 250;
 type FrameRequest = Extract<WorkerRequest, { kind: "frame" }>;
 
 /** A session over a recorded clip. */
-class ClipRig {
+class ClipReplay {
   clock = 1_000;
   /** Media time in seconds. */
   media: number;
@@ -114,7 +114,7 @@ class ClipRig {
   }
 
   /** Time passes by `ms`, in driver ticks; a playing video presents a frame each tick. */
-  advance(ms: number, each?: (rig: ClipRig) => void): void {
+  advance(ms: number, each?: (replay: ClipReplay) => void): void {
     for (let spent = 0; spent < ms; spent += TICK_MS) {
       this.clock += TICK_MS;
       if (this.playing) {
@@ -130,9 +130,9 @@ class ClipRig {
   /** Play `ms` with the pointer resting at (x, y) but for a one-pixel tremor each second. */
   playTrembling(x: number, y: number, ms: number): void {
     let ticks = 0;
-    this.advance(ms, (rig) => {
+    this.advance(ms, (replay) => {
       ticks += 1;
-      if (ticks % 4 === 0) rig.pointerAt(x + (ticks % 8 === 0 ? 1 : -1), y);
+      if (ticks % 4 === 0) replay.pointerAt(x + (ticks % 8 === 0 ? 1 : -1), y);
     });
   }
 }
@@ -144,7 +144,7 @@ const physical = loadRecording("physical");
 const namedAt = (rec: Recording, look: number, x: number, y: number): string | null => hoverAt(analysisOf(rec, rec.looks[look]!), x, y).cardId;
 
 /** Card ids of the messages, `null` for a message that shows nothing. */
-const cardIds = (rig: ClipRig): Array<string | null> => rig.shown.map((m) => m.card?.cardId ?? null);
+const cardIds = (replay: ClipReplay): Array<string | null> => replay.shown.map((m) => m.card?.cardId ?? null);
 
 describe("the reading hold on recorded looks", () => {
   // The big card at (732, 406) on the Atlas board: named by looks 0 to 4, missed by look 5, and
@@ -154,43 +154,43 @@ describe("the reading hold on recorded looks", () => {
     for (let look = 0; look <= 4; look += 1) expect(namedAt(atlas, look, x, y), `look ${look}`).toBe("VEN-083");
     for (let look = 6; look < atlas.looks.length; look += 1) expect(namedAt(atlas, look, x, y), `look ${look}`).toBeNull();
 
-    const rig = new ClipRig(atlas, 0, { hold: READING_HOLD });
-    rig.pointerAt(x, y);
+    const replay = new ClipReplay(atlas, 0, { hold: READING_HOLD });
+    replay.pointerAt(x, y);
     // The pointer rests: looks stop 10 s after its last move, and the newest answer ages out
     // (hover max age, 2 s) while the video plays on to 25 s.
-    rig.advance(25_000);
+    replay.advance(25_000);
 
-    const held = rig.shown.map((m) => m.card?.held === true);
+    const held = replay.shown.map((m) => m.card?.held === true);
     const first = held.indexOf(true);
     expect(first, "the outline is hidden once looks show the card gone").toBeGreaterThan(0);
-    const lastLook = rig.requests.at(-1)!.clip;
-    expect(rig.clip - lastLook, "the kept card outlives the hover's max age").toBeGreaterThan(atlas.maxAgeMs / 1000 * 2);
+    const lastLook = replay.requests.at(-1)!.clip;
+    expect(replay.clip - lastLook, "the kept card outlives the hover's max age").toBeGreaterThan(atlas.maxAgeMs / 1000 * 2);
     // `held` may be set once and never comes off again: no message after it shows the card
     // without the mark, and the kept card is still the one shown at the end.
-    expect(held.slice(first), `held across the messages ${JSON.stringify(rig.shown.map((m) => [m.clip, m.card?.cardId, m.card?.held]))}`).not.toContain(false);
-    expect(new Set(cardIds(rig))).toEqual(new Set(["VEN-083"]));
-    expect(rig.core.shown()).toMatchObject({ cardId: "VEN-083", held: true });
+    expect(held.slice(first), `held across the messages ${JSON.stringify(replay.shown.map((m) => [m.clip, m.card?.cardId, m.card?.held]))}`).not.toContain(false);
+    expect(new Set(cardIds(replay))).toEqual(new Set(["VEN-083"]));
+    expect(replay.core.shown()).toMatchObject({ cardId: "VEN-083", held: true });
   });
 
   // A card on the Atlas hand fan, beside others that overlap it in every look.
   it("2. keeps its memory of overlapping cards bounded however often shown() is read", () => {
     const [x, y] = [490, 670];
-    const rig = new ClipRig(atlas, 3.5, { hold: READING_HOLD });
+    const replay = new ClipReplay(atlas, 3.5, { hold: READING_HOLD });
     // What the hold remembers about the cards overlapping the kept one (its private state: the
     // size of that list is the only way to see that it does not grow).
     const memory = (): number => {
-      const held = (rig.core as unknown as { held: { reading?: { neighbors: unknown[] }; neighbors?: unknown[] } | null }).held;
+      const held = (replay.core as unknown as { held: { reading?: { neighbors: unknown[] }; neighbors?: unknown[] } | null }).held;
       return (held?.reading?.neighbors ?? held?.neighbors ?? []).length;
     };
-    rig.pointerAt(x, y);
+    replay.pointerAt(x, y);
     const sizes: number[] = [];
     // A host reads shown() several times per tick; here 200 times.
-    rig.advance(8_000, (r) => {
+    replay.advance(8_000, (r) => {
       for (let i = 0; i < 200; i += 1) r.core.shown();
       sizes.push(memory());
     });
-    expect(rig.looks.length, "several looks were taken").toBeGreaterThan(3);
-    expect(new Set(cardIds(rig))).toEqual(new Set(["VEN-083"]));
+    expect(replay.looks.length, "several looks were taken").toBeGreaterThan(3);
+    expect(new Set(cardIds(replay))).toEqual(new Set(["VEN-083"]));
     expect(Math.min(...sizes), "the fan overlaps the kept card").toBeGreaterThan(0);
     expect(Math.max(...sizes), `memory after each tick: ${sizes.join(",")}`).toBeLessThanOrEqual(16);
     expect(sizes.at(-1), "no growth with more reads").toBe(sizes[8]);
@@ -203,15 +203,15 @@ describe("the reading hold on recorded looks", () => {
     // meet and only trembles, so the card that slid under it must not replace the kept one.
     it("a card slides under it while it trembles", () => {
       const [x, y] = [808, 311];
-      const rig = new ClipRig(physical, 0, { hold: READING_HOLD });
-      rig.pointerAt(x, y);
-      rig.playTrembling(x, y, 22_000);
+      const replay = new ClipReplay(physical, 0, { hold: READING_HOLD });
+      replay.pointerAt(x, y);
+      replay.playTrembling(x, y, 22_000);
       expect(namedAt(physical, 0, x, y)).toBe("VEN-038");
       expect(namedAt(physical, 24, x, y)).toBe("VEN-038");
       expect(namedAt(physical, 28, x, y), "the card that slid in").toBe("VEN-058");
-      expect(rig.looks, "the session saw both looks").toEqual(expect.arrayContaining([24, 28]));
-      expect(new Set(cardIds(rig))).toEqual(new Set(["VEN-038"]));
-      expect(rig.core.shown()).toMatchObject({ cardId: "VEN-038", held: true });
+      expect(replay.looks, "the session saw both looks").toEqual(expect.arrayContaining([24, 28]));
+      expect(new Set(cardIds(replay))).toEqual(new Set(["VEN-038"]));
+      expect(replay.core.shown()).toMatchObject({ cardId: "VEN-038", held: true });
     });
 
     // Atlas: OGN-232 at (1018, 500) beside the big card preview the game shows over the board
@@ -226,12 +226,12 @@ describe("the reading hold on recorded looks", () => {
       const [x, y] = [1024, 502];
       expect(namedAt(atlas, 13, x, y)).toBe("OGN-232");
       expect(namedAt(atlas, 47, x, y)).toBe("VEN-083");
-      const rig = new ClipRig(atlas, 6.5, { hold: READING_HOLD });
-      rig.pointerAt(x, y);
-      rig.playTrembling(x, y, 18_000);
-      expect(rig.looks, "the session saw the previews and the landing").toEqual(expect.arrayContaining([15, 17, 47]));
-      expect(new Set(cardIds(rig))).toEqual(new Set(["OGN-232"]));
-      expect(rig.core.shown()).toMatchObject({ cardId: "OGN-232" });
+      const replay = new ClipReplay(atlas, 6.5, { hold: READING_HOLD });
+      replay.pointerAt(x, y);
+      replay.playTrembling(x, y, 18_000);
+      expect(replay.looks, "the session saw the previews and the landing").toEqual(expect.arrayContaining([15, 17, 47]));
+      expect(new Set(cardIds(replay))).toEqual(new Set(["OGN-232"]));
+      expect(replay.core.shown()).toMatchObject({ cardId: "OGN-232" });
     });
   });
 
@@ -242,22 +242,22 @@ describe("the reading hold on recorded looks", () => {
     // the single miss, 24 and 26 the double.
     const [x, y] = [1012, 268];
     it("does not set held, and sets it after two in a row", () => {
-      const rig = new ClipRig(physical, 0, { hold: READING_HOLD });
-      rig.pointerAt(x, y);
-      rig.playTrembling(x, y, 11_500);
-      const answered = rig.looks;
+      const replay = new ClipReplay(physical, 0, { hold: READING_HOLD });
+      replay.pointerAt(x, y);
+      replay.playTrembling(x, y, 11_500);
+      const answered = replay.looks;
       const misses = answered.filter((look) => namedAt(physical, look, x, y) !== "SFD-R02");
       expect(misses, "a look that names another card at the kept card's spot").toContain(12);
       for (let i = 1; i < answered.length; i += 1) expect(misses.includes(answered[i - 1]!) && misses.includes(answered[i]!), `looks ${answered[i - 1]} and ${answered[i]}`).toBe(false);
-      expect(rig.shown.map((m) => m.card?.held), "held while the card is only missed once").not.toContain(true);
-      expect(new Set(cardIds(rig))).toEqual(new Set(["SFD-R02"]));
+      expect(replay.shown.map((m) => m.card?.held), "held while the card is only missed once").not.toContain(true);
+      expect(new Set(cardIds(replay))).toEqual(new Set(["SFD-R02"]));
 
       // The rest of the clip: looks 24 and 26 miss it in a row, and now held is set.
-      rig.playTrembling(x, y, 3_000);
+      replay.playTrembling(x, y, 3_000);
       expect(namedAt(physical, 24, x, y)).not.toBe("SFD-R02");
       expect(namedAt(physical, 26, x, y)).toBeNull();
-      expect(rig.looks).toEqual(expect.arrayContaining([24, 26]));
-      expect(rig.core.shown()).toMatchObject({ cardId: "SFD-R02", held: true });
+      expect(replay.looks).toEqual(expect.arrayContaining([24, 26]));
+      expect(replay.core.shown()).toMatchObject({ cardId: "SFD-R02", held: true });
     });
   });
 });
@@ -273,27 +273,27 @@ describe("the session's reports on recorded looks", () => {
     for (const b of track) for (let k = 0; k < 4; k += 1) expect(Math.abs(b[k]! - track[0]![k]!)).toBeLessThan(0.05 * (k % 2 === 0 ? b[2] : b[3]));
     for (let look = 0; look < physical.looks.length; look += 1) expect(namedAt(physical, look, x, y), `look ${look}`).toBe("OGN-120");
 
-    const rig = new ClipRig(physical, 0, { hold: READING_HOLD });
-    rig.pointerAt(x, y);
-    rig.playTrembling(x, y, 29_000);
-    expect(rig.looks.length, "looks taken").toBeGreaterThan(20);
-    expect(rig.shown.map((m) => [m.card?.cardId, m.card?.held])).toEqual([["OGN-120", undefined]]);
+    const replay = new ClipReplay(physical, 0, { hold: READING_HOLD });
+    replay.pointerAt(x, y);
+    replay.playTrembling(x, y, 29_000);
+    expect(replay.looks.length, "looks taken").toBeGreaterThan(20);
+    expect(replay.shown.map((m) => [m.card?.cardId, m.card?.held])).toEqual([["OGN-120", undefined]]);
   });
 
   // A paused picture is one recorded look held still (look 2 of the Atlas clip), and the stage
   // is asked for but not ready yet (loading).
   it("4. analyzes a paused picture once when the geometric stage is not ready", () => {
-    const rig = new ClipRig(atlas, 1, { hold: READING_HOLD, geometricScope: "focus", geometric: true });
-    rig.playing = false;
-    rig.core.presented(rig.media);
-    rig.pointerAt(816, 523);
-    rig.advance(12_000, (r) => {
+    const replay = new ClipReplay(atlas, 1, { hold: READING_HOLD, geometricScope: "focus", geometric: true });
+    replay.playing = false;
+    replay.core.presented(replay.media);
+    replay.pointerAt(816, 523);
+    replay.advance(12_000, (r) => {
       if (Math.round(r.clock / TICK_MS) % 8 === 0) r.pointerAt(817, 523);
     });
-    const kinds = rig.requests.map((r) => (r.request.reuseOf !== undefined ? "reused" : r.request.geometricScope === "focus" ? "focus" : "full"));
+    const kinds = replay.requests.map((r) => (r.request.reuseOf !== undefined ? "reused" : r.request.geometricScope === "focus" ? "focus" : "full"));
     expect(kinds.length, "the picture was looked at again").toBeGreaterThanOrEqual(3);
     expect(kinds.slice(0, 3)).toEqual(["focus", "reused", "reused"]);
-    expect(rig.looks, "one analysis of the picture").toEqual([2]);
-    expect(rig.core.shown()).toMatchObject({ cardId: "VEN-083" });
+    expect(replay.looks, "one analysis of the picture").toEqual([2]);
+    expect(replay.core.shown()).toMatchObject({ cardId: "VEN-083" });
   });
 });
