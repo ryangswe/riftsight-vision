@@ -162,7 +162,13 @@ export function planFiles({ root, dist, options }) {
   if (!existsSync(join(runtimeDist, "worker.js"))) throw new Error(`${join(runtimeDist, "worker.js")} is missing (build the toolkit first: npm run build in browser/)`);
   const files = [];
   const need = (name, source) => {
-    if (!existsSync(source)) throw new Error(`${source} is missing (build the toolkit first: npm run build in browser/)`);
+    if (!existsSync(source)) {
+      // OpenCV.js comes from its own build, not from `npm run build`.
+      const hint = OPENCV_FILES.includes(name)
+        ? "OpenCV.js was never built here: build it with `node scripts/build-opencv.mjs --work FOLDER` in browser/, or vendor without it (--no-opencv)"
+        : "build the toolkit first: npm run build in browser/";
+      throw new Error(`${source} is missing (${hint})`);
+    }
     files.push([name, source]);
   };
   for (const name of RUNTIME_FILES) {
