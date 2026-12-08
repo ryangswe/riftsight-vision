@@ -15,6 +15,10 @@ break the public surface; this file names each break and how to migrate.
   status check, the error says so instead of saying the upload "ended in IN_PROGRESS". It is not a
   failure, but nothing was submitted for review: wait a few minutes and run the upload again, which
   is refused while the store is still processing and then finishes.
+- The labeler answers a save it could not write (a full disk, a folder that can't be written) with
+  an error that gives the reason, instead of closing the connection, which the page reported as
+  "the server did not answer". Any other failure while handling a save or another request from the
+  page gets an error answer too; the terminal still shows the traceback.
 
 ## [0.16.0] - 2026-12-07
 

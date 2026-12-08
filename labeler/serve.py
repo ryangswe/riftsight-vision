@@ -2066,6 +2066,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with GATE.read():  # the run is checked and the save written with no switch in between
                 self._post(parts, body)
+        except OSError as error:
+            # A label file that could not be written (a full disk, a folder that can't be written):
+            # the page shows this reason, not "the server did not answer".
+            traceback.print_exc()
+            self._json({"error": f"the labels could not be written: {error}", "problem": "write-failed"}, 500)
+        except Exception as error:
+            traceback.print_exc()
+            self._json({"error": f"the tool failed on this request: {error!r}; the terminal has the details"}, 500)
         finally:
             if saving:
                 with SAVES.lock:
