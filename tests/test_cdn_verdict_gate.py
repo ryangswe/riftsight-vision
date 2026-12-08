@@ -44,7 +44,8 @@ def no_pointer(url, **k):
 def verdict(folder: Path, which: str, **over) -> Path:
     """A verdict file as ``cardvision refresh verdict`` writes it for gate `which`, with `over` applied
     (None removes a key)."""
-    doc = {"gate": which, "rule": RULE, "verdict": "PASS", "notes": [], "detail": {}, "rehearsal": False}
+    doc = {"gate": which, "rule": RULE, "verdict": "PASS", "notes": [], "detail": {}, "rehearsal": False,
+           "candidate": {"releases": [RID]}}
     for key, value in over.items():
         if value is None:
             doc.pop(key, None)
@@ -578,3 +579,33 @@ def test_an_upload_whose_first_index_write_fails_is_refused_before_the_folder(se
         run(setup, with_args(setup, dry_run=False), s3)
     assert not s3.puts and not s3.objects, "no folder file, no config.json"
     assert setup.cfg_file.read_text() == json.dumps(EXAMPLE_SETTINGS)
+
+
+# ---------------------------------------------------------------- a verdict names the release it judged
+@pytest.mark.parametrize("gate", ["R", "N"])
+@pytest.mark.parametrize("dry_run", [True, False])
+@pytest.mark.parametrize("over, reason", [
+    ({"candidate": None}, "does not name the release it judged.*re-run `cardvision refresh verdict`"),
+    ({"candidate": {"releases": []}}, "does not name the release it judged"),
+    ({"candidate": {"releases": ["f" * 16]}}, f"judged release {'f' * 16}, not {RID}"),
+    ({"candidate": {"releases": [RID, "f" * 16]}}, f"judged release {RID}, {'f' * 16}, not {RID}"),
+    ({"candidate": "x"}, "does not name the release it judged"),
+])
+def test_a_verdict_for_another_release_or_none_is_refused_before_anything(setup, gate, dry_run, over, reason):
+    verdict(setup.tmp / ("replay" if gate == "R" else "newcard"), gate, **over)
+    s3 = FakeS3()
+    with pytest.raises(Refused, match=reason):
+        run(setup, with_args(setup, dry_run=dry_run), s3)
+    assert untouched(setup, s3)
+
+
+def test_a_failed_upload_leaves_the_local_settings_file_as_it_was(setup):
+    s3 = FakeS3(fail={CONFIG_KEY})
+    lines: list[str] = []
+    assert run(setup, with_args(setup, dry_run=False), s3, log=lines.append) == 1
+    assert setup.cfg_file.read_text() == json.dumps(EXAMPLE_SETTINGS), "--set-pointer writes after the upload"
+    assert any("FAILED config.json" in line for line in lines)
+    assert any(f"{setup.cfg_file} was not changed" in line for line in lines)
+    ok = FakeS3()
+    assert run(setup, with_args(setup, dry_run=False), ok) == 0
+    assert json.loads(setup.cfg_file.read_text())["release"]["id"] == RID, "after a good upload it is written"

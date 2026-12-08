@@ -356,8 +356,11 @@ runs first, a dry run included:
    must be a PASS of its own gate, with `rehearsal` present and false, and both must name the
    same rule SHA-256. A release that is not a gated card refresh, such as a first release or one
    with new models, passes `--no-refresh-gate "REASON"` instead; the reason must not be empty and
-   is logged. A verdict does not name the candidate it judged, so the log names each verdict file
-   with its SHA-256, for the update's record. Without `--config` there is no gate.
+   is logged. Each verdict must also name the release being published as the candidate it judged
+   (`candidate.releases`, which `cardvision refresh verdict` records from the runs it judged); a
+   verdict that names another release, or none (one written by an earlier version, or from runs
+   that record no release id), is refused with a request to run `refresh verdict` again. The log
+   names each verdict file with its SHA-256, for the update's record. Without `--config` there is no gate.
 
    **`--verdict-r` alone** is accepted when the update adds no cards (for example, only
    official renames): gate N has nothing to judge then. The tool decides that, not the
@@ -382,7 +385,8 @@ runs first, a dry run included:
    bound to the release's bank, with a row for every bank card. Without `--geometric`, installs
    run the release with the stage off.
 7. **The settings file** it would write (`--config`, with `--set-pointer` to write the pointer
-   and the data files' entries into it) passes the contract.
+   and the data files' entries into it) passes the contract. The file is written only after
+   `config.json` is uploaded, so a failed upload leaves your copy as it was.
 8. **The data files** it names are published by this run or already live with those bytes.
 9. **The remote state,** through the S3 API only, so that no 404 is cached at the edge: a key
    that holds other bytes refuses the whole run. A folder is never overwritten.

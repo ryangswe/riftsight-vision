@@ -76,7 +76,13 @@ non-zero. `diff`
 takes `--exclude-truth-prefix` or `--exclude-truth-ids` for rehearsals only. `verdict` exits 0
 PASS, 1 FAIL, 3 INVALID, and writes `VERDICT-R.json` or `VERDICT-N.json` into the folder it
 judged. A missing or oddly shaped input is INVALID; a folder that does not exist is INVALID and
-gets no file; a verdict file that cannot be written turns the verdict into INVALID.
+gets no file; a verdict file that cannot be written turns the verdict into INVALID. A run
+removes the folder's old verdict file before it judges, so a run that stops early leaves none
+rather than an earlier PASS. The verdict records the release the judged runs name as the
+candidate, as `candidate.releases` (gate R reads it from each `diff-*.json`'s `candidate.release`,
+gate N from each `cand*/evaluate-hover.json`); `cdn publish-release` refuses a verdict that does
+not name the release it publishes. A verdict written by an earlier version has no such field: run
+`verdict` again on the same folder.
 
 What `verdict` reads, for one arm (with arms, every name ends in `-<arm>`):
 

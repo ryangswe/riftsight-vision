@@ -318,3 +318,20 @@ def test_the_index_check_for_a_pointer_move(panel):
         problem, lines = check(body)
         assert problem is None and lines[0].startswith("WARNING"), body
         assert not lines[0].endswith("nothing written"), "a warning does not say a refusal's words"
+
+
+def test_a_node_check_that_does_not_answer_in_time_is_a_refusal_that_says_what_is_uploaded(tmp_path):
+    import subprocess
+
+    p = product(PANEL_CONFIG, tmp_path)
+    seen = {}
+
+    def hang(cmd, **k):
+        seen.update(k)
+        raise subprocess.TimeoutExpired(cmd, k["timeout"])
+    out = node_verify(p, ["--url", "U", "--expect-id", RID], run=hang, timeout=5)
+    assert seen["timeout"] == 5 and out["ok"] is False
+    assert "did not answer within 5 seconds" in out["reason"] and "already uploaded" in out["reason"]
+    assert f"verify-release-live --candidate {RID}" in out["reason"] and "config.json was not changed" in out["reason"]
+    before = node_verify(p, ["--dir", "D", "--expect-id", RID], run=hang, timeout=5)
+    assert before["ok"] is False and "nothing was uploaded" in before["reason"]

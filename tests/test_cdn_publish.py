@@ -663,7 +663,8 @@ def test_the_command_exits_3_for_such_a_move(setup, move, monkeypatch, capsys):
 def test_a_folder_uploaded_with_verdicts_can_be_pointed_at_and_the_log_names_them(setup, move, tmp_path):
     r, n = tmp_path / "VERDICT-R.json", tmp_path / "VERDICT-N.json"
     for path, gate in ((r, "R"), (n, "N")):
-        path.write_text(json.dumps({"gate": gate, "rule": "1" * 64, "verdict": "PASS", "rehearsal": False}))
+        path.write_text(json.dumps({"gate": gate, "rule": "1" * 64, "verdict": "PASS", "rehearsal": False,
+                                   "candidate": {"releases": [RID]}}))
     s3 = FakeS3()
     upload_folder(setup, s3, verdict_r=str(r), verdict_n=str(n))
     rec = index_of(s3)[RID]["refreshGate"]

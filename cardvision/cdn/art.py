@@ -249,11 +249,19 @@ def execute(product: CdnConfig, s3, bucket: str, plan: Optional[Plan], config: O
                     log(f"derived {dp.spec.name}: {n}/{len(pending)}")
 
     if plan.index:
-        s3.put_object(Bucket=bucket, Key=product.index_key, Body=json.dumps(plan.index, indent=1).encode(),
-                      ContentType="application/json", CacheControl=INDEX_CACHE)
+        try:
+            s3.put_object(Bucket=bucket, Key=product.index_key, Body=json.dumps(plan.index, indent=1).encode(),
+                          ContentType="application/json", CacheControl=INDEX_CACHE)
+        except Exception as e:
+            log(f"FAILED {product.index_key}: {e}; config.json NOT written. Re-run to retry.")
+            return len(failed) + 1
         log(f"index: {product.index_key} written ({len(plan.index['files'])} paths)")
     for dp in plan.derived or []:
-        n = write_derived_index(product, dp, landed[dp.spec.name], s3, bucket)
+        try:
+            n = write_derived_index(product, dp, landed[dp.spec.name], s3, bucket)
+        except Exception as e:
+            log(f"FAILED {dp.index_key}: {e}; config.json NOT written. Re-run to retry.")
+            return len(failed) + 1
         log(f"index: {dp.index_key} written ({n} files)")
     if failed:
         log(f"{len(failed)} upload(s) failed; config.json NOT written. Re-run to retry.")
@@ -275,7 +283,11 @@ def execute(product: CdnConfig, s3, bucket: str, plan: Optional[Plan], config: O
             return 1
         log(f"page: {page.key} written")
     if config is not None:
-        s3.put_object(Bucket=bucket, Key=CONFIG_KEY, Body=config,
-                      ContentType="application/json", CacheControl=CONFIG_CACHE)
+        try:
+            s3.put_object(Bucket=bucket, Key=CONFIG_KEY, Body=config,
+                          ContentType="application/json", CacheControl=CONFIG_CACHE)
+        except Exception as e:
+            log(f"FAILED {CONFIG_KEY}: {e}; the live config.json is unchanged. Re-run to retry.")
+            return 1
         log("config.json written")
     return 0

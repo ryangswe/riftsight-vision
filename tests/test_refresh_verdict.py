@@ -565,3 +565,23 @@ def test_gate_n_on_a_folder_with_no_new_cards_says_so_and_other_missing_files_ke
         assert out["verdict"] == "INVALID" and out["notes"][0].startswith("unreadable input: FileNotFoundError"), name
     (empty / "catalog.json").write_text("{not json", encoding="utf-8")
     assert judge("newcard", empty, rule)["notes"][0].startswith("unreadable input: FileNotFoundError")
+
+
+def test_the_verdict_names_the_release_it_judged(tmp_path):
+    rule = write_rule(tmp_path / "rule", PARAMS)
+    out = judge("replay", replay_folder(tmp_path / "replay"), rule)
+    assert out["candidate"] == {"releases": [CAND_ID]}
+    rule_n = newcard_rule(tmp_path, "n")
+    out = judge("newcard", newcard_folder(tmp_path / "newcard", faces(3, 0, 0), faces(1, 2, 0)), rule_n)
+    assert out["candidate"] == {"releases": [CAND_ID]}
+    assert json.loads((tmp_path / "newcard" / "VERDICT-N.json").read_text())["candidate"] == {"releases": [CAND_ID]}
+
+
+def test_an_old_verdict_does_not_survive_a_run_that_stops_before_writing(tmp_path, capsys):
+    rule = write_rule(tmp_path / "rule", PARAMS)
+    folder = replay_folder(tmp_path / "replay")
+    assert judge("replay", folder, rule)["verdict"] == "PASS"
+    assert (folder / "VERDICT-R.json").exists()
+    rule.write_text(rule.read_text() + "edited\n", encoding="utf-8")  # no longer the frozen hash: refused
+    assert refresh(["verdict", "replay", str(folder), "--rule", str(rule)]) == 3
+    assert not (folder / "VERDICT-R.json").exists(), "the earlier PASS is gone"

@@ -25,7 +25,9 @@ Prints the verdict (PASS, FAIL or INVALID) with every number it used and writes
 ``VERDICT-R.json`` or ``VERDICT-N.json`` into the folder. Exit 0 PASS, 1 FAIL, 3 INVALID.
 An input that is missing or not shaped as the tools write it gives INVALID, never FAIL or a
 traceback. A folder that does not exist gives INVALID and nothing is written; a verdict file
-that cannot be written turns the verdict into INVALID, so that no PASS goes unrecorded.
+that cannot be written turns the verdict into INVALID, so that no PASS goes unrecorded. A run
+removes the folder's old verdict file before it judges, so a run that stops early leaves none. The
+verdict records ``candidate.releases``, the release id the judged runs name.
 
 ``realFacesBySource`` counts, for each source, the readable faces of every source type that
 equals one of its ``types`` or starts with one of its ``prefixes``.
@@ -381,19 +383,59 @@ def gate_n(p: Mapping[str, Any], d: str | Path, rule: str | Path | None = None,
     return verdict, notes, rows
 
 
+# --------------------------------------------------------------------------- who was judged
+def candidate_releases(gate: str, p: Mapping[str, Any], folder: str | Path) -> list[str]:
+    """The release ids the judged runs record for the candidate, sorted and without repeats.
+
+    Gate R reads ``candidate.release`` of each ``diff-*.json`` the rule names; gate N reads the
+    release id in each ``cand[-<arm>]/evaluate-hover.json``. A run that records no id adds none, so
+    an empty list means the verdict cannot say which release it judged.
+    """
+    folder = Path(folder)
+    found: set[str] = set()
+    try:
+        if gate == "replay":
+            files = [folder / f"diff-{data}{_suffix(arm)}.json" for data in p["datasets"] for arm in _arms(p)]
+            ids = [(_read(f).get("candidate") or {}).get("release") for f in files if f.exists()]
+        else:
+            ids = []
+            for arm in _arms(p):
+                configuration = _read(folder / f"cand{_suffix(arm)}" / "evaluate-hover.json").get("configuration") or {}
+                ids.append(configuration.get("release") or configuration.get("releaseId"))
+    except INPUT_ERRORS:
+        return []
+    found.update(i for i in ids if isinstance(i, str) and i)
+    return sorted(found)
+
+
 # --------------------------------------------------------------------------- one entry point
 def judge(gate: str, folder: str | Path, rule: str | Path, *, sha_file: str | Path | None = None,
           rehearsal: bool | None = None, reference: str | Path | None = None, write: bool = True) -> dict[str, Any]:
     """Judge ``folder`` by ``rule`` for ``gate`` (``"replay"`` or ``"newcard"``).
 
     Returns the verdict document (``gate``, ``rule``, ``verdict``, ``notes``, ``detail``,
-    ``rehearsal``) and, with ``write``, writes it to ``VERDICT-<R|N>.json`` in the folder.
+    ``rehearsal``, ``candidate``) and, with ``write``, writes it to ``VERDICT-<R|N>.json`` in the
+    folder, after removing any verdict an earlier run left there. ``candidate.releases`` lists the
+    release ids the judged runs record; ``cdn publish-release`` refuses a verdict whose list is not
+    the release it publishes.
     ``rehearsal`` left as ``None`` reads the rule's ``rehearsalEnv`` variable. A refused rule
     raises ``RuleError`` and writes nothing. A missing folder, a malformed input or a verdict
     file that cannot be written gives INVALID (see the module's description).
     """
     if gate not in GATES:
         raise ValueError(f"gate must be one of {sorted(GATES)}")
+    if write and Path(folder).is_dir():
+        # An earlier run's verdict must never stand in for this one: a run that stops before it writes
+        # (a refused rule, an unwritable file) leaves no verdict, not the old one.
+        stale = Path(folder, f"VERDICT-{GATES[gate]}.json")
+        try:
+            stale.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            return {"gate": GATES[gate], "rule": None, "verdict": "INVALID",
+                    "notes": [f"could not remove the old {stale}: {error}"], "detail": {}, "candidate": {"releases": []},
+                    "rehearsal": bool(rehearsal)}
     p, sha = load_rule(rule, sha_file)
     if rehearsal is None:
         rehearsal = os.environ.get(p.get("rehearsalEnv", DEFAULT_REHEARSAL_ENV)) == "1"
@@ -410,7 +452,8 @@ def judge(gate: str, folder: str | Path, rule: str | Path, *, sha_file: str | Pa
             # an input that is missing or not shaped as the tools write it: never a FAIL, never a PASS
             verdict, notes, rows = "INVALID", [f"unreadable input: {type(error).__name__}: {error}"], {}
     out = {"gate": GATES[gate], "rule": sha, "verdict": verdict, "notes": notes, "detail": rows,
-           "rehearsal": rehearsal}
+           "rehearsal": rehearsal,
+           "candidate": {"releases": candidate_releases(gate, p, folder) if present else []}}
     if write and present:
         target = Path(folder, f"VERDICT-{out['gate']}.json")
         try:

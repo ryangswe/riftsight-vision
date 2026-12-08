@@ -21,6 +21,25 @@ break the public surface; this file names each break and how to migrate.
 
 ### Fixed
 
+- `cardvision refresh verdict` removes the folder's old `VERDICT-R.json` or `VERDICT-N.json` before it
+  judges, so a run that stops early no longer leaves an earlier PASS behind. A verdict now records
+  `candidate.releases`, the release id the judged runs name (an added field). `cdn publish-release`
+  refuses a verdict that names another release than the one being published, or none: a verdict
+  written by an earlier version has no such field, so run `refresh verdict` again on the same
+  folder. Nothing else about verdicts changes.
+- `cdn publish-release --set-pointer` writes the settings file after `config.json` is uploaded, not
+  before. A failed upload leaves your copy as it was, and the log says so.
+- `cdn publish` with a settings file or an index that fails to upload now ends with the usual
+  `FAILED ... Re-run to retry.` message and a failure exit, instead of a traceback. This covers
+  the art index, the derived-set indexes and `config.json`.
+- The Node check of a release folder that `cdn publish-release` runs after the upload gives up after
+  10 minutes. It then says that the folder is already uploaded, that `config.json` was not changed, and
+  to check with `cdn verify-release-live --candidate ID` and run `publish-release` again.
+- `cdn verify` and `verify-release-live` treat a response cut off part way (an incomplete read) as an
+  unreachable address, with the usual message, instead of a traceback.
+- `cardvision pack-features` writes the shards first and the manifest last, each file through a
+  temporary name, so a write that stops part way never leaves a manifest that names shards that are
+  not there.
 - `store-upload.mjs upload`: when the Chrome Web Store is still processing an upload after the last
   status check, the error says so instead of saying the upload "ended in IN_PROGRESS". It is not a
   failure, but nothing was submitted for review: wait a few minutes and run the upload again, which

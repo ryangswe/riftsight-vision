@@ -614,3 +614,25 @@ def test_verify_fails_when_the_live_settings_point_at_a_missing_stale_or_incompl
     capsys.readouterr()
     p2, store2, _ = live_settings_store(tmp_path / "again", BASE + "/art/tooltip/{cardId}.png") if (tmp_path / "again").mkdir() is None else (None, None, None)
     assert verify(p2, BASE, 0, get=store_get(store2)) == 1, "not exactly the set's pattern"
+
+
+def test_a_failed_index_or_config_upload_is_a_message_and_a_failure_count_not_a_traceback(panel, images):
+    files = scan_images(PATHS, images, 5 * 1024 * 1024)
+    for key, text in ((INDEX_KEY, "config.json NOT written"), (CONFIG_KEY, "live config.json is unchanged")):
+        lines: list[str] = []
+        s3 = FakeS3(fail={key})
+        assert execute(panel, s3, "b", make_plan(files, {}, 0, 2), b"{}", workers=1, log=lines.append) >= 1
+        assert any(line.startswith(f"FAILED {key}") and text in line and "Re-run" in line for line in lines), lines
+
+
+def test_a_response_cut_off_part_way_is_a_status_0_answer_not_a_traceback(monkeypatch):
+    import http.client
+    import urllib.request
+
+    from cardvision.cdn.verify import http_get
+
+    def cut_off(*a, **k):
+        raise http.client.IncompleteRead(b"par", 100)
+    monkeypatch.setattr(urllib.request, "urlopen", cut_off)
+    status, headers, body = http_get("https://cdn.example/config.json", user_agent="t/1")
+    assert status == 0 and "IncompleteRead" in headers["x-error"] and body == b""
