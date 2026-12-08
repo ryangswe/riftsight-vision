@@ -259,6 +259,18 @@ describe("templates/store-check.yml", () => {
     expect(stepBody("Check the packages and the release")).toMatch(/node "\$STORE_TOOL" check \$pr --config/); // which flags: the test below
   });
 
+  it("gives every job of every workflow template a deadline, so a stalled download never holds a runner for hours", () => {
+    for (const name of ["extension-release.yml", "store-check.yml", "store-release.yml", "store-status.yml"]) {
+      const body = readFileSync(join(TEMPLATES, name), "utf-8").split(/^jobs:\n/m)[1]!;
+      // A job is any key at two spaces (a trailing comment allowed); each must be its own chunk.
+      const keys = body.match(/^ {2}[A-Za-z_][\w-]*:[ \t]*(#.*)?$/gm) ?? [];
+      const jobs = body.split(/^(?= {2}[A-Za-z_][\w-]*:[ \t]*(?:#.*)?$)/m).filter((j) => /^ {2}\S/.test(j));
+      expect(keys.length, name).toBeGreaterThan(0);
+      expect(jobs.length, name).toBe(keys.length);
+      for (const job of jobs) expect(job, `${name}: ${job.split("\n")[0]}`).toMatch(/^ {4}timeout-minutes: \d+\n/m);
+    }
+  });
+
   it("decides release or released from the tag and the pull request's own changes", () => {
     const repo = mkdtempSync(join(tmpdir(), "store-check-git-"));
     dirs.push(repo);
