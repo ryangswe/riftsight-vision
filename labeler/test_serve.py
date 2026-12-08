@@ -247,6 +247,30 @@ class Fixture(unittest.TestCase):
         self.assertEqual((saved["outcome"], saved["identity"]), ("card", "TOY-NEW"))
         self.assertEqual(self.get("/api/labels/vidA")[1]["frames"][0]["targets"][0]["identity"], "TOY-NEW")
 
+    def test_a_label_file_that_cannot_be_written_is_answered_with_the_reason(self):
+        self.config("lab-full", mode="corner")
+        self.post("/api/labels/vidA/meta", {"recording": {"source": "physical", "sourceResolution": "720p"}})
+        real = serve._atomic_write
+        for problem, said in ((OSError(28, "No space left on device"), "the labels could not be written: [Errno 28] No space left"),
+                              (RuntimeError("a bug"), "the tool failed on this request: RuntimeError('a bug')")):
+            def failing(path, text, problem=problem):
+                if Path(path).name == "frames.jsonl":
+                    raise problem
+                return real(path, text)
+            serve._atomic_write = failing
+            try:
+                with contextlib.redirect_stderr(io.StringIO()) as terminal:   # the traceback goes to the terminal
+                    st, res = self.post("/api/labels/vidA/frames/f00002.jpg", {"frame": self.corner_frame()})
+            finally:
+                serve._atomic_write = real
+            self.assertEqual(st, 500, res)
+            self.assertIn(said, res["error"])
+            self.assertEqual(res.get("problem"), "write-failed" if isinstance(problem, OSError) else None)
+            self.assertIn("Traceback", terminal.getvalue())
+            self.assertEqual(serve.SAVES.in_flight, 0)   # the failed save no longer counts as running
+        # the tool keeps answering, and the frame saves once the folder can be written again
+        self.assertEqual(self.post("/api/labels/vidA/frames/f00002.jpg", {"frame": self.corner_frame()})[0], 200)
+
     def test_mode_mismatch_is_read_only(self):
         self.config("lab-mm", mode="corner")
         self.assertEqual(self.post("/api/labels/vidA/frames/f00002.jpg", {"frame": self.corner_frame()})[0], 200)
