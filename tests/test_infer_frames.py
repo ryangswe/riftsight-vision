@@ -169,8 +169,9 @@ def test_a_video_cut_without_re_encoding_is_read_whole(made, capsys):
 
 def test_a_video_whose_audio_outlasts_its_video_is_read_whole(made, capsys):
     frames = list(read_video(made["longer"], every=1.0))
-    assert len(frames) == 11   # 0 s to 10 s, one a second
-    capsys.readouterr()
+    assert 10 <= len(frames) <= 11   # a frame a second through the 10 s of video; ffmpeg versions end it a frame apart
+    assert frames[-1].t >= 9
+    assert "warning:" in capsys.readouterr().err   # the file reports the audio's 15 s
 
 
 def test_a_cut_off_file_gives_its_frames_and_the_note(made, capsys):
