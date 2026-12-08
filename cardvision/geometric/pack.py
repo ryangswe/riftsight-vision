@@ -228,18 +228,25 @@ def append_index(index: DescriptorIndex, source_sha256: str, base: Mapping[str, 
 def write_packed(folder: str | Path, manifest: dict[str, Any], blobs: list[bytes], overwrite: bool = False,
                  manifest_name: str = MANIFEST_NAME) -> bytes:
     """Write the shards and the manifest (as ``manifest_name``) into ``folder`` and return the
-    manifest's bytes. Refuses to replace a file that holds other bytes unless ``overwrite``."""
+    manifest's bytes. Refuses to replace a file that holds other bytes unless ``overwrite``. The
+    shards go first and the manifest last, each file through a temporary name and a rename, so a
+    write that stops part way never leaves a manifest that names shards that are not there."""
     folder = Path(folder)
     body = canonical_bytes(manifest)
-    files = [(folder / manifest_name, body)] + [(folder / entry["path"], blob)
-                                                for entry, blob in zip(manifest["shards"], blobs)]
+    files = [(folder / entry["path"], blob) for entry, blob in zip(manifest["shards"], blobs)]
+    files.append((folder / manifest_name, body))
     if not overwrite:
         clash = [path.name for path, data in files if path.exists() and path.read_bytes() != data]
         if clash:
             raise PackError(f"{folder}: {', '.join(clash)} already exist with different content (use --overwrite)")
     folder.mkdir(parents=True, exist_ok=True)
     for path, data in files:
-        path.write_bytes(data)
+        temporary = path.with_name(f".{path.name}.part")
+        try:
+            temporary.write_bytes(data)
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
     return body
 
 

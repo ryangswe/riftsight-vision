@@ -1086,3 +1086,27 @@ def test_an_index_extended_in_catalog_order_differs_from_a_full_build_only_in_ro
         theirs = {found.card_id: (found.matches, found.inliers) for found in other.verify(crop, ranked).candidates}
         assert mine.keys() & theirs.keys()
         assert all(mine[card] == theirs[card] for card in mine.keys() & theirs.keys())
+
+
+def test_write_packed_writes_the_shards_first_and_the_manifest_last(tmp_path, monkeypatch):
+    from cardvision.geometric.pack import write_packed
+
+    blobs = [b"a" * 40, b"b" * 40, b"c" * 40]
+    manifest = {"shards": [{"path": f"shard-{i}.bin"} for i in range(3)]}
+    real, calls = Path.write_bytes, []
+
+    def stops_on_the_second_file(self, data):
+        calls.append(self.name)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real(self, data)
+
+    monkeypatch.setattr(Path, "write_bytes", stops_on_the_second_file)
+    with pytest.raises(OSError):
+        write_packed(tmp_path / "out", manifest, blobs)
+    assert not (tmp_path / "out" / "manifest.json").exists(), "no manifest that names shards that are not there"
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["shard-0.bin"], "no half-written file left"
+    monkeypatch.setattr(Path, "write_bytes", real)
+    body = write_packed(tmp_path / "out", manifest, blobs)
+    assert (tmp_path / "out" / "manifest.json").read_bytes() == body
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["manifest.json", "shard-0.bin", "shard-1.bin", "shard-2.bin"]
