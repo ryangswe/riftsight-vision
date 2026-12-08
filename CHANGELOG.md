@@ -24,21 +24,25 @@ break the public surface; this file names each break and how to migrate.
 - `cardvision infer --prefill-out` writes the pre-fill file under a temporary name and renames it
   when the run finishes, so a run that fails no longer leaves a partial pre-fill that the labeling
   tool would load. An earlier file of that name stays as it was.
-- `cardvision infer` on a damaged video: when reading stops well short of the frame count and duration the file
-  reports, it is now an error (exit code 2) naming the frame where it stopped, instead of ending
-  quietly with fewer frames and exit code 0. The frames read before that point are still processed.
+- `cardvision infer` on a video that stops reading well short of the frame count and duration the
+  file reports: it now prints one note on standard error (where it stopped and what the file
+  claimed) and processes the frames it read, with the same exit code as before. A damaged file does
+  this, and so does a healthy one that was cut without re-encoding or whose audio is longer than its
+  video, so the note is not an error.
 - `cardvision train-detector` saves `last.pth` under a temporary name and renames it over the old one
   when the save is complete. A run that fails while saving, or earlier, no longer deletes the
-  checkpoint of the run it was replacing with `--overwrite`.
+  checkpoint of the run it was replacing with `--overwrite`; after such a failure the old `last.pth`
+  stays beside the `run.json` and log of the new run.
 - The labeler writes `meta.json` before `frames.jsonl` when it saves, so a failure between the two
   writes can no longer leave a set marked blind beside frames that used a pre-fill.
 - `cardvision make-composites --workers N`: when a worker process is killed (for example when the
   system runs out of memory), the command stops with an error that says so instead of waiting
   forever.
-- Downloads of card images (`build-bank`, the contact sheet of `infer`, `import-catalog --download`)
-  and texture scans (`fetch-textures`) stop reading a body that is over the size limit (50 MB for
-  card images) or that takes longer than the overall deadline, which a per-read timeout did not
-  catch. `fetch-weights` uses the same code.
+- Downloads that read a link (`build-bank` and the contact sheet of `infer` fetching card images,
+  `import-catalog --download`, `fetch-textures`) stop reading a body that takes longer than an
+  overall deadline, which a per-read timeout did not catch. `build-bank` and `infer` also stop at
+  50 MB per image; `import-catalog` keeps its own 5 MB limit. A body that ends before the length the
+  server promised is reported as cut short. `fetch-weights` uses the same code.
 - `fetch-textures` and the download of the public pretrained weights for `train-detector` report a
   reply that is cut off in the middle like any other failed download, instead of ending in a
   traceback.

@@ -105,7 +105,7 @@ def test_video_is_sampled_once_a_second_by_default(clip):
     assert all(frame.source == str(clip) for frame in frames)
 
 
-def test_a_video_that_stops_reading_early_is_an_error_not_a_shorter_video(clip, monkeypatch):
+def test_a_video_that_stops_reading_early_gives_the_frames_and_one_note(clip, monkeypatch, capsys):
     import cv2
 
     real = cv2.VideoCapture
@@ -124,11 +124,59 @@ def test_a_video_that_stops_reading_early_is_an_error_not_a_shorter_video(clip, 
             return getattr(self.inner, name)
 
     monkeypatch.setattr(cv2, "VideoCapture", Damaged)
-    got = []
-    with pytest.raises(ValueError, match="stopped at frame 12 of about 30"):
-        for frame in read_video(clip, every=0.5):
-            got.append(frame)
-    assert len(got) == 3   # the frames read before the failure are still handed on
+    got = list(read_video(clip, every=0.5))
+    assert len(got) == 3   # the frames read before the failure are handed on, with no error
+    err = capsys.readouterr().err
+    assert err.count("warning:") == 1 and "stopped at frame 12" in err and "about 30 frames" in err
+    assert "cut without re-encoding" in err and "audio" in err and "damaged" in err
+
+
+# Healthy and damaged files made with ffmpeg, as lossless cuts and recordings really are.
+def _ffmpeg(*arguments):
+    import shutil
+    import subprocess
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("needs the ffmpeg program")
+    done = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *arguments], capture_output=True)
+    if done.returncode:
+        pytest.skip("this ffmpeg cannot make the test video")
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory):
+    pytest.importorskip("cv2")
+    folder = tmp_path_factory.mktemp("made")
+    video = ["-f", "lavfi", "-i", "testsrc=size=160x120:rate=30"]
+    sound = ["-f", "lavfi", "-i", "sine=frequency=440"]
+    source = folder / "source.mp4"
+    _ffmpeg(*video, *sound, "-t", "30", "-c:v", "mpeg4", "-g", "30", "-c:a", "aac", "-movflags", "+faststart", str(source))
+    cut = folder / "cut.mp4"   # a lossless cut: its edit list makes the file report more frames than it holds
+    _ffmpeg("-ss", "7.3", "-i", str(source), "-t", "20", "-c", "copy", str(cut))
+    longer = folder / "longer-audio.mkv"   # 10 s of video beside 15 s of audio
+    _ffmpeg(*video[:2], "-t", "10", *video[2:], *sound[:2], "-t", "15", *sound[2:], "-c:v", "mpeg4", "-c:a", "aac", str(longer))
+    cut_off = folder / "cut-off.mp4"   # the first part of a file that has its index up front
+    data = source.read_bytes()
+    cut_off.write_bytes(data[: len(data) * 45 // 100])
+    return {"cut": cut, "longer": longer, "cut-off": cut_off}
+
+
+def test_a_video_cut_without_re_encoding_is_read_whole(made, capsys):
+    frames = list(read_video(made["cut"], every=1.0))
+    assert len(frames) >= 19   # about 20 s of video, a frame a second; no error
+    capsys.readouterr()
+
+
+def test_a_video_whose_audio_outlasts_its_video_is_read_whole(made, capsys):
+    frames = list(read_video(made["longer"], every=1.0))
+    assert len(frames) == 11   # 0 s to 10 s, one a second
+    capsys.readouterr()
+
+
+def test_a_cut_off_file_gives_its_frames_and_the_note(made, capsys):
+    frames = list(read_video(made["cut-off"], every=1.0))
+    assert 0 < len(frames) < 25
+    assert "warning:" in capsys.readouterr().err
 
 
 def test_video_sampling_interval(clip):

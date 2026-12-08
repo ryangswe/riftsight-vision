@@ -9,6 +9,7 @@ it until a video is opened.
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -132,8 +133,10 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
     Frames are named ``<video name>-f00001.jpg``, ``-f00002.jpg`` and so on, in order; with
     ``image_format`` ``png`` the names end in ``.png``, and a frame written under its name is
     then stored without loss. Raises ``VideoSupportMissing`` when OpenCV is not installed and
-    ``ValueError`` when the file cannot be opened, holds no frames, or stops well short of the
-    frame count and duration it reports (a damaged file); the frames read before that point are yielded first.
+    ``ValueError`` when the file cannot be opened or holds no frames. When reading stops well short
+    of the frame count and duration the file reports, one note goes to standard error and the
+    frames read are still yielded: a damaged file does this, and so does a healthy one that was
+    cut without re-encoding or whose audio outlasts its video.
 
     **Times are the frames' own.** The file is read from its start, frame by frame, and each
     frame's time is its presentation timestamp as the container gives it. So everything below
@@ -206,17 +209,19 @@ def read_video(path: str | Path, every: float = 1.0, image_format: str = "jpg") 
             yield Frame(name=name, source=str(path), t=on_screen_time(started, None, fps), rgb=rgb)
         if taken == 0:
             raise ValueError(f"{path}: no frame could be read")
-        # A failed read ends the loop like the end of the file does. Tell them apart by what the
-        # container reports about its length: a damaged file stops short of both the frame count
-        # and the duration (the count over the rate) it reports. Both are checked because either
-        # alone can be an estimate: a file of variable frame rate may report a count that its
-        # frames never reach, or a rate that does not give its duration.
+        # A failed read ends the loop like the end of the file does. When the container claimed more
+        # (a frame count and a duration, the count over the rate), say so once: the file may be damaged,
+        # but a lossless cut or an audio track longer than the video gives the same numbers on a
+        # healthy file, so the frames read are processed and this is a note, never an error. Both numbers
+        # are checked because either alone can be an estimate in a file of variable frame rate.
         expected = capture.get(cv2.CAP_PROP_FRAME_COUNT)
         if expected and expected == expected and expected > 0:
             duration = expected / fps
             if index < expected - max(2.0, expected * 0.01) and last_time < duration - max(1.0, duration * 0.01):
-                raise ValueError(f"{path}: reading stopped at frame {index} of about {int(expected)}, {last_time:.1f} s into "
-                                 f"about {duration:.1f} s; the file may be damaged or cut short, and the rest was not read")
+                print(f"warning: {path}: reading stopped at frame {index}, {last_time:.1f} s in, but the file reports about "
+                      f"{int(expected)} frames and {duration:.1f} s. A video cut without re-encoding, or one whose audio is "
+                      "longer than its video, does this and is fine; a damaged or cut-off file does too, and then the rest "
+                      "was not read.", file=sys.stderr)
     finally:
         capture.release()
 

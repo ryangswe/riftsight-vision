@@ -8,6 +8,7 @@ the cap, so one bad link cannot hold a command for hours or fill memory.
 
 from __future__ import annotations
 
+import http.client
 import time
 from typing import Any
 
@@ -28,8 +29,9 @@ def read_body(response: Any, limit: int, *, min_deadline: float = MIN_DEADLINE, 
     """The body of ``response``, read in chunks, at most ``limit`` + 1 bytes (one more than the
     cap, so that the caller can tell a body that fills it exactly from one that overruns it).
 
-    Raises ``BodyTooSlow`` when reading takes longer than ``max(min_deadline, limit / min_rate)``
-    seconds."""
+    Raises ``http.client.IncompleteRead`` when the body ends before the length the server
+    promised, and ``BodyTooSlow`` when reading takes longer than
+    ``max(min_deadline, limit / min_rate)`` seconds."""
     started = time.monotonic()
     allowed = max(min_deadline, limit / min_rate)
     read = getattr(response, "read1", response.read)
@@ -43,12 +45,15 @@ def read_body(response: Any, limit: int, *, min_deadline: float = MIN_DEADLINE, 
         total += len(chunk)
         if time.monotonic() - started > allowed:
             raise BodyTooSlow(f"too slow ({total} bytes in {time.monotonic() - started:.0f} s; the limit is {allowed:.0f} s)")
+    if total <= limit and getattr(response, "length", None):
+        # the server promised more than it sent, as ``read()`` reports it
+        raise http.client.IncompleteRead(b"".join(chunks), response.length)
     return b"".join(chunks)
 
 
 def read_capped(response: Any, limit: int) -> bytes:
-    """The whole body, or ``BodyTooLarge`` when it is longer than ``limit`` bytes, or
-    ``BodyTooSlow`` when it takes too long."""
+    """The body, read through ``read_body``, or ``BodyTooLarge`` when it is longer than ``limit``
+    bytes."""
     data = read_body(response, limit)
     if len(data) > limit:
         raise BodyTooLarge(f"larger than {limit} bytes")

@@ -15,7 +15,6 @@ import http.client
 import os
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request

@@ -131,3 +131,26 @@ def test_a_cut_off_download_of_the_pretrained_weights_is_an_init_error_and_leave
     with pytest.raises(detector_model.InitError, match="could not download"):
         detector_model.fetch_pretrained(download=True, path=target)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_body_that_ends_before_its_promised_length_is_an_incomplete_read():
+    import socket
+    import threading
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+
+    def answer() -> None:
+        connection, _ = server.accept()
+        connection.recv(65536)
+        connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n" + b"x" * 5000)
+        connection.close()
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    with urllib.request.urlopen(f"http://127.0.0.1:{server.getsockname()[1]}/a.png", timeout=5) as response:
+        with pytest.raises(http.client.IncompleteRead):
+            body.read_capped(response, 50_000_000)
+    thread.join(timeout=5)
+    server.close()
