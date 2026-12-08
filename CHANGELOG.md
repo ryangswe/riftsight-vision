@@ -9,6 +9,25 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-08
+
+Fixes for failures part way through: a refresh verdict left from an earlier run, a CDN upload or
+check that fails or stalls, a crash while a file is written, a download that stalls or ends early,
+and a killed worker. Also a shown card's `others` that left out a card of another height, and new
+browser tests that replay recorded looks. Nothing is removed or renamed, no model, release document
+or recognizer decision changes, and the contract's `PROTOCOL_VERSION` stays 2. Changes that may need
+action:
+
+- `cdn publish-release` checks a refresh verdict's new `candidate.releases` field and refuses a
+  verdict that names another release. A verdict without the field, such as one your own tool
+  writes, is still accepted, with a warning. To have it checked, write
+  `"candidate": {"releases": ["<release id>"]}` (see Fixed).
+- `cardvision infer` on a video that reads short of its reported length prints a note on standard
+  error. A script that treats any output there as a failure should look for the exit code instead
+  (see Fixed).
+- The lock files move to opencv-python-headless 5.1 and cryptography 51, among other
+  updates.
+
 ### Changed
 
 - The browser tests replay recorded looks through the hover session: what the pipeline answered,
@@ -2201,7 +2220,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.1...HEAD
+[0.16.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.14.1...v0.15.0
 [0.15.0rc1]: https://github.com/ryangswe/riftsight-vision/compare/v0.14.1...v0.15.0rc1
