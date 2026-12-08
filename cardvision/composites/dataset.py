@@ -57,8 +57,8 @@ def finished_manifest(out_dir: str | Path) -> dict[str, Any]:
     The generator writes ``labels.jsonl`` scene by scene and the manifest last, with the labels'
     SHA-256. A run that stopped early therefore leaves labels with no manifest, or (with
     ``overwrite``) shorter labels than the manifest records. Raises ``UnfinishedFolder`` in both
-    cases, and when the labels were changed after the run, so that training never reads part of a
-    set as if it were the whole of it.
+    cases, when the labels were changed after the run, and when the manifest is of another format
+    or format version, so that training never reads part of a set as if it were the whole of it.
     """
     out_dir = Path(out_dir)
     labels_path, manifest_path = out_dir / LABELS_NAME, out_dir / MANIFEST_NAME
