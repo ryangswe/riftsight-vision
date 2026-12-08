@@ -445,11 +445,12 @@ def composite_crops(folder: str | Path, cache: Path, *, margin: float, log: Log,
     real crops. ``inner`` is the upright box around the corners inside the turned crop, and
     ``group`` is ``"composites"``.
     """
-    from cardvision.composites.dataset import LABELS_NAME, read_labels
+    from cardvision.composites.dataset import LABELS_NAME, finished_manifest, read_labels
     from cardvision.data import geometry
     from cardvision.data.targets import margin_crop
 
     folder = Path(folder)
+    finished_manifest(folder)  # refuses a folder whose run did not finish (a ValueError the command reports)
     labels_sha = _sha256(folder / LABELS_NAME)
     selection = {"minVisible": min_visible, "minShortSidePx": min_short_side, "maxTiltDegrees": max_tilt}
     fingerprint = {"labels": labels_sha, "margin": margin, "selection": selection}

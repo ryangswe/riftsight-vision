@@ -4,7 +4,9 @@ defined in this file, and the two validation sets. No PyTorch needed."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +15,7 @@ from PIL import Image
 
 import support_train_recognizer as support
 from cardvision.composites import read_labels
+from cardvision.composites.dataset import FORMAT, FORMAT_VERSION
 from cardvision.data import geometry
 from cardvision.train_recognizer import sources as S
 from cardvision.train_recognizer.config import ConfigError, parse_config
@@ -379,7 +382,14 @@ def edge_scene(folder: Path, art_dir: Path) -> dict[str, dict]:
     scene = {"index": 0, "split": "train", "seed": 0, "file": "images/00000.png", "width": SCENE_SIZE[0],
              "height": SCENE_SIZE[1], "layout": "table", "objects": objects}
     (folder / "labels.jsonl").write_text(json.dumps(scene) + "\n", encoding="utf-8")
+    finish(folder)
     return {o["id"]: o for o in objects}
+
+
+def finish(folder: Path) -> None:
+    """Write the manifest ``make-composites`` writes last, for a hand-made folder's labels."""
+    sha = hashlib.sha256((folder / "labels.jsonl").read_bytes()).hexdigest()
+    (folder / "manifest.json").write_text(json.dumps({"format": FORMAT, "formatVersion": FORMAT_VERSION, "labelsSha256": sha}), encoding="utf-8")
 
 
 @pytest.fixture(scope="module")
@@ -499,6 +509,7 @@ def test_close_up_scenes_give_no_crops_and_are_counted(edges, tmp_path):
     table = json.loads((folder / "labels.jsonl").read_text(encoding="utf-8"))
     closeup = {**table, "index": 1, "layout": "closeup"}
     (mixed / "labels.jsonl").write_text(json.dumps(table) + "\n" + json.dumps(closeup) + "\n", encoding="utf-8")
+    finish(mixed)
     lines: list[str] = []
     rows, record = S.composite_crops(mixed, tmp_path / "cache", margin=support.MARGIN, log=lines.append)
     alone, _ = S.composite_crops(folder, tmp_path / "cache-alone", margin=support.MARGIN, log=lambda line: None)
@@ -507,6 +518,18 @@ def test_close_up_scenes_give_no_crops_and_are_counted(edges, tmp_path):
     assert all(Path(row["path"]).name.startswith("00000-") for row in rows) and record["crops"] == 10
     named = sum(o["kind"] == "face" and o["positive"] and bool(o["cardId"]) for o in objects.values())
     assert f"'{S.IN_A_CLOSEUP}': {named}" in lines[0]
+
+
+def test_composite_crops_refuse_a_folder_whose_run_did_not_finish(edges, tmp_path):
+    folder, _ = edges
+    copy = tmp_path / "copy"
+    shutil.copytree(folder, copy)
+    (copy / "labels.jsonl").write_text("", encoding="utf-8")       # the run stopped before its first scene
+    with pytest.raises(ValueError, match="not the file the generator finished writing"):
+        S.composite_crops(copy, tmp_path / "cache", margin=support.MARGIN, log=lambda line: None)
+    (copy / "manifest.json").unlink()
+    with pytest.raises(ValueError, match="did not finish"):
+        S.composite_crops(copy, tmp_path / "cache", margin=support.MARGIN, log=lambda line: None)
 
 
 def test_composite_crops_are_cut_again_when_a_limit_changes(edges, tmp_path):

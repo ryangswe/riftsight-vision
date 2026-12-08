@@ -407,6 +407,47 @@ def test_a_folder_that_holds_scenes_is_not_overwritten_unasked(toy, catalog, tmp
     assert tree(tmp_path / "out")["labels.jsonl"] != before["labels.jsonl"]
 
 
+def test_a_run_that_stops_early_leaves_a_folder_readers_refuse(toy, catalog, tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    generate(catalog, toy[1], out, n=3, seed=1)
+    assert dataset_module.finished_manifest(out)["scenes"] == 3
+    # An overwrite that fails on its third scene: two scenes' labels and no manifest, not the old one.
+    real, calls = dataset_module._scene_line, []
+
+    def failing(*arguments):
+        calls.append(1)
+        if len(calls) == 3:
+            raise OSError("disk full")
+        return real(*arguments)
+
+    monkeypatch.setattr(dataset_module, "_scene_line", failing)
+    with pytest.raises(OSError, match="disk full"):
+        generate(catalog, toy[1], out, n=3, seed=2, overwrite=True)
+    assert len(read_labels(out)) == 2 and not (out / "manifest.json").exists()
+    with pytest.raises(dataset_module.UnfinishedFolder, match="did not finish"):
+        dataset_module.finished_manifest(out)
+    # Labels cut short after a finished run no longer match the manifest's SHA-256.
+    monkeypatch.undo()
+    generate(catalog, toy[1], out, n=3, seed=2, overwrite=True)
+    lines = (out / "labels.jsonl").read_text(encoding="utf-8").splitlines(keepends=True)
+    (out / "labels.jsonl").write_text("".join(lines[:2]), encoding="utf-8")
+    with pytest.raises(dataset_module.UnfinishedFolder, match="SHA-256 differs"):
+        dataset_module.finished_manifest(out)
+    # A replacing run that is refused before it starts leaves a finished folder as it was.
+    generate(catalog, toy[1], out, n=3, seed=2, overwrite=True)
+    finished = dataset_module.finished_manifest(out)
+    with pytest.raises(ValueError):
+        generate(catalog, toy[1], out, n=3, seed=2, overwrite=True, workers=0)
+    (tmp_path / "no-art").mkdir()
+    with pytest.raises(FileNotFoundError):
+        generate(catalog, tmp_path / "no-art", out, n=3, seed=2, overwrite=True)
+    assert dataset_module.finished_manifest(out) == finished
+    # A manifest of another format version is refused.
+    (out / "manifest.json").write_text(json.dumps({**finished, "formatVersion": 2}), encoding="utf-8")
+    with pytest.raises(dataset_module.UnfinishedFolder, match="format version 2"):
+        dataset_module.finished_manifest(out)
+
+
 @pytest.mark.parametrize("arguments", [{"n": 0}, {"seed": -1}, {"split": "test"}, {"workers": 0}, {"seed": 1.5},
                                        {"card_aspect": 1.2}, {"card_aspect": 0.3}, {"card_aspect": "0.686"}])
 def test_bad_arguments_are_refused_before_anything_is_written(toy, catalog, tmp_path, arguments):

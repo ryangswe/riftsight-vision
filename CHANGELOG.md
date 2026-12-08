@@ -19,6 +19,12 @@ break the public surface; this file names each break and how to migrate.
   an error that gives the reason, instead of closing the connection, which the page reported as
   "the server did not answer". Any other failure while handling a change the page sends gets an
   error answer too; the terminal still shows the traceback.
+- `train-detector` and `train-recognizer` refuse a `make-composites` folder whose run did not
+  finish, instead of training on the scenes it got to. `make-composites` writes `labels.jsonl` scene
+  by scene and `manifest.json` last; both trainers now need the manifest and check the labels'
+  SHA-256 against it, as `evaluate` already did. `make-composites --overwrite` removes the old
+  `manifest.json` before it starts, so a replacing run that stops early no longer leaves the earlier
+  run's manifest beside the new, shorter labels. A folder `make-composites` finished reads as before.
 
 ## [0.16.0] - 2026-12-07
 
