@@ -63,7 +63,9 @@ jobs:
   build:
     name: Build and check (no store access)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # The same work as store-check.yml's job, which has the same deadline: the product's tests, the
+    # packages and the checks.
+    timeout-minutes: 30
     # Read-only; `checks: read` lets the record list the commit's check runs.
     permissions:
       contents: read
