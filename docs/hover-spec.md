@@ -205,7 +205,7 @@ that worker stops too, recognition is off for the page.
 Example: the worker crashes while a card shows: the card goes, a new worker loads, and
 hovers work again. A second crash leaves the status `failed`.
 
-Test: `compute-frame.test.ts:336`, `session-core.test.ts:2240`
+Test: `compute-frame.test.ts:336`, `session-core.test.ts:2247`
 
 ### S-A10 — A frame the page deletes is made again at the next trusted play or pointer move, or when a card on show is placed again
 
@@ -303,9 +303,9 @@ finished at 70 s, or had the pointer left the picture, no picture would be taken
 connects first at 12 s, after the pointer rested from 0 s, is told the pointer rests and takes one
 picture when it is ready; a second frame made at 20 s takes none.
 
-Test: `session-core.test.ts:2768`, `session-core.test.ts:2781`, `session-core.test.ts:2793`,
-`session-core.test.ts:2807`, `session-core.test.ts:2822`, `session-core.test.ts:2853`,
-`session-core.test.ts:2868`, `session-core.test.ts:2758`, `capture-control.test.ts:303`,
+Test: `session-core.test.ts:2775`, `session-core.test.ts:2788`, `session-core.test.ts:2800`,
+`session-core.test.ts:2814`, `session-core.test.ts:2829`, `session-core.test.ts:2860`,
+`session-core.test.ts:2875`, `session-core.test.ts:2765`, `capture-control.test.ts:303`,
 `capture-control.test.ts:315`, `capture-control.test.ts:321`, `capture-control.test.ts:333`,
 `capture-control.test.ts:364`, `capture-control.test.ts:378`, `capture-control.test.ts:389`,
 `capture-control.test.ts:398`, `capture-control.test.ts:406`, `capture-control.test.ts:419`,
@@ -317,7 +317,7 @@ Test: `session-core.test.ts:2768`, `session-core.test.ts:2781`, `session-core.te
 `compute-frame.test.ts:788`, `capture-control.test.ts:1150`, `capture-control.test.ts:1174`,
 `capture-control.test.ts:1189`, `capture-control.test.ts:1220`, `capture-control.test.ts:1226`,
 `capture-control.test.ts:1234`, `capture-control.test.ts:1246`, `capture-control.test.ts:1258`,
-`session-core.test.ts:2831`, `session-core.test.ts:2847`, `compute-messages.test.ts:49`,
+`session-core.test.ts:2838`, `session-core.test.ts:2854`, `compute-messages.test.ts:49`,
 `compute-frame.test.ts:802`, `compute-frame.test.ts:811`, `compute-frame.test.ts:824`,
 `compute-frame.test.ts:832`, `compute-frame.test.ts:841`, `capture-control.test.ts:1272`; end to
 end: pending (real-browser test); harness check second-tab-names-card
@@ -457,7 +457,7 @@ flight at the leave stays in flight, and the back-off keeps counting.
 
 Example: the pointer leaves at 0 s and comes back at 3 s: no `capture` request is made between.
 
-Test: `compute-frame.test.ts:855`, `session-core.test.ts:2557`
+Test: `compute-frame.test.ts:855`, `session-core.test.ts:2564`
 
 ### S-C5 — A pointer message over a stale picture asks for a look on that message
 
@@ -470,7 +470,7 @@ budget of S-P5 and rate the playback rate.
 Example: WebGPU, unpaced, a round trip of 100 ms: B is 500 ms. The pointer leaves at video 10.0 s and
 returns at 13.0 s: 3000 ms is more than 500 ms, so the return asks on that message.
 
-Test: `scheduler.test.ts:258`, `scheduler.test.ts:268`, `session-core.test.ts:2545`,
+Test: `scheduler.test.ts:258`, `scheduler.test.ts:268`, `session-core.test.ts:2552`,
 `slow-clock.test.ts:273`, `budgeted-pacing.test.ts:110`, `budgeted-pacing.test.ts:116`,
 `budgeted-pacing.test.ts:122`
 
@@ -485,8 +485,8 @@ the slow start of S-B13 at most.
 Example: the viewer points at a video whose model is still loading; the load ends at 4.2 s: the
 capture is asked at 4.2 s, not at the next 250 ms tick.
 
-Test: `session-core.test.ts:2696`, `session-core.test.ts:2708`, `session-core.test.ts:2748`,
-`session-core.test.ts:2889`, `session-core.test.ts:2911`, `compute-frame.test.ts:777`
+Test: `session-core.test.ts:2703`, `session-core.test.ts:2715`, `session-core.test.ts:2755`,
+`session-core.test.ts:2896`, `session-core.test.ts:2918`, `compute-frame.test.ts:777`
 
 ### S-C7 — A pointer on an unverified card of a playing video asks for a look at once
 
@@ -568,7 +568,7 @@ start is held by the 500 ms spacing and asked again at each tick: the look start
 that start, not at the retry. If the look comes back busy, the next retry waits 500 ms, not 250.
 Jiggling on one card while every look fails asks no more often than the back-off does.
 
-Test: `scheduler.test.ts:539`, `scheduler.test.ts:585`, `scheduler.test.ts:757`, `scheduler.test.ts:832`, `slow-clock.test.ts:287`, `slow-clock.test.ts:290`, `slow-clock.test.ts:295`, `slow-clock.test.ts:311`, `budgeted-pacing.test.ts:271`, `budgeted-pacing.test.ts:278`, `budgeted-pacing.test.ts:286`, `budgeted-pacing.test.ts:294`, `budgeted-pacing.test.ts:301`, `budgeted-pacing.test.ts:309`, `budgeted-pacing.test.ts:316`, `budgeted-pacing.test.ts:325`, `budgeted-pacing.test.ts:341`, `budgeted-pacing.test.ts:352`, `budgeted-pacing.test.ts:373`, `budgeted-pacing.test.ts:383`, `budgeted-pacing.test.ts:400`, `budgeted-pacing.test.ts:407`, `budgeted-pacing.test.ts:413`, `budgeted-pacing.test.ts:420`, `budgeted-pacing.test.ts:430`, `budgeted-pacing.test.ts:437`, `relook-playing.test.ts:476`, `relook-playing.test.ts:484`, `relook-playing.test.ts:492`, `relook-playing.test.ts:500`, `relook-playing.test.ts:512`, `relook-playing.test.ts:520`, `relook-playing.test.ts:526`, `relook-playing.test.ts:555`, `relook-playing.test.ts:564`, `relook-playing.test.ts:574`, `relook-playing.test.ts:584`, `session-core.test.ts:2943`
+Test: `scheduler.test.ts:539`, `scheduler.test.ts:585`, `scheduler.test.ts:757`, `scheduler.test.ts:832`, `slow-clock.test.ts:287`, `slow-clock.test.ts:290`, `slow-clock.test.ts:295`, `slow-clock.test.ts:311`, `budgeted-pacing.test.ts:271`, `budgeted-pacing.test.ts:278`, `budgeted-pacing.test.ts:286`, `budgeted-pacing.test.ts:294`, `budgeted-pacing.test.ts:301`, `budgeted-pacing.test.ts:309`, `budgeted-pacing.test.ts:316`, `budgeted-pacing.test.ts:325`, `budgeted-pacing.test.ts:341`, `budgeted-pacing.test.ts:352`, `budgeted-pacing.test.ts:373`, `budgeted-pacing.test.ts:383`, `budgeted-pacing.test.ts:400`, `budgeted-pacing.test.ts:407`, `budgeted-pacing.test.ts:413`, `budgeted-pacing.test.ts:420`, `budgeted-pacing.test.ts:430`, `budgeted-pacing.test.ts:437`, `relook-playing.test.ts:476`, `relook-playing.test.ts:484`, `relook-playing.test.ts:492`, `relook-playing.test.ts:500`, `relook-playing.test.ts:512`, `relook-playing.test.ts:520`, `relook-playing.test.ts:526`, `relook-playing.test.ts:555`, `relook-playing.test.ts:564`, `relook-playing.test.ts:574`, `relook-playing.test.ts:584`, `session-core.test.ts:2950`
 
 ### S-C12 — A refused capture is not retried; the next pointer move asks again
 
@@ -601,7 +601,7 @@ Example: WebGPU, the pointer rests on an empty spot for its 10 s: 5 looks, where
 would make 20.
 
 Test: `scheduler.test.ts:892`, `scheduler.test.ts:919`, `scheduler.test.ts:961`,
-`session-core.test.ts:2431`; harness check arrives-under-rest
+`session-core.test.ts:2438`; harness check arrives-under-rest
 
 ### S-C15 — A still picture is analyzed three times, then not again until it changes
 
@@ -621,7 +621,7 @@ models.
 
 Example: scope `"all"`, a paused hover: one analysis and two reused repeats.
 
-Test: `geometric-focus.test.ts:1316`
+Test: `geometric-focus.test.ts:1329`
 
 ### S-C17 — One look in flight
 
@@ -724,8 +724,8 @@ clause.
 Example: W = 800 ms, pacing on, a model load ends 1 s after the last look while the pointer is
 active: the look is asked at once, where the paced wait is 3200 ms.
 
-Test: `budgeted-pacing.test.ts:458`, `budgeted-pacing.test.ts:470`, `session-core.test.ts:2889`,
-`session-core.test.ts:2911`, `relook-playing.test.ts:276`
+Test: `budgeted-pacing.test.ts:458`, `budgeted-pacing.test.ts:470`, `session-core.test.ts:2896`,
+`session-core.test.ts:2918`, `relook-playing.test.ts:276`
 
 ### S-P3 — Under the shown hold, a reading look comes before the card's hold runs out
 
@@ -753,7 +753,7 @@ repeat (S-C16) and no busy or failed reply. It learns within the session and sto
 Example: a paused hover makes one analysis of 600 ms and two reused repeats of 3 ms: the pacer
 records one sample, 600 ms.
 
-Test: `geometric-focus.test.ts:1424`, `measured-pacing.test.ts:181`
+Test: `geometric-focus.test.ts:1437`, `measured-pacing.test.ts:181`
 
 ## W. What is shown
 
@@ -1082,7 +1082,7 @@ Displayed cards change because other pictures are sampled, and for no other reas
 Example: a paused picture is answered by one analysis and two reuses; the card named is the one a
 third full analysis would name.
 
-Test: `geometric-focus.test.ts:1316`; across the pacing rules: pending (slow-clock test)
+Test: `geometric-focus.test.ts:1329`; across the pacing rules: pending (slow-clock test)
 
 ### S-X2 — The two halves come from one release of the contract
 
