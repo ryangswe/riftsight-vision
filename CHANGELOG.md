@@ -9,6 +9,15 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Changed
+
+- The workflow templates `store-release.yml`, `extension-release.yml` and `store-status.yml` give
+  every job a deadline (`timeout-minutes`): 15 minutes for the build and the release job, 40 for the
+  upload (counted from the approval; the upload itself waits up to 15 minutes for addons.mozilla.org
+  and 5 for the Chrome Web Store) and 10 for attaching to the release and the daily status check. A
+  stalled download or upload no longer holds a job for GitHub's six-hour default. A product that
+  copied the templates can add the same lines; a test checks that every template job has one.
+
 ### Fixed
 
 - `store-upload.mjs upload`: when the Chrome Web Store is still processing an upload after the last

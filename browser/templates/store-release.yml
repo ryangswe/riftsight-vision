@@ -63,6 +63,7 @@ jobs:
   build:
     name: Build and check (no store access)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Read-only; `checks: read` lets the record list the commit's check runs.
     permissions:
       contents: read
@@ -163,6 +164,9 @@ jobs:
     if: (github.event_name == 'push' || inputs.upload) && !github.event.repository.private
     runs-on: ubuntu-latest
     environment: store
+    # Counted from the approval. store-upload.mjs waits up to 15 minutes for addons.mozilla.org's
+    # validation and 5 for the Chrome Web Store's processing; a run usually takes about a minute.
+    timeout-minutes: 40
     # One upload at a time: a second Chrome upload would cancel the first one's review.
     concurrency:
       group: store-upload
@@ -213,6 +217,7 @@ jobs:
     needs: build
     if: github.event_name == 'push' || inputs.attach
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     # One attach per tag at a time, so two runs never replace each other's assets.

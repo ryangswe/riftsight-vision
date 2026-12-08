@@ -49,6 +49,7 @@ jobs:
     name: Tag, release and start the store run
     if: github.repository == 'YOUR-ORG/YOUR-REPO' # PRODUCT: this repository, so a fork never releases
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # One at a time: two pushes must not both create the same tag.
     concurrency:
       group: extension-release
