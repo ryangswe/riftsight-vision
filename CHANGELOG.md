@@ -11,6 +11,12 @@ break the public surface; this file names each break and how to migrate.
 
 ### Changed
 
+- The browser tests replay recorded looks through the hover session: what the pipeline answered,
+  look by look, on 30 s of a Rift Atlas game and 30 s of a tournament table filmed from above
+  (`browser/test/fixtures/recorded-looks/`, numbers only), with their few-pixel box wobble and
+  single missed looks. `test/recorded-hover.test.ts` checks the reading hold's mark, memory and
+  card switching, one analysis of a paused picture before the stage is ready, and the report
+  dead-band against them. `scripts/record-looks.mjs` records such a file from frames of a video.
 - The workflow templates `store-release.yml`, `extension-release.yml` and `store-status.yml` give
   every job a deadline (`timeout-minutes`): 30 minutes for the build (as `store-check.yml`'s job,
   which does the same work), 40 for the upload (counted from the approval; the upload itself waits up
