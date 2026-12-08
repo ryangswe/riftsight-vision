@@ -433,6 +433,19 @@ def test_a_run_that_stops_early_leaves_a_folder_readers_refuse(toy, catalog, tmp
     (out / "labels.jsonl").write_text("".join(lines[:2]), encoding="utf-8")
     with pytest.raises(dataset_module.UnfinishedFolder, match="SHA-256 differs"):
         dataset_module.finished_manifest(out)
+    # A replacing run that is refused before it starts leaves a finished folder as it was.
+    generate(catalog, toy[1], out, n=3, seed=2, overwrite=True)
+    finished = dataset_module.finished_manifest(out)
+    with pytest.raises(ValueError):
+        generate(catalog, toy[1], out, n=3, seed=2, overwrite=True, workers=0)
+    (tmp_path / "no-art").mkdir()
+    with pytest.raises(FileNotFoundError):
+        generate(catalog, tmp_path / "no-art", out, n=3, seed=2, overwrite=True)
+    assert dataset_module.finished_manifest(out) == finished
+    # A manifest of another format version is refused.
+    (out / "manifest.json").write_text(json.dumps({**finished, "formatVersion": 2}), encoding="utf-8")
+    with pytest.raises(dataset_module.UnfinishedFolder, match="format version 2"):
+        dataset_module.finished_manifest(out)
 
 
 @pytest.mark.parametrize("arguments", [{"n": 0}, {"seed": -1}, {"split": "test"}, {"workers": 0}, {"seed": 1.5},

@@ -15,7 +15,7 @@ from PIL import Image
 
 import support_train_recognizer as support
 from cardvision.composites import read_labels
-from cardvision.composites.dataset import FORMAT
+from cardvision.composites.dataset import FORMAT, FORMAT_VERSION
 from cardvision.data import geometry
 from cardvision.train_recognizer import sources as S
 from cardvision.train_recognizer.config import ConfigError, parse_config
@@ -389,7 +389,7 @@ def edge_scene(folder: Path, art_dir: Path) -> dict[str, dict]:
 def finish(folder: Path) -> None:
     """Write the manifest ``make-composites`` writes last, for a hand-made folder's labels."""
     sha = hashlib.sha256((folder / "labels.jsonl").read_bytes()).hexdigest()
-    (folder / "manifest.json").write_text(json.dumps({"format": FORMAT, "labelsSha256": sha}), encoding="utf-8")
+    (folder / "manifest.json").write_text(json.dumps({"format": FORMAT, "formatVersion": FORMAT_VERSION, "labelsSha256": sha}), encoding="utf-8")
 
 
 @pytest.fixture(scope="module")

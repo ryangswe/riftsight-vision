@@ -73,6 +73,9 @@ def finished_manifest(out_dir: str | Path) -> dict[str, Any]:
         manifest = None
     if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
         raise UnfinishedFolder(f'{out_dir}: its {MANIFEST_NAME} does not have the format "{FORMAT}"')
+    if manifest.get("formatVersion") != FORMAT_VERSION:
+        raise UnfinishedFolder(f"{out_dir}: its {MANIFEST_NAME} has format version {manifest.get('formatVersion')!r}, "
+                               f"and this package reads version {FORMAT_VERSION}")
     digest = hashlib.sha256()
     with open(labels_path, "rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
