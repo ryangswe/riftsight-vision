@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { amoJwt } from "../node/store-amo.js";
-import { chromeDecision } from "../node/store-chrome.js";
+import { chromeDecision, chromeUpload } from "../node/store-chrome.js";
 import { CWS_SCOPE, GOOGLE_TOKEN_URL, serviceAccountToken } from "../node/store-google.js";
 import {
   AMO_APPROVAL_NOTES_LIMIT,
@@ -205,6 +205,18 @@ describe("the pieces", () => {
     expect(chromeDecision({ takenDown: true }, "1.0.0").kind).toBe("block");
     expect(chromeDecision({ submittedItemRevisionStatus: { state: "PUBLISHED" } }, "1.0.0")).toEqual({ kind: "go" });
     expect(chromeDecision({}, "1.0.0")).toEqual({ kind: "go" });
+  });
+
+  it("Chrome: an upload still processing after the last check is reported as processing, not as ended", async () => {
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      const body = url.endsWith(":upload") ? { uploadState: "IN_PROGRESS" } : { lastAsyncUploadState: "IN_PROGRESS" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    const item = { publisherId: "p", itemId: "i", accessToken: "t", base: "https://store.invalid", fetchFn };
+    const upload = chromeUpload(item, new Uint8Array([1]), { maxPolls: 2, sleep: async () => {} });
+    await expect(upload).rejects.toThrow(/still processing the upload after 2 status checks; it may still succeed/);
+    await expect(upload).rejects.not.toThrow(/ended in/);
   });
 
   it("signs an addons.mozilla.org JWT with HS256, valid one minute", () => {
