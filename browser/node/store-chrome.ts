@@ -101,9 +101,19 @@ export async function chromeUpload(
   };
   let state = res.uploadState ?? "UPLOAD_STATE_UNSPECIFIED";
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  for (let k = 0; state === "IN_PROGRESS" && k < (options.maxPolls ?? 60); k++) {
+  const maxPolls = options.maxPolls ?? 60;
+  for (let k = 0; state === "IN_PROGRESS" && k < maxPolls; k++) {
     await sleep(options.pollMs ?? 5000);
     state = (await chromeStatus(item)).lastAsyncUploadState ?? state;
+  }
+  if (state === "IN_PROGRESS") {
+    // Not a failure, but nothing was submitted yet. A re-run is refused while the store still
+    // processes (chromeDecision), then uploads and finishes the run.
+    throw new StoreError(
+      `Chrome Web Store is still processing the upload after ${maxPolls} status checks. This is not a failure, ` +
+        "but nothing was submitted for review. Wait a few minutes, then run the upload again: it is refused while " +
+        "the store is still processing, then finishes. Do not upload in the dashboard",
+    );
   }
   if (state !== "SUCCEEDED") throw new StoreError(`Chrome Web Store upload ended in ${state}`);
   return { uploadState: state, crxVersion: res.crxVersion };

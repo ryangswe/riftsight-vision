@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { amoJwt } from "../node/store-amo.js";
-import { chromeDecision } from "../node/store-chrome.js";
+import { chromeDecision, chromeUpload } from "../node/store-chrome.js";
 import { CWS_SCOPE, GOOGLE_TOKEN_URL, serviceAccountToken } from "../node/store-google.js";
 import {
   AMO_APPROVAL_NOTES_LIMIT,
@@ -82,13 +82,14 @@ function fakeStores(
     amoHas?: string;
     amoPaged?: boolean;
     uploadInProgress?: boolean;
+    uploadStaysInProgress?: boolean;
     amoValid?: boolean;
     detailsStatus?: number;
     publishStatus?: number;
   } = {},
 ) {
   const calls: Call[] = [];
-  let asyncState = options.uploadInProgress ? "IN_PROGRESS" : "SUCCEEDED";
+  let asyncState = options.uploadInProgress || options.uploadStaysInProgress ? "IN_PROGRESS" : "SUCCEEDED";
   let amoPolls = 0;
   const json = (status: number, body: unknown): Response => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
   const fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -107,7 +108,10 @@ function fakeStores(
         if (options.uploadInProgress) asyncState = "SUCCEEDED";
         return json(200, status);
       }
-      if (url.endsWith(":upload")) return json(200, { uploadState: options.uploadInProgress ? "IN_PROGRESS" : "SUCCEEDED", crxVersion: "1.0.0" });
+      if (url.endsWith(":upload")) {
+        const state = options.uploadInProgress || options.uploadStaysInProgress ? "IN_PROGRESS" : "SUCCEEDED";
+        return json(200, { uploadState: state, crxVersion: "1.0.0" });
+      }
       if (url.endsWith(":publish")) {
         if (options.publishStatus) return json(options.publishStatus, { error: "publish refused" });
         return json(200, { state: "PENDING_REVIEW", warningInfo: { warnings: [{ reason: "W", description: "a warning" }] } });
@@ -205,6 +209,21 @@ describe("the pieces", () => {
     expect(chromeDecision({ takenDown: true }, "1.0.0").kind).toBe("block");
     expect(chromeDecision({ submittedItemRevisionStatus: { state: "PUBLISHED" } }, "1.0.0")).toEqual({ kind: "go" });
     expect(chromeDecision({}, "1.0.0")).toEqual({ kind: "go" });
+  });
+
+  it("Chrome: an upload still processing after the last check is reported as processing, not as ended", async () => {
+    let checks = 0;
+    const fetchFn = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith(":fetchStatus")) checks++;
+      const body = url.endsWith(":upload") ? { uploadState: "IN_PROGRESS" } : { lastAsyncUploadState: "IN_PROGRESS" };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    const item = { publisherId: "p", itemId: "i", accessToken: "t", base: "https://store.invalid", fetchFn };
+    const upload = chromeUpload(item, new Uint8Array([1]), { maxPolls: 2, sleep: async () => {} });
+    await expect(upload).rejects.toThrow(/still processing the upload after 2 status checks. This is not a failure/);
+    await expect(upload).rejects.not.toThrow(/ended in/);
+    expect(checks).toBe(2);
   });
 
   it("signs an addons.mozilla.org JWT with HS256, valid one minute", () => {
@@ -753,6 +772,28 @@ describe("upload (the approved job)", () => {
     expect(await main(uploadArgv(dir, ["--targets", "firefox"]), deps(b.fetchFn, {}, log2))).toBe(1);
     expect(log2.join("\n")).toMatch(/validation failed/);
     expect(b.calls.some((c) => c.url.endsWith("/versions/") && c.method === "POST")).toBe(false);
+  });
+
+  it("an upload still processing after the last check stops the run before anything is submitted", async () => {
+    const dir = await checked();
+    const a = fakeStores({ uploadStaysInProgress: true });
+    const log: string[] = [];
+    const d = deps(a.fetchFn, {}, log);
+    const status = { first: true };
+    const inner = d.fetchFn;
+    d.fetchFn = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith(":fetchStatus") && status.first) {
+        status.first = false; // the precheck: nothing was being processed before this run
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      return inner(input, init);
+    }) as typeof fetch;
+    expect(await main(uploadArgv(dir), d), log.join("\n")).toBe(1);
+    expect(log.join("\n")).toMatch(/still processing the upload after 60 status checks. This is not a failure, but nothing was submitted/);
+    // every one of the 60 polls (the precheck's own status call is answered above, not by the fake)
+    expect(a.calls.filter((c) => c.url.endsWith(":fetchStatus")).length).toBe(60);
+    expect(a.calls.some((c) => c.url.endsWith(":publish"))).toBe(false);
+    expect(a.calls.some((c) => c.url.endsWith("/versions/") && c.method === "POST")).toBe(false);
   });
 
   it("--precheck-only checks and uploads nothing", async () => {

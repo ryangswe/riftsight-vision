@@ -9,6 +9,13 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Fixed
+
+- `store-upload.mjs upload`: when the Chrome Web Store is still processing an upload after the last
+  status check, the error says so instead of saying the upload "ended in IN_PROGRESS". It is not a
+  failure, but nothing was submitted for review: wait a few minutes and run the upload again, which
+  is refused while the store is still processing and then finishes.
+
 ## [0.16.0] - 2026-12-07
 
 A WebAssembly-only build of the browser runtime, Python 3.14, four more hover browser test

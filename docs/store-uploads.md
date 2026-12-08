@@ -174,6 +174,11 @@ If one store fails after the other succeeded, the run page lists what was done b
 failure. Re-run the failed job: a store that already has this version submitted or published is
 skipped, and the other one is finished. The upload jobs of two runs never overlap.
 
+If the Chrome Web Store is still processing an upload after the last status check (about five
+minutes), the run stops before anything is submitted for review and says so. It is not a failure.
+Wait a few minutes and re-run the job: it is refused while the store is still processing, then
+uploads and finishes. Do not upload the package in the dashboard.
+
 ## The files a product keeps
 
 ```
