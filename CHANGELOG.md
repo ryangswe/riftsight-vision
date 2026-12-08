@@ -18,9 +18,39 @@ break the public surface; this file names each break and how to migrate.
   check, 15 for the release job and 10 for attaching to the release. A
   stalled download or upload no longer holds a job for GitHub's six-hour default. A product that
   copied the templates can add the same lines; a test checks that every template job has one.
+- The workflows' ffmpeg install step runs with `set -euo pipefail`, so an ffmpeg or ffprobe binary
+  that cannot run fails the step instead of passing it and failing in a later one.
+- `vendor` says, when OpenCV.js is not in `dist/`, to build it with
+  `node scripts/build-opencv.mjs --work FOLDER` and then `npm run build`, which copies it into
+  `dist/`, or to vendor with `--no-opencv`. It used to ask only for the toolkit build, which copies
+  OpenCV.js only once it has been built.
+- `tests/shard_seconds.json` has new per-file seconds, so the test parts are balanced again.
 
 ### Fixed
 
+- `cardvision refresh verdict` removes the folder's old `VERDICT-R.json` or `VERDICT-N.json` before it
+  judges, so a run that stops early no longer leaves an earlier PASS behind. A verdict now records
+  `candidate.releases`, the release id the judged runs name (an added field; `null` stands for a run
+  that recorded no id), and the command prints it on its last line. `cdn publish-release` refuses a
+  verdict that carries `candidate` but names another release than the one being published, several,
+  or a run with no id. A verdict without `candidate` (written by another tool or an earlier
+  version) is accepted as before, with a warning that the gate cannot check it is for this release;
+  a tool that writes verdicts can add `"candidate": {"releases": ["<release id>"]}`.
+- `cdn publish-release --set-pointer` writes the settings file after `config.json` is uploaded, not
+  before. A failed upload leaves your copy as it was, and the log says so.
+- `cdn publish` with a settings file or an index that fails to upload now ends with the usual
+  `FAILED ... Re-run to retry.` message and a failure exit, instead of a traceback. This covers
+  the art index, the derived-set indexes and `config.json`.
+- The Node check of a release folder on the CDN (`cdn verify-release-live`, and the check
+  `cdn publish-release` runs after the upload) gives up after 10 minutes. It then says the check
+  changed nothing, to run `cdn verify-release-live --candidate ID` again, and, for a
+  `publish-release` run, that the folder is uploaded and `config.json` was not written, so run
+  `publish-release` again to finish.
+- `cdn verify` and `verify-release-live` treat a response cut off part way (an incomplete read) as an
+  unreachable address, with the usual message, instead of a traceback.
+- `cardvision pack-features` writes the shards first and the manifest last, each file through a
+  temporary name, so a write that stops part way never leaves a manifest that names shards that are
+  not there.
 - `cardvision infer --prefill-out` writes the pre-fill file under a temporary name and renames it
   when the run finishes, so a run that fails no longer leaves a partial pre-fill that the labeling
   tool would load. An earlier file of that name stays as it was.

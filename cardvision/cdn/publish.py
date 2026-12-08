@@ -331,7 +331,8 @@ VERDICT_GATES = (("R", "verdict_r", "--verdict-r"), ("N", "verdict_n", "--verdic
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 
-def refresh_gate(args, log: Callable[[str], None] = print, record: Optional[dict] = None) -> bool:
+def refresh_gate(args, log: Callable[[str], None] = print, record: Optional[dict] = None,
+                 release_id: Optional[str] = None) -> bool:
     """A run that moves the pointer (--config) needs the update's two refresh verdicts
     (``cardvision refresh verdict``), each a PASS that is not a rehearsal, judged under one rule;
     or ``--no-refresh-gate`` with the reason this release is not a gated card refresh. Refuses
@@ -339,8 +340,10 @@ def refresh_gate(args, log: Callable[[str], None] = print, record: Optional[dict
     alone is accepted too, but only when the release has no new card ids against the live one:
     returns True then, and the caller must run ``no_new_cards_gate`` once it has read the live
     release (it refuses before anything is written). Otherwise returns False. A verdict
-    does not name the candidate it judged, so the log names each file with its SHA-256: which
-    files allowed the move can be checked afterwards. `record`, when given, is filled with what the
+    that carries ``candidate.releases`` (``cardvision refresh verdict`` always writes it) must list
+    exactly `release_id`; a verdict without it, written by another tool or an older version, is
+    accepted with a warning that its freshness cannot be checked. The log names each file with its
+    SHA-256: which files allowed the move can be checked afterwards. `record`, when given, is filled with what the
     release index keeps (it adds ``at`` when it writes): the hashes (cleared), or ``waived`` (the
     reason stays in the log, since the index is public)."""
     reason = getattr(args, "no_refresh_gate", None)
@@ -387,6 +390,25 @@ def refresh_gate(args, log: Callable[[str], None] = print, record: Optional[dict
             raise Refused(f"{flag} {path}: a rehearsal verdict (rehearsal {doc['rehearsal']!r})")
         if not isinstance(doc.get("rule"), str) or not SHA256_RE.fullmatch(doc["rule"]):
             raise Refused(f"{flag} {path}: no rule SHA-256")
+        if release_id is not None:
+            if "candidate" not in doc:
+                log(f"warning: {flag} {path} does not name the release it judged, so the gate cannot check that it "
+                    "is for this release; a verdict tool can add "
+                    '"candidate": {"releases": ["<release id>"]} to have it checked')
+            else:
+                candidate = doc["candidate"]
+                judged = candidate.get("releases") if isinstance(candidate, dict) else None
+                what = "replay" if gate == "R" else "new-card check"
+                if not isinstance(judged, list) or not judged:
+                    raise Refused(f"{flag} {path}: its candidate names no release; re-run the {what} and the verdict "
+                                  f"for release {release_id}")
+                if any(not isinstance(i, str) or not i for i in judged):
+                    raise Refused(f"{flag} {path}: it includes a run that recorded no release id (null), so it cannot "
+                                  f"be tied to release {release_id}; re-run the {what} with a release that records "
+                                  "its id, then the verdict")
+                if judged != [release_id]:
+                    raise Refused(f"{flag} {path}: it judged release {', '.join(judged)}, not {release_id}; re-run the "
+                                  f"{what} for this release, then the verdict")
         seen[gate] = (path, doc["rule"], hashlib.sha256(data).hexdigest())
     if "N" in seen and seen["R"][1] != seen["N"][1]:
         raise Refused(f"the verdicts were judged under different rules: R {seen['R'][1]}, N {seen['N'][1]}")
@@ -484,7 +506,7 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
             log("refresh gate: not needed, no --config (the pointer does not move); the verdict options are checked "
                 "and recorded in the release index")
         record = {}
-        r_only = refresh_gate(args, log, record)
+        r_only = refresh_gate(args, log, record, release_id=lr.id)
     runtimes = runtimes if runtimes is not None else load_runtimes(product)
     problems = runtime_problems(lr.doc, min_v, max_v, runtimes, product.runtimes_label)
     if problems:
@@ -564,11 +586,13 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         return 0
     if settings_recheck(product, args, t.public_base, config, data_files, get, log, check_release=False):
         return 1
+    if execute(product, s3, t.bucket, None, config, log=log):
+        if args.set_pointer:
+            log(f"{args.config} was not changed (--set-pointer writes it only after config.json is uploaded)")
+        return 1
     if args.set_pointer:
         Path(args.config).write_bytes(config)
         log(f"{args.config}: release" + (" and " + ", ".join(d.kind.name for d in data_files) if data_files else "") + " set")
-    if execute(product, s3, t.bucket, None, config, log=log):
-        return 1
     after = verify_after or (lambda base, samples: verify(product, base, samples))
     return 1 if after(t.public_base, 4) else 0
 

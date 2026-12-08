@@ -540,3 +540,54 @@ describe("the pipeline and the worker", () => {
     expect(tiltedStatuses()).toEqual([]);
   });
 });
+
+describe("a turned outline near the frame's edge", () => {
+  it("stays inside the frame when the detector's box overhangs it, because the box is cut before the turn is solved", async () => {
+    const { computeCardQuad } = await import("../src/hover-geometry.js");
+    const width = 320;
+    const height = 260;
+    // A card turned by 8 degrees whose bounding box sits 1 or 2 px inside an edge or corner of the frame;
+    // the detector's box is the card's with 6 px of slack on every side, overhanging.
+    const places = [
+      { x: 61, y: 130 },
+      { x: 259, y: 130 },
+      { x: 160, y: 78 },
+      { x: 160, y: 182 },
+      { x: 61, y: 78 },
+      { x: 259, y: 182 },
+    ];
+    let turned = 0;
+    let overhung = 0;
+    for (const at of places) {
+      const { frame, aabb } = tiltedCardFrame(8, width, height, at);
+      const slack = 6;
+      const box = { x: aabb.x - slack, y: aabb.y - slack, width: aabb.width + 2 * slack, height: aabb.height + 2 * slack };
+      if (box.x < 0 || box.y < 0 || box.x + box.width > width || box.y + box.height > height) overhung++;
+      const pipeline = new Pipeline({
+        detector: { lastTimings: null, propose: async () => [face(box)] } as unknown as FrameDetector,
+        embedder: new CardShare(),
+        bank: { ids: ["CARD-1", "OTHER-1"], matrix: new Float32Array([1, 0, 0, 1]), dim: 2, version: 1, model: "fake", preprocessing: "full128", tau: null },
+        names: new Map([["CARD-1", "Card"], ["OTHER-1", "Other"]]),
+        accept: { tau: 0.99, delta: 0.05, rotationRetry: true },
+        tiltedRetry: SETTINGS,
+        now: () => 0,
+      });
+      const analysis = await pipeline.analyze(frame, undefined, { rotatedOutlines: true });
+      const card = analysis.hover.cards[0]!;
+      expect(card.name, JSON.stringify(at)).toBe("Card");
+      // The box the outline is centered on is the cut one.
+      const { x, y, width: w, height: h } = card.bounds;
+      expect([x, y, x + w, y + h].every((v) => v >= -1e-9 && v <= 1 + 1e-9), JSON.stringify(at)).toBe(true);
+      if (card.rotation !== 0) turned++;
+      for (const p of computeCardQuad(card, { width, height }).points) {
+        expect(p.x, JSON.stringify(at)).toBeGreaterThanOrEqual(-1e-6);
+        expect(p.x, JSON.stringify(at)).toBeLessThanOrEqual(width + 1e-6);
+        expect(p.y, JSON.stringify(at)).toBeGreaterThanOrEqual(-1e-6);
+        expect(p.y, JSON.stringify(at)).toBeLessThanOrEqual(height + 1e-6);
+      }
+    }
+    // Not vacuous: boxes did overhang, and outlines were turned.
+    expect(overhung).toBeGreaterThanOrEqual(5);
+    expect(turned).toBeGreaterThanOrEqual(1);
+  });
+});

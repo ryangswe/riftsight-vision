@@ -11,6 +11,7 @@ address. ``verify-geo`` reads each file at its own address, with no query."""
 from __future__ import annotations
 
 import functools
+import http.client
 import hashlib
 import json
 import os
@@ -66,7 +67,7 @@ def http_get(url: str, origin: Optional[str] = None, method: str = "GET", header
             return r.status, {k.lower(): v for k, v in r.headers.items()}, r.read()
     except urllib.error.HTTPError as e:
         return e.code, {k.lower(): v for k, v in e.headers.items()}, b""
-    except (urllib.error.URLError, OSError) as e:  # DNS, TLS, refused: no HTTP status at all
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:  # DNS, TLS, refused, a cut-off body: no HTTP status at all
         reason = getattr(e, "reason", e)
         return 0, {"x-error": f"{type(reason).__name__}: {reason}"}, b""
 

@@ -15,12 +15,26 @@ from cardvision.cdn.config import CdnConfig
 NodeCheck = Callable[[list[str]], dict]
 
 
-def node_verify(product: CdnConfig, args: list[str], run=None) -> dict:
+NODE_TIMEOUT_SECONDS = 600
+
+
+def node_verify(product: CdnConfig, args: list[str], run=None, timeout: float = NODE_TIMEOUT_SECONDS) -> dict:
     import subprocess
 
     run = run or subprocess.run
     extra = ["--user-agent", product.node_user_agent] if product.node_user_agent else []
-    r = run(["node", str(product.verify_script), *args, *extra], capture_output=True, text=True)
+    try:
+        r = run(["node", str(product.verify_script), *args, *extra], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if "--url" in args:  # the check of a release folder that is already on the CDN
+            where = args[args.index("--expect-id") + 1] if "--expect-id" in args else "ID"
+            done = (f"this check only reads the CDN and changed nothing; run it again with "
+                    f"`cardvision cdn verify-release-live --candidate {where}`. If it ran at the end of publish-release, "
+                    "the release folder is already uploaded and config.json was not written: run publish-release again "
+                    "to finish (it finds the files there and uploads nothing)")
+        else:
+            done = "nothing was uploaded by this check"
+        return {"ok": False, "reason": f"{product.verify_script.name} did not answer within {timeout:g} seconds; {done}"}
     lines = [l for l in (r.stdout or "").splitlines() if l.startswith("{")]
     try:
         out = json.loads(lines[-1]) if lines else {}

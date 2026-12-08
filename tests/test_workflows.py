@@ -1116,6 +1116,8 @@ def test_every_workflow_installs_the_same_pinned_ffmpeg_within_a_time_limit():
     assert len(scripts) == 1
     script = scripts.pop()
     assert "sha256sum --check --strict" in script and "--max-time 120" in script and "--retry 3" in script
+    # A binary that cannot run must fail the step: the version line is read through a pipe.
+    assert script.startswith("set -euo pipefail\n") or "\nset -euo pipefail\n" in script
     for name in names:
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert "apt-get" not in text, name
