@@ -939,10 +939,10 @@ describe("the hover host's shims and file set", () => {
     expect(lib.checkVendor(into).join("\n")).toMatch(/host-content\.d\.ts is not listed in cardvision-vendor\.json \(its options say the hover host is vendored\)/);
   });
 
-  it("names the OpenCV.js build step and --no-opencv when OpenCV.js was never built, and the toolkit build for any other file", () => {
+  it("names the OpenCV.js build step and --no-opencv when OpenCV.js is not in dist/, and the toolkit build for any other file", () => {
     const kit = fakeToolkit("one");
     rmSync(join(kit.dist, "opencv.mjs"));
-    expect(() => vendor(kit, join(temp(), "v"))).toThrow(/opencv\.mjs is missing \(OpenCV\.js was never built here: .*node scripts\/build-opencv\.mjs --work FOLDER.*--no-opencv\)/);
+    expect(() => vendor(kit, join(temp(), "v"))).toThrow(/opencv\.mjs is missing \(OpenCV\.js is not in dist\/: .*node scripts\/build-opencv\.mjs --work FOLDER.*then `npm run build`.*--no-opencv\)/);
     expect(() => vendor(kit, join(temp(), "w"), COMMIT_A, { opencv: false })).not.toThrow();
     rmSync(join(kit.dist, "node", "store-upload.mjs"));
     expect(() => vendor(kit, join(temp(), "x"), COMMIT_A, { opencv: false, nodeTools: true })).toThrow(/store-upload\.mjs is missing \(build the toolkit first: npm run build in browser\/\)/);

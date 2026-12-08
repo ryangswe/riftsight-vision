@@ -165,7 +165,7 @@ export function planFiles({ root, dist, options }) {
     if (!existsSync(source)) {
       // OpenCV.js comes from its own build, not from `npm run build`.
       const hint = OPENCV_FILES.includes(name)
-        ? "OpenCV.js was never built here: build it with `node scripts/build-opencv.mjs --work FOLDER` in browser/, or vendor without it (--no-opencv)"
+        ? "OpenCV.js is not in dist/: in browser/, build it with `node scripts/build-opencv.mjs --work FOLDER`, then `npm run build`, which copies it into dist/; or vendor without it (--no-opencv)"
         : "build the toolkit first: npm run build in browser/";
       throw new Error(`${source} is missing (${hint})`);
     }
