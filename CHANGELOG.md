@@ -9,6 +9,12 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Added
+
+- The languages recipe ([docs/languages.md](docs/languages.md)): before a language's pictures ship,
+  check that they are that language's edition and not another edition's under translated names;
+  and crop pictures served with a transparent margin to the card before comparing artwork.
+
 ## [0.16.1] - 2026-12-08
 
 Fixes for failures part way through: a refresh verdict left from an earlier run, a CDN upload or
