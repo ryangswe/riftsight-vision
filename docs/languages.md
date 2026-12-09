@@ -34,6 +34,14 @@ pictures.
   database can show a field differently from the printed card (a type line split into an icon
   and a word, for example): compare against what is printed, and note which fields the check
   covered.
+- **Check that a language's pictures are really in that language.** A publisher's site for one
+  language can list its cards under translated names and still show another edition's pictures.
+  In one game, of the 5,138 pictures whose card id was also on another edition's site, 4,185 were
+  byte-identical to that site's files, and a random sample of the rest, checked by eye, was that
+  edition too (re-encoded copies and promotional cards with a regional stamp). Before a
+  language's pictures ship, compare their hashes with the editions you already hold and look at a
+  sample. If they are another edition's, don't offer pictures in that language: the hover keeps
+  the catalog's pictures, and any translated text still applies.
 - **The browser's languages are the default, and a setting may override them.** Offer a card
   language choice: Automatic (the default), the catalog's language, then each offered language.
   Name each one in its own language (`new Intl.DisplayNames([code], { type: "language" }).of(code)`),
@@ -147,7 +155,16 @@ different artwork, so a number alone is not enough. Compare the artwork itself, 
 text box and anything printed in different places across editions, such as a watermark on preview
 pictures. In one game, one edition printed its watermark lower on the card than the others, so for
 that language the comparison used only the artwork between 10% and 40% of the card's height,
-which ends above the watermark. Match each printing in three steps:
+which ends above the watermark.
+
+Crop before you compare. Some sources serve each picture, in several sizes, with a transparent
+margin around the card, so the file's shape is not the card's and a strip measured on the file's
+height lands in the wrong place on the card. Crop every picture to the bounding box of its
+non-transparent pixels first; the cropped picture then has the card's own shape at every size. In
+that game, another language's pictures carried the same watermark and used the same strip; on its
+4,906 printings, the artwork comparison matched 33 without the crop and 3,264 with it.
+
+Match each printing in three steps:
 
 1. **Same number, confirmed by the artwork.** Take the printing with the same number in that
    language when its artwork scores above a high threshold.
