@@ -34,7 +34,7 @@ export function viewerLanguage(
 /**
  * A language's name in its own language, first letter capitalised for a list (`fr` gives
  * "Français", `zh` gives "中文", `ko` gives "한국어"). `displayLocale` names it in another
- * language instead. The code itself when `Intl` cannot name it.
+ * language instead. The code in capitals when `Intl` cannot name it.
  */
 export function languageName(code: string, displayLocale: string = code): string {
   try {
@@ -43,5 +43,5 @@ export function languageName(code: string, displayLocale: string = code): string
   } catch {
     // Not a code this runtime knows.
   }
-  return code;
+  return code.toUpperCase();
 }

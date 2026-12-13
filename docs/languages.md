@@ -45,12 +45,13 @@ pictures.
   the catalog's pictures, and any translated text still applies.
 - **The browser's languages are the default, and a setting may override them.** Offer a card
   language choice: Automatic (the default), the catalog's language, then each offered language.
-  Name each one in its own language (`new Intl.DisplayNames([code], { type: "language" }).of(code)`),
-  so that a language added later appears with no new version. Automatic walks the whole of
+  Name each one in its own language (`languageName(code)`, below), so that a language added later
+  appears with no new version. Automatic walks the whole of
   `navigator.languages`, not only its first entry, and takes the first one whose base subtag is
   the catalog's language or an offered translation. A stored choice that the settings file no
   longer offers follows the browser until it is offered again; keep the stored choice. The card
-  language is separate from the extension's own interface, which follows the browser.
+  language is separate from the extension's own interface unless the product chooses to drive its
+  interface from the same setting (see "Offered languages need not be card files").
 
   The rule is `viewerLanguage(offered, choice, languages, catalog = "en")` in
   [`browser/src/language.ts`](../browser/src/language.ts), a pure function: pass `navigator.languages`
@@ -60,14 +61,18 @@ pictures.
   With French offered: `["fr-CA"]` gives `fr`, `["ja", "fr"]` gives `fr`, and `["en-US", "fr"]`
   gives `en`, the catalog's language, because it comes first. A tag's base subtag is all that is
   compared, so `zh-TW`, `zh-Hant` and `zh_TW` all give `zh` when `zh` is offered. It works the
-  same in Chrome and Firefox. The catalog's own language is never one of the offered translations.
+  same in Chrome and Firefox. The catalog's own language is never one of the offered translations. Offered codes are base
+  subtags (`fr`, `zh`): Automatic compares only base subtags, so a region code such as `pt-BR` in
+  the offered list is reachable only as a stored choice.
 - **Offered languages need not be card files.** The `offered` list may be a product's interface
   languages rather than only the languages it has card files for, so a language with an interface
   but no card files still resolves; its cards then show in the catalog's language.
-- **Keep a cards file apart from the details file.** A per-language cards file (names and picture
-  hashes) is loaded whenever the language is in use. The details file (rules text and the like) is
-  loaded only while details show. Keeping them apart means a language's names and pictures do not
-  wait on, or pay for, the larger details.
+- **Names that show without details can live in their own small file.** The example under
+  "Publishing" keeps a language's names inside its details file, which suits a product that shows
+  names only with details. A product whose hover shows the name and picture with details off can
+  instead keep a small per-language file of names and picture hashes, loaded whenever the language
+  is in use, apart from the details file, which is loaded only while details show. Then a
+  language's names and pictures don't wait on, or pay for, the larger details.
 - **Credit every source** in the extension's notices and store listing. If a source's license
   is share-alike, keep its data in its own files with that license named inside them, apart
   from the extension's code. Read the publisher's terms for its pictures and text before you

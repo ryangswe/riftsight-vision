@@ -21,6 +21,8 @@ describe("viewerLanguage on Automatic", () => {
     [["de-DE", "ja"], ["fr"], "en"],
     [[], ["fr"], "en"],
     [undefined, ["fr"], "en"],
+    [["pt-BR"], ["pt-BR"], "en"],
+    [[42 as unknown as string, "fr"], ["fr"], "fr"],
   ])("%j with %j offered gives %s", (languages, offered, expected) => {
     expect(viewerLanguage(offered, "auto", languages)).toBe(expected);
   });
@@ -57,7 +59,8 @@ describe("languageName", () => {
   });
 
   it("gives the code when Intl cannot name it", () => {
-    expect(languageName("not a code!")).toBe("not a code!");
+    expect(languageName("not a code!")).toBe("NOT A CODE!");
+    expect(languageName("xx")).toBe("XX");
   });
 });
 
