@@ -11,6 +11,12 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- `viewerLanguage` and `languageName` in the browser package (`browser/src/language.ts`): the
+  viewer-language rule of the languages recipe as one tested function (a stored choice wins, else the
+  browser's whole language list on the base subtag, else the catalog's language), and a language's
+  name in its own language. The recipe ([docs/languages.md](docs/languages.md)) points to them and
+  notes that a cards file is kept apart from the details file and that the offered list may be a
+  product's interface languages.
 - The languages recipe ([docs/languages.md](docs/languages.md)): before a language's pictures ship,
   check that they are that language's edition and not another edition's under translated names;
   and crop pictures served with a transparent margin to the card before comparing artwork.

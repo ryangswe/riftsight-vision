@@ -4,8 +4,9 @@
 
 A card game is often printed in several languages. An extension built on this runtime can
 show the hovered card in the viewer's language (its picture, its text, or both) while
-recognition stays exactly as it is. This page is a recipe, not a module: the toolkit publishes
-and checks the files, and the extension picks what to show. It is written from work on two
+recognition stays exactly as it is. This page is a recipe: the toolkit publishes and checks the
+files, and the extension picks what to show, with the language rule and names from
+`browser/src/language.ts`. It is written from work on two
 extensions built on this runtime, one adding translated card text and one translated card
 pictures.
 
@@ -51,25 +52,22 @@ pictures.
   longer offers follows the browser until it is offered again; keep the stored choice. The card
   language is separate from the extension's own interface, which follows the browser.
 
-  ```ts
-  function viewerLanguage(
-    offered: readonly string[],
-    choice = "auto",
-    languages: readonly string[] = navigator.languages?.length ? navigator.languages : [navigator.language],
-    catalog = "en",
-  ): string {
-    if (choice !== "auto" && (choice === catalog || offered.includes(choice))) return choice;
-    for (const l of languages) {
-      const base = (l || "").toLowerCase().split(/[-_]/)[0];
-      if (base === catalog || offered.includes(base)) return base;
-    }
-    return catalog;
-  }
-  ```
+  The rule is `viewerLanguage(offered, choice, languages, catalog = "en")` in
+  [`browser/src/language.ts`](../browser/src/language.ts), a pure function: pass `navigator.languages`
+  as `languages` and the stored choice (or `"auto"`) as `choice`. `languageName(code)` in the same
+  file gives the own-language name for the menu, with its first letter capitalised ("Français").
 
   With French offered: `["fr-CA"]` gives `fr`, `["ja", "fr"]` gives `fr`, and `["en-US", "fr"]`
-  gives `en`, the catalog's language, because it comes first. It works the same in Chrome and
-  Firefox. The catalog's own language is never one of the offered translations.
+  gives `en`, the catalog's language, because it comes first. A tag's base subtag is all that is
+  compared, so `zh-TW`, `zh-Hant` and `zh_TW` all give `zh` when `zh` is offered. It works the
+  same in Chrome and Firefox. The catalog's own language is never one of the offered translations.
+- **Offered languages need not be card files.** The `offered` list may be a product's interface
+  languages rather than only the languages it has card files for, so a language with an interface
+  but no card files still resolves; its cards then show in the catalog's language.
+- **Keep a cards file apart from the details file.** A per-language cards file (names and picture
+  hashes) is loaded whenever the language is in use. The details file (rules text and the like) is
+  loaded only while details show. Keeping them apart means a language's names and pictures do not
+  wait on, or pay for, the larger details.
 - **Credit every source** in the extension's notices and store listing. If a source's license
   is share-alike, keep its data in its own files with that license named inside them, apart
   from the extension's code. Read the publisher's terms for its pictures and text before you
