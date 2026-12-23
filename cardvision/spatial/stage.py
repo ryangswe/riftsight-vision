@@ -1,0 +1,311 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Verify a crop's candidate cards using compact mid-layer spatial-patch local MaxSim.
+
+Zero OpenCV, zero second GPU device, and zero extra ONNX forward passes: ``SpatialStage``
+consumes the ``[C, H, W]`` spatial feature map returned alongside ``embeddings`` by a single
+recognizer forward pass, compares each cell against the ``(2r+1)x(2r+1)`` local neighborhood of
+the top-K candidate cards from ``spatial.bin``, averages the best ``topKCells`` (ignoring up to
+50% occlusion or glare), subtracts the top-K rival median baseline, and fuses with the cosine.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from cardvision.spatial.index import (
+    SpatialIndex,
+    bank_mismatch,
+    is_spatial_index,
+    normalize_spatial_chw,
+    read_spatial_file,
+)
+
+EMBEDDING = "embedding"
+_POPCNT_LUT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+
+
+@dataclass(frozen=True)
+class SpatialConfig:
+    """Settings for ``SpatialStage``."""
+
+    embedding_top_k: int = 5
+    top_k_cells: int = 32
+    neighborhood_radius: int = 1
+    min_evidence: float = 0.032
+    full_evidence: float = 0.09
+    weight: float = 0.10
+    penalty: float = 0.0
+    baseline: str = "median"
+    reorder: bool = False
+    below_accept: bool = True
+    sources: tuple[str, ...] | None = None
+    index_path: Path | None = None
+    index_sha256: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "kind": "spatial-stage",
+            "candidates": {"embeddingTopK": self.embedding_top_k},
+            "match": {"topKCells": self.top_k_cells, "neighborhoodRadius": self.neighborhood_radius},
+            "fusion": {
+                "minEvidence": self.min_evidence,
+                "fullEvidence": self.full_evidence,
+                "weight": self.weight,
+                "penalty": self.penalty,
+                "baseline": self.baseline,
+                "reorder": self.reorder,
+            },
+            "gate": {"belowAccept": self.below_accept, "sources": list(self.sources) if self.sources is not None else None},
+        }
+
+
+def parse_spatial_config(raw: Mapping[str, Any], base_dir: Path | None = None) -> SpatialConfig:
+    """Parse a JSON settings object into a validated ``SpatialConfig``."""
+    cand = raw.get("candidates", {})
+    match = raw.get("match", {})
+    fusion = raw.get("fusion", {})
+    gate = raw.get("gate", {})
+    idx = raw.get("index")
+    index_path: Path | None = None
+    index_sha256: str | None = None
+    if isinstance(idx, Mapping):
+        if isinstance(idx.get("path"), str):
+            p = Path(idx["path"])
+            index_path = (base_dir / p) if (base_dir is not None and not p.is_absolute()) else p
+        if isinstance(idx.get("sha256"), str):
+            index_sha256 = idx["sha256"]
+    baseline = str(fusion.get("baseline", "median"))
+    if baseline not in ("median", "none"):
+        raise ValueError(f"spatial fusion.baseline must be 'median' or 'none', got {baseline!r}")
+    sources_raw = gate.get("sources")
+    sources = tuple(str(s) for s in sources_raw) if isinstance(sources_raw, list) else None
+    cfg = SpatialConfig(
+        embedding_top_k=int(cand.get("embeddingTopK", 5)),
+        top_k_cells=int(match.get("topKCells", 32)),
+        neighborhood_radius=int(match.get("neighborhoodRadius", 1)),
+        min_evidence=float(fusion.get("minEvidence", 0.032)),
+        full_evidence=float(fusion.get("fullEvidence", 0.09)),
+        weight=float(fusion.get("weight", 0.10)),
+        penalty=float(fusion.get("penalty", 0.0)),
+        baseline=baseline,
+        reorder=bool(fusion.get("reorder", False)),
+        below_accept=bool(gate.get("belowAccept", True)),
+        sources=sources,
+        index_path=index_path,
+        index_sha256=index_sha256,
+    )
+    if cfg.embedding_top_k < 1 or cfg.top_k_cells < 1 or cfg.neighborhood_radius < 0 or cfg.full_evidence <= 0:
+        raise ValueError("invalid spatial stage numeric settings")
+    return cfg
+
+
+def load_spatial_config(path: str | Path) -> SpatialConfig:
+    """Load a spatial settings JSON file, or synthesize default settings pointing directly at a ``spatial.bin``."""
+    p = Path(path)
+    body = p.read_bytes()
+    if is_spatial_index(body):
+        from cardvision.evaluate.config import file_sha256
+
+        return SpatialConfig(index_path=p, index_sha256=file_sha256(p))
+    raw = json.loads(body.decode("utf-8"))
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{p.name}: expected a JSON object")
+    return parse_spatial_config(raw, base_dir=p.parent)
+
+
+def _neighbors(grid_h: int, grid_w: int, radius: int) -> tuple[np.ndarray, ...]:
+    out = []
+    for r in range(grid_h):
+        for c in range(grid_w):
+            nbrs = [
+                nr * grid_w + nc
+                for nr in range(max(0, r - radius), min(grid_h, r + radius + 1))
+                for nc in range(max(0, c - radius), min(grid_w, c + radius + 1))
+            ]
+            out.append(np.array(nbrs, dtype=np.int32))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class SpatialVerified:
+    """One verified candidate from ``SpatialStage`` (JSON-compatible with ``GeometricStage``)."""
+
+    card_id: str
+    cosine: float
+    found_by: str
+    votes: int
+    matches: int
+    inliers: int
+    evidence: float
+    fused: float
+    indexed: bool = True
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "cardId": self.card_id,
+            "cosine": round(self.cosine, 6),
+            "foundBy": self.found_by,
+            "votes": self.votes,
+            "matches": self.matches,
+            "inliers": self.inliers,
+            "evidence": round(self.evidence, 6),
+            "fused": round(self.fused, 6),
+        }
+
+
+@dataclass(frozen=True)
+class SpatialStageResult:
+    candidates: tuple[SpatialVerified, ...]
+    crop_keypoints: int
+    ms: float = 0.0
+    debug: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class SpatialOutcome:
+    top_id: str
+    similarity: float
+    margin: float
+    accepted: bool
+    result: SpatialStageResult
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "before": {
+                "topId": self.top_id,
+                "similarity": round(self.similarity, 6),
+                "margin": round(self.margin, 6),
+                "accepted": self.accepted,
+            },
+            "candidates": [found.to_json() for found in self.result.candidates],
+        }
+
+
+class SpatialStage:
+    """Mid-layer spatial-patch verifier backed by ``spatial.bin``."""
+
+    def __init__(self, config: SpatialConfig, index: SpatialIndex) -> None:
+        self.config = config
+        self.index = index
+        self._position = {cid: pos for pos, cid in enumerate(index.card_ids)}
+        self._nbrs = _neighbors(index.grid_h, index.grid_w, config.neighborhood_radius)
+        self._cells_count = index.grid_h * index.grid_w
+        self._top_k_cells = min(config.top_k_cells, self._cells_count)
+
+    @classmethod
+    def open(cls, path: str | Path, bank: str | Path | None = None) -> SpatialStage:
+        """Open a spatial stage from a settings JSON file or directly from a ``spatial.bin``."""
+        from cardvision.evaluate.config import file_sha256
+
+        config = load_spatial_config(path)
+        if config.index_path is None:
+            raise ValueError(f"{Path(path).name}: index.path is required")
+        if not config.index_path.is_file():
+            raise FileNotFoundError(f"{config.index_path}: no such spatial index file")
+        if config.index_sha256 is not None:
+            actual = file_sha256(config.index_path)
+            if actual != config.index_sha256:
+                raise ValueError(
+                    f"{config.index_path.name}: SHA-256 is {actual}, not the {config.index_sha256} pinned in {Path(path).name}"
+                )
+        index = read_spatial_file(config.index_path)
+        if bank is not None:
+            problem = bank_mismatch(index, bank)
+            if problem is not None:
+                raise ValueError(f"{config.index_path.name}: {problem}")
+        return cls(config, index)
+
+    def applies(self, source_type: str | None, accepted: bool) -> bool:
+        if self.config.below_accept and accepted:
+            return False
+        if self.config.sources is None:
+            return True
+        return source_type is not None and any(fnmatch.fnmatchcase(source_type, pat) for pat in self.config.sources)
+
+    def fused_score(self, cosine: float, evidence: float) -> float:
+        if evidence >= self.config.min_evidence:
+            return cosine + self.config.weight * min(evidence, self.config.full_evidence) / self.config.full_evidence
+        return cosine - self.config.penalty
+
+    def _raw_scores(self, query_cells: np.ndarray, positions: Sequence[int]) -> np.ndarray:
+        """Compute trimmed top-K local-neighborhood MaxSim between query ``(P, C)`` and candidate positions."""
+        k = len(positions)
+        if k == 0:
+            return np.zeros((0,), dtype=np.float32)
+        p = self._cells_count
+        if self.index.bits == 1:
+            med = self.index.channel_median
+            q_bits = np.packbits(
+                (query_cells > med[None, :] if med is not None else query_cells > 0).astype(np.uint8),
+                axis=-1,
+            )  # (P, C//8)
+            cand_bits = np.stack([self.index.card_bits_1(pos) for pos in positions], axis=0)  # (K, P, C//8)
+            half_c = self.index.channels / 2.0
+            best = np.empty((k, p), dtype=np.float32)
+            for cell in range(p):
+                nbr = self._nbrs[cell]
+                xor = np.bitwise_xor(q_bits[cell][None, None, :], cand_bits[:, nbr, :])
+                ham = _POPCNT_LUT[xor].sum(axis=-1)
+                best[:, cell] = 1.0 - ham.min(axis=1) / half_c
+            return np.sort(best, axis=1)[:, p - self._top_k_cells :].mean(axis=1)
+
+        cand_cells = np.stack([self.index.card_cells(pos) for pos in positions], axis=0)  # (K, P, C)
+        sim = np.einsum("pd,kcd->kpc", query_cells, cand_cells)  # (K, P, P)
+        best = np.empty((k, p), dtype=np.float32)
+        for cell in range(p):
+            best[:, cell] = sim[:, cell, self._nbrs[cell]].max(axis=1)
+        return np.sort(best, axis=1)[:, p - self._top_k_cells :].mean(axis=1)
+
+    def verify_features(
+        self,
+        spatial_chw: np.ndarray,
+        ranked: Sequence[tuple[str, float]],
+    ) -> SpatialStageResult:
+        """Verify the top-K ranked cards using a single crop's ``(C, H, W)`` spatial map."""
+        started = time.perf_counter()
+        if spatial_chw.shape != (self.index.channels, self.index.grid_h, self.index.grid_w):
+            raise ValueError(
+                f"spatial map shape {spatial_chw.shape} does not match index "
+                f"({self.index.channels}, {self.index.grid_h}, {self.index.grid_w})"
+            )
+        query_cells = normalize_spatial_chw(spatial_chw[None, ...])[0]
+        seen: dict[str, float] = {}
+        for cid, cos in ranked:
+            seen.setdefault(cid, float(cos))
+        order = sorted(seen, key=lambda cid: -seen[cid])
+        chosen = order[: self.config.embedding_top_k]
+        indexed_cids = [cid for cid in chosen if cid in self._position]
+        positions = [self._position[cid] for cid in indexed_cids]
+        raw = self._raw_scores(query_cells, positions)
+        raw_map = {cid: float(val) for cid, val in zip(indexed_cids, raw)}
+        baseline = float(np.median(raw)) if self.config.baseline == "median" and len(raw) > 0 else 0.0
+        results: list[SpatialVerified] = []
+        for cid in chosen:
+            cos = seen[cid]
+            if cid not in raw_map:
+                results.append(SpatialVerified(cid, cos, EMBEDDING, 0, 0, 0, 0.0, cos, indexed=False))
+                continue
+            ev = max(0.0, raw_map[cid] - baseline)
+            results.append(
+                SpatialVerified(
+                    card_id=cid,
+                    cosine=cos,
+                    found_by=EMBEDDING,
+                    votes=0,
+                    matches=self._cells_count,
+                    inliers=int(round(ev * 1000)),
+                    evidence=ev,
+                    fused=self.fused_score(cos, ev),
+                    indexed=True,
+                )
+            )
+        ms = round((time.perf_counter() - started) * 1000.0, 3)
+        return SpatialStageResult(tuple(results), self._cells_count, ms)

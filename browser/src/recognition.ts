@@ -6,11 +6,12 @@
 import { type AABB, type Candidate, iou, nonMaxSuppression, type Rect } from "./boxes.js";
 import { DEFAULT_MIN_CROP_PX } from "./detector/decode.js";
 import type { Frame } from "./detector/detector.js";
-import type { BatchEmbedder } from "./embedder.js";
+import type { BatchEmbedder, SpatialBatchResult } from "./embedder.js";
 import { rotateTensor90, toContractTensor } from "./preprocess.js";
 import { evidenceToJson, fuseRow, type GeometricEvidence } from "./geometric/fusion.js";
 import type { GeometricStage, VerifyItem } from "./geometric/stage.js";
 import type { AcceptRule, EmbeddingRecognizer, ScoredMatch } from "./recognizer.js";
+import type { SpatialStage } from "./spatial/stage.js";
 import { outlineRect, tiltedRects, type TiltedRetrySettings } from "./tilt.js";
 
 /** Among boxes whose look reaches tau, one that overlaps a better one by this much is dropped. */
@@ -304,6 +305,7 @@ export async function recognizeFrame(
   rotatedOutlines = false,
   geometricFocus?: { x: number; y: number } | null,
   subset?: RecognizeSubsetOptions,
+  spatial: SpatialStage | null = null,
 ): Promise<ScoredFrame> {
   const contract = recognizer.preprocessing;
   const rule = recognizer.rule;
@@ -333,7 +335,7 @@ export async function recognizeFrame(
     const activeFaces = activeIndices.map((i) => allKept[i]!);
     const activeScored =
       activeFaces.length > 0
-        ? await recognizeFrame(frame, embedder, recognizer, activeFaces, minCropPx, stage, tilted, rotatedOutlines, geometricFocus)
+        ? await recognizeFrame(frame, embedder, recognizer, activeFaces, minCropPx, stage, tilted, rotatedOutlines, geometricFocus, undefined, spatial)
         : { proposals: [], kept: [], retried: 0, embeddings: 0, ...(stage ? { geometricMs: 0 } : {}), ...(tilted ? { tiltedMs: 0 } : {}) };
     const activeMap = new Map<number, ScoredProposal>();
     activeIndices.forEach((origIdx, pos) => activeMap.set(origIdx, activeScored.proposals[pos]!));
@@ -377,7 +379,15 @@ export async function recognizeFrame(
   const plane = 3 * n * n;
   const batch = new Float32Array(kept.length * plane);
   for (let i = 0; i < tensors.length; i++) batch.set(tensors[i]!, i * plane);
-  const embs = await embedder.embedBatch(batch, kept.length);
+  const useSpatial = spatial !== null && stage === null && typeof embedder.embedBatchWithSpatial === "function";
+  let embs: Float32Array;
+  let uprightSpatial: SpatialBatchResult | null = null;
+  if (useSpatial) {
+    uprightSpatial = await embedder.embedBatchWithSpatial!(batch, kept.length);
+    embs = uprightSpatial.embeddings;
+  } else {
+    embs = await embedder.embedBatch(batch, kept.length);
+  }
 
   const uprights = kept.map((_, i) => recognizer.matchScored(embs, i * dim));
   // The turned looks are wanted exactly for the proposals whose upright look is not accepted:
@@ -388,13 +398,19 @@ export async function recognizeFrame(
   }
   const slotOf = new Map<number, number>(retry.map((i, j) => [i, j]));
   let turnedEmbs: Float32Array | null = null;
+  let turnedSpatial: SpatialBatchResult | null = null;
   if (retry.length > 0) {
     const turned = new Float32Array(retry.length * 3 * plane);
     for (let j = 0; j < retry.length; j++) {
       const t = tensors[retry[j]!]!;
       for (let k = 1; k <= 3; k++) turned.set(rotateTensor90(t, k, n), (j * 3 + k - 1) * plane);
     }
-    turnedEmbs = await embedder.embedBatch(turned, retry.length * 3);
+    if (useSpatial) {
+      turnedSpatial = await embedder.embedBatchWithSpatial!(turned, retry.length * 3);
+      turnedEmbs = turnedSpatial.embeddings;
+    } else {
+      turnedEmbs = await embedder.embedBatch(turned, retry.length * 3);
+    }
   }
   /** Where proposal i's look at orientation k (1 to 3) sits in `turnedEmbs`. */
   const turnedOffset = (i: number, k: number): number => {
@@ -466,6 +482,35 @@ export async function recognizeFrame(
       group = null;
       geometricMs = undefined;
     }
+  } else if (useSpatial && spatial !== null && uprightSpatial !== null) {
+    const t0 = performance.now();
+    const spStride = uprightSpatial.channels * uprightSpatial.gridH * uprightSpatial.gridW;
+    for (let i = 0; i < kept.length; i++) {
+      const before = choices[i]!.match;
+      if (!spatial.applies(null, lookAccepted(before, rule))) continue;
+      const { embs: source, off } = chosenAt(i);
+      const row = recognizer.scoreRow(source, off);
+      const ori = choices[i]!.orientation;
+      let spBuf: Float32Array;
+      let spOff: number;
+      if (ori === 0) {
+        spBuf = uprightSpatial.spatial;
+        spOff = i * spStride;
+      } else {
+        const slot = slotOf.get(i)!;
+        spBuf = turnedSpatial!.spatial;
+        spOff = (slot * 3 + ori - 1) * spStride;
+      }
+      const result = spatial.verifyFeatures(spBuf, recognizer.rankCards(row), spOff);
+      const fused = fuseRow(row, result.candidates, (cardId) => recognizer.columnsOf(cardId));
+      const look = spatial.reorder ? recognizer.lookOf(fused) : recognizer.lookWithin(fused, recognizer.lookOf(row).row);
+      const { row: _top, ...match } = look;
+      fusedLooks.set(i, {
+        match,
+        geometric: evidenceToJson({ topId: before.topId, similarity: before.similarity, margin: before.margin, accepted: lookAccepted(before, rule) }, result),
+      });
+    }
+    geometricMs = performance.now() - t0;
   }
 
   // The tilted retry, on the faces still not accepted, in one batch.
@@ -584,7 +629,7 @@ export async function recognizeFrame(
   };
 
   const scored = proposalsOf(true);
-  const ran = (stage !== null && !failed) || (tilted !== null && !tiltedFailed);
+  const ran = (stage !== null && !failed) || (useSpatial && spatial !== null) || (tilted !== null && !tiltedFailed);
   const base = ran ? proposalsOf(false) : null;
   return {
     proposals: scored,

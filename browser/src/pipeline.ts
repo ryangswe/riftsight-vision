@@ -38,6 +38,7 @@ import { type IdentityDisplay, type IdentityGroups, IdentityMap } from "./identi
 import { focusGroup, keepAfterNms, nmsPreOrder, recognizeFrame, type Orientation, type ScoredFrame, type ScoredProposal, type TiltedEvidence } from "./recognition.js";
 import { type AcceptRule, DEFAULT_ACCEPT, EmbeddingRecognizer } from "./recognizer.js";
 import { type SceneContext, toLayerCards } from "./scene.js";
+import type { SpatialStage } from "./spatial/stage.js";
 import { CONFIRM_FRAMES, TemporalGate } from "./temporal-gate.js";
 import { TileMadGate } from "./tile-mad.js";
 import type { TiltedRetrySettings } from "./tilt.js";
@@ -187,6 +188,9 @@ export interface PipelineOptions {
   /** The optional geometric stage (geometric/stage.ts). Without it the pipeline is exactly what
    *  it was before the stage existed. `setGeometric` sets or removes it between frames. */
   geometric?: GeometricStage | null;
+  /** Optional zero-OpenCV mid-layer spatial verification stage (`spatial.bin`, spatial/stage.ts).
+   *  `setSpatial` sets or removes it between frames. */
+  spatial?: SpatialStage | null;
   /** The release's `tiltedRetry` settings (tilt.ts), or null: the retry is off. `setTiltedRetry`
    *  turns it off between frames. */
   tiltedRetry?: TiltedRetrySettings | null;
@@ -236,6 +240,7 @@ export class Pipeline {
   private heldCards: LayerCard[] = [];
   private lastVideoTimeSec: number | null = null;
   private geometric: GeometricStage | null;
+  private spatial: SpatialStage | null;
   /** The stage that failed during the last frame, and why; taken by `takeGeometricFailure`. */
   private geometricFailure: { stage: GeometricStage; error: unknown } | null = null;
   private tiltedRetry: TiltedRetrySettings | null;
@@ -268,6 +273,7 @@ export class Pipeline {
     this.hoverSelection = options.hoverSelection ?? DEFAULT_HOVER_SELECTION;
     this.now = options.now ?? (() => performance.now());
     this.geometric = options.geometric ?? null;
+    this.spatial = options.spatial ?? null;
     this.tiltedRetry = options.tiltedRetry ?? null;
     this.discontinuityForwardSec = options.discontinuityForwardSec ?? DISCONTINUITY_FORWARD_SEC;
     this.cropDiff = new CropDiffCache<ScoredProposal>(options.cropDiffThreshold ?? DEFAULT_CROP_DIFF_THRESHOLD);
@@ -321,6 +327,19 @@ export class Pipeline {
   setGeometric(stage: GeometricStage | null): void {
     this.geometric = stage;
     this.geometricFailure = null;
+    this.lastRun = null;
+    this.cached = null;
+    this.cropDiff.reset();
+  }
+
+  /** The compact spatial stage (`spatial.bin`) in use, or null. */
+  get spatialStage(): SpatialStage | null {
+    return this.spatial;
+  }
+
+  /** Set or remove the compact spatial stage between frames. */
+  setSpatial(stage: SpatialStage | null): void {
+    this.spatial = stage;
     this.lastRun = null;
     this.cached = null;
     this.cropDiff.reset();
@@ -472,6 +491,7 @@ export class Pipeline {
       options.rotatedOutlines === true,
       focusScope ? focus : undefined,
       onlyIndices !== undefined || reuseProposals !== undefined ? { onlyIndices, cachedProposals: reuseProposals } : undefined,
+      this.spatial,
     );
     const recognizeMs = this.now() - tRecognize;
     if (scored.tiltedError !== undefined && this.tiltedRetry) {
@@ -544,6 +564,7 @@ export class Pipeline {
       opts.rotatedOutlines === true,
       focusScope ? focus : undefined,
       { onlyIndices: missing, cachedProposals: state.proposals },
+      this.spatial,
     );
     const recognizeMs = this.now() - tRecognize;
     for (const i of missing) {

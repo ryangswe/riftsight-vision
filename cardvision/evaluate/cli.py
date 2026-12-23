@@ -54,7 +54,7 @@ from pathlib import Path
 
 SUMMARY = "Score a detector, a recognizer and a bank on labeled frames."
 MEASURES = ("hover", "crops", "detector", "compare")
-_OTHER_PARTS = ("detector", "recognizer", "bank", "catalog", "accept", "geometric")
+_OTHER_PARTS = ("detector", "recognizer", "bank", "catalog", "accept", "geometric", "spatial")
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -90,6 +90,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="the geometric stage's settings file, which pins its descriptor index: the recognizer's "
                              "candidates are verified with local features (needs the geometric extra). It may be "
                              "given with --release; without it nothing changes")
+    parser.add_argument("--spatial", metavar="S.json",
+                        help="the spatial stage's settings JSON or spatial.bin file (zero-OpenCV mid-layer patch "
+                             "verification; requires a recognizer exposing its 'spatial' output)")
     parser.add_argument("--role", choices=ROLES,
                         help=f"the role of the rows to score (default {DEFAULT_ROLE}; generated scenes have none)")
     parser.add_argument("--out", metavar="DIR", help="write the JSON result, the report and the listings here")
@@ -104,9 +107,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     other = parser.add_argument_group("the candidate of compare")
     other.add_argument("--other-release", metavar="R.json", help="the candidate, as a release document")
     for part in _OTHER_PARTS:
-        help_text = (f"the candidate's {part} file, replacing the base's" if part != "geometric" else
-                     "the candidate's geometric stage settings file, or none for no stage; required when the base has "
-                     "--geometric and the candidate has another release or bank")
+        if part == "geometric":
+            help_text = (
+                "the candidate's geometric stage settings file, or none for no stage; required when the base has "
+                "--geometric and the candidate has another release or bank"
+            )
+        elif part == "spatial":
+            help_text = "the candidate's spatial stage settings JSON or spatial.bin file, or none for no spatial stage"
+        else:
+            help_text = f"the candidate's {part} file, replacing the base's"
         other.add_argument(f"--other-{part}", metavar="FILE", help=help_text)
     detector = parser.add_argument_group("detector only")
     detector.add_argument("--sources", metavar="S.json",
@@ -124,7 +133,11 @@ def _base_spec(args: argparse.Namespace):
     from cardvision.evaluate.config import spec_from_arguments
 
     spec = spec_from_arguments(args.release, args.detector, args.recognizer, args.bank, args.catalog, args.accept)
-    return spec.replacing(geometric=args.geometric) if args.geometric else spec
+    if args.geometric:
+        spec = spec.replacing(geometric=args.geometric)
+    if args.spatial:
+        spec = spec.replacing(spatial=args.spatial)
+    return spec
 
 
 def _candidate_spec(args: argparse.Namespace, base):
@@ -141,10 +154,11 @@ def _candidate_spec(args: argparse.Namespace, base):
 
     replaced = {part: getattr(args, f"other_{part}") for part in _OTHER_PARTS if getattr(args, f"other_{part}")}
     geometric = replaced.pop("geometric", None)
+    spatial = replaced.pop("spatial", None)
     if args.other_release:
         if replaced:
-            raise ValueError("give --other-release, or --other-* files, not both (--other-geometric may be added)")
-    elif not replaced and geometric is None:
+            raise ValueError("give --other-release, or --other-* files, not both (--other-geometric/--other-spatial may be added)")
+    elif not replaced and geometric is None and spatial is None:
         raise ValueError("compare needs a candidate: --other-release, or at least one of "
                          + ", ".join(f"--other-{part}" for part in _OTHER_PARTS))
     if base.geometric is not None and geometric is None and (args.other_release or "bank" in replaced):
@@ -153,6 +167,8 @@ def _candidate_spec(args: argparse.Namespace, base):
     candidate = spec_from_release(args.other_release) if args.other_release else base.replacing(**replaced)
     if geometric is not None:
         candidate = dataclasses.replace(candidate, geometric=None if geometric == "none" else Path(geometric))
+    if spatial is not None:
+        candidate = dataclasses.replace(candidate, spatial=None if spatial == "none" else Path(spatial))
     return candidate
 
 
@@ -189,7 +205,7 @@ def _run_browser(args: argparse.Namespace) -> int:
 
     if args.measure != "hover":
         raise ValueError(f"--browser-events holds hover outcomes and has no meaning for {args.measure}")
-    given = [f"--{name}" for name in ("frames", "detector", "recognizer", "bank", "accept", "geometric")
+    given = [f"--{name}" for name in ("frames", "detector", "recognizer", "bank", "accept", "geometric", "spatial")
              if getattr(args, name)]
     if given:
         raise ValueError("--browser-events holds outcomes that were computed in the browser; do not also give "

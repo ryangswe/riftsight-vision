@@ -64,7 +64,22 @@ export { analysisSize, captureFrame, type FrameSource, MAX_ANALYSIS_WIDTH, MIN_A
 export { type DecodeSettings, decodeDetections, DEFAULT_DECODE, validBox } from "./detector/decode.js";
 export { Detector, type DetectorSettings, type Frame, type FrameDetector } from "./detector/detector.js";
 export { DEFAULT_LETTERBOX, letterboxBgr, letterboxGeometry, type LetterboxSettings, toDetectorTensor } from "./detector/letterbox.js";
-export { type BatchEmbedder, Embedder, type EmbedderSettings } from "./embedder.js";
+export { type BatchEmbedder, Embedder, type EmbedderSettings, SPATIAL_OUTPUT_NAME, type SpatialBatchResult } from "./embedder.js";
+export {
+  decodeSpatialCard,
+  DEFAULT_Q2_THRESHOLD,
+  isSpatialIndex,
+  normalizeSpatialChw,
+  parseSpatialIndex,
+  SPATIAL_FORMAT_VERSION,
+  SPATIAL_KIND,
+  SPATIAL_MAGIC_PREFIX,
+  spatialBytesPerCard,
+  spatialCardByteRange,
+  type SpatialBits,
+  type SpatialIndex,
+} from "./spatial/index.js";
+export { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
 export { type AnalysisState, FrameScheduler, HOVER_MAX_AGE_MS, replyRejection } from "./frame-scheduler.js";
 export { computeCardQuad, type LayerCard, type NormalizedBounds, pointInConvexQuad, resolveHoveredCard } from "./hover-geometry.js";
 export { HOVER_SELECTIONS, type HoverOutcome, type HoverSelection, hoverOrder, resolveHover, selectHoverLayer } from "./hover-layer.js";

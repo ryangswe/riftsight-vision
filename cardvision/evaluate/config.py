@@ -83,6 +83,7 @@ class Spec:
     release: Path | None = None
     release_id: str | None = None
     geometric: Path | None = None
+    spatial: Path | None = None
     tilted: TiltedRetry | None = None
 
     def replacing(
@@ -94,6 +95,7 @@ class Spec:
         catalog: str | Path | None = None,
         accept: str | Path | None = None,
         geometric: str | Path | None = None,
+        spatial: str | Path | None = None,
     ) -> Spec:
         """This spec with some files replaced and every setting kept.
 
@@ -102,14 +104,23 @@ class Spec:
         release named: the new bank's own declaration is used. Replacing the catalog lets go of
         the identity groups file too, so groups made from one catalog never meet another. ``accept`` is an accept-rule
         file, and replaces the whole rule: ``tau``, ``delta`` and ``rotationRetry``.
-        ``geometric`` adds (or replaces) the geometric stage's settings file and leaves the
-        rest, release included, as it was: the stage is not part of a release.
+        ``geometric`` or ``spatial`` adds (or replaces) the optional verification stage and leaves
+        the rest, release included, as it was: the stage is not part of a release.
         """
-        if geometric is not None and all(value is None for value in (detector, recognizer, bank, catalog, accept)):
-            return dataclasses.replace(self, geometric=Path(geometric))
+        if (geometric is not None or spatial is not None) and all(
+            value is None for value in (detector, recognizer, bank, catalog, accept)
+        ):
+            stage_changes: dict[str, Any] = {}
+            if geometric is not None:
+                stage_changes["geometric"] = Path(geometric)
+            if spatial is not None:
+                stage_changes["spatial"] = Path(spatial)
+            return dataclasses.replace(self, **stage_changes)
         changes: dict[str, Any] = {"release": None, "release_id": None}
         if geometric is not None:
             changes["geometric"] = Path(geometric)
+        if spatial is not None:
+            changes["spatial"] = Path(spatial)
         for name, value in (("detector", detector), ("recognizer", recognizer), ("bank", bank), ("catalog", catalog)):
             if value is not None:
                 changes[name] = Path(value)
@@ -255,6 +266,15 @@ class Configuration:
 
             described["geometric"] = {**stage.config.to_json(), "opencv": cv2_module().__version__,
                                       "indexOpencv": stage.index.doc.get("opencv")}
+        spatial = self.pipeline.recognizer.spatial
+        if spatial is not None:
+            described["spatial"] = {
+                **spatial.config.to_json(),
+                "bits": spatial.index.bits,
+                "grid": [spatial.index.grid_h, spatial.index.grid_w],
+                "channels": spatial.index.channels,
+                "bytesPerCard": spatial.index.stride,
+            }
         tilted = self.pipeline.recognizer.tilted
         if tilted is not None:
             described["tiltedRetry"] = tilted.to_json()
@@ -263,7 +283,7 @@ class Configuration:
 
 _FILE_LABELS = (("release", "release"), ("detector", "detector"), ("recognizer", "recognizer"), ("bank", "bank"),
                 ("identity_groups", "identityGroups"), ("catalog", "catalog"), ("accept_file", "accept"),
-                ("geometric", "geometric"))
+                ("geometric", "geometric"), ("spatial", "spatial"))
 
 
 def groups_identities(path: str | Path) -> dict[str, str]:
@@ -301,7 +321,10 @@ def open_configuration(spec: Spec) -> Configuration:
             raise FileNotFoundError(f"{path}: no such {label} file")
         files[label] = {"file": Path(path).name, "sha256": file_sha256(path)}
     catalog = load_catalog(spec.catalog)
+    if spec.geometric is not None and spec.spatial is not None:
+        raise ValueError("give --geometric or --spatial, not both at once")
     stage = None
+    spatial_stage = None
     identities = None
     if spec.geometric is not None:
         from cardvision.geometric.stage import GeometricStage
@@ -315,10 +338,18 @@ def open_configuration(spec: Spec) -> Configuration:
         stage = GeometricStage.open(spec.geometric, bank=spec.bank,
                                     identities={**catalog.identities(), **(identities or {})})
         files["geometricIndex"] = {"file": stage.config.index_path.name, "sha256": stage.config.index_sha256}
+    if spec.spatial is not None:
+        from cardvision.spatial.stage import SpatialStage
+
+        spatial_stage = SpatialStage.open(spec.spatial, bank=spec.bank)
+        files["spatialIndex"] = {
+            "file": spatial_stage.config.index_path.name,
+            "sha256": spatial_stage.config.index_sha256 or file_sha256(spatial_stage.config.index_path),
+        }
     detector = Detector.open(spec.detector, threshold=spec.threshold, nms_iou=spec.nms_iou,
                              max_detections=spec.max_detections, pad=spec.pad)
     recognizer = Recognizer.open(spec.recognizer, spec.bank, catalog, spec.rule, contract=spec.contract,
-                                 geometric=stage, identities=identities, tilted=spec.tilted)
+                                 geometric=stage, spatial=spatial_stage, identities=identities, tilted=spec.tilted)
     pipeline = Pipeline(detector, recognizer, min_width=spec.min_width, max_width=spec.max_width,
                         min_crop_px=spec.min_crop_px)
     return Configuration(spec=spec, pipeline=pipeline, catalog=catalog, files=files)

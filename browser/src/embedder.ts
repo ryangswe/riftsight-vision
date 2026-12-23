@@ -12,10 +12,21 @@ import type { ExecutionProvider } from "./providers.js";
  */
 export const EMBED_MAX_BATCH = 32;
 
+/** Single-pass output when a recognizer exposes both `embeddings` and mid-layer `spatial` `[N, C, H, W]`. */
+export interface SpatialBatchResult {
+  embeddings: Float32Array;
+  spatial: Float32Array;
+  channels: number;
+  gridH: number;
+  gridW: number;
+}
+
 /** What the frame recognition needs from an embedding model. Tests supply their own. */
 export interface BatchEmbedder {
   /** `n` preprocessed crops, concatenated, to `n` embeddings, concatenated in the same order. */
   embedBatch(data: Float32Array, n: number): Promise<Float32Array>;
+  /** Optional single-pass batch embedding + mid-layer spatial feature map `[n, C, H, W]`. */
+  embedBatchWithSpatial?(data: Float32Array, n: number): Promise<SpatialBatchResult>;
 }
 
 /**
@@ -52,6 +63,8 @@ export interface EmbedderSettings {
   dim: number;
 }
 
+export const SPATIAL_OUTPUT_NAME = "spatial";
+
 export class Embedder implements BatchEmbedder {
   private constructor(
     private readonly session: InferenceSession,
@@ -60,6 +73,8 @@ export class Embedder implements BatchEmbedder {
     private readonly settings: EmbedderSettings,
     /** How long the session took to create and to run once, on `ep`. */
     readonly setup: SessionSetup,
+    /** Spatial shape `[C, H, W]` when the ONNX model also exposes a `spatial` output, else null. */
+    readonly spatialShape: readonly [number, number, number] | null,
   ) {}
 
   /**
@@ -69,11 +84,17 @@ export class Embedder implements BatchEmbedder {
    */
   static async create(modelBytes: Uint8Array, settings: EmbedderSettings, providers: readonly ExecutionProvider[]): Promise<Embedder | null> {
     const n = settings.inputSize;
+    let spatialShape: readonly [number, number, number] | null = null;
     const opened = await createSession(modelBytes, providers, async (session) => {
       const out = await session.run({ [settings.inputName]: float32Tensor(new Float32Array(3 * n * n), [1, 3, n, n]) });
-      return out[settings.outputName]?.data.length === settings.dim;
+      if (out[settings.outputName]?.data.length !== settings.dim) return false;
+      const sp = out[SPATIAL_OUTPUT_NAME];
+      if (sp && sp.dims.length === 4 && sp.dims[1]! > 0 && sp.dims[2]! > 0 && sp.dims[3]! > 0) {
+        spatialShape = [sp.dims[1]!, sp.dims[2]!, sp.dims[3]!];
+      }
+      return true;
     });
-    return opened ? new Embedder(opened.session, opened.ep, settings, { createMs: opened.createMs, firstRunMs: opened.firstRunMs }) : null;
+    return opened ? new Embedder(opened.session, opened.ep, settings, { createMs: opened.createMs, firstRunMs: opened.firstRunMs }, spatialShape) : null;
   }
 
   /** Embed `n` preprocessed crops (concatenated channel-first tensors). The model normalizes
@@ -82,12 +103,49 @@ export class Embedder implements BatchEmbedder {
     return embedInChunks((chunk, count) => this.run(chunk, count), data, n, this.settings.dim);
   }
 
+  /** Single-pass embedding + mid-layer `spatial` feature map `[n, C, H, W]` (zero second ONNX run). */
+  async embedBatchWithSpatial(data: Float32Array, n: number): Promise<SpatialBatchResult> {
+    if (this.spatialShape === null) {
+      throw new Error(`recognizer model has no "${SPATIAL_OUTPUT_NAME}" output`);
+    }
+    const [channels, gridH, gridW] = this.spatialShape;
+    const spatialStride = channels * gridH * gridW;
+    if (n <= EMBED_MAX_BATCH) return this.runWithSpatial(data, n, channels, gridH, gridW);
+    const plane = data.length / n;
+    const embeddings = new Float32Array(n * this.settings.dim);
+    const spatial = new Float32Array(n * spatialStride);
+    for (let start = 0; start < n; start += EMBED_MAX_BATCH) {
+      const count = Math.min(EMBED_MAX_BATCH, n - start);
+      const part = await this.runWithSpatial(data.slice(start * plane, (start + count) * plane), count, channels, gridH, gridW);
+      embeddings.set(part.embeddings, start * this.settings.dim);
+      spatial.set(part.spatial, start * spatialStride);
+    }
+    return { embeddings, spatial, channels, gridH, gridW };
+  }
+
   private async run(data: Float32Array, n: number): Promise<Float32Array> {
     const { inputName, outputName, inputSize, dim } = this.settings;
     const out = await this.session.run({ [inputName]: float32Tensor(data, [n, 3, inputSize, inputSize]) });
     const embeddings = out[outputName]!.data as Float32Array;
     if (embeddings.length !== n * dim) throw new Error(`unexpected embedding size ${embeddings.length} for ${n} crops`);
     return embeddings;
+  }
+
+  private async runWithSpatial(
+    data: Float32Array,
+    n: number,
+    channels: number,
+    gridH: number,
+    gridW: number,
+  ): Promise<SpatialBatchResult> {
+    const { inputName, outputName, inputSize, dim } = this.settings;
+    const out = await this.session.run({ [inputName]: float32Tensor(data, [n, 3, inputSize, inputSize]) });
+    const embeddings = out[outputName]!.data as Float32Array;
+    if (embeddings.length !== n * dim) throw new Error(`unexpected embedding size ${embeddings.length} for ${n} crops`);
+    const spatial = out[SPATIAL_OUTPUT_NAME]!.data as Float32Array;
+    const expected = n * channels * gridH * gridW;
+    if (spatial.length !== expected) throw new Error(`unexpected spatial size ${spatial.length} for ${n} crops`);
+    return { embeddings, spatial, channels, gridH, gridW };
   }
 
   async release(): Promise<void> {

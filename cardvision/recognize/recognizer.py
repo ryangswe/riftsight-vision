@@ -13,7 +13,7 @@ import numpy as np
 
 from cardvision.core.bank import load_bank
 from cardvision.core.catalog import Catalog
-from cardvision.core.onnx import DEFAULT_PROVIDERS, Preprocess, create_session, output_width, run_batched
+from cardvision.core.onnx import DEFAULT_PROVIDERS, Preprocess, create_session, output_width, run_batched, run_batched_with_spatial
 from cardvision.core.preprocess import CONTRACTS, FULL128, preprocessor, rot4
 from cardvision.recognize.accept import NAMED, NOTHING, AcceptRule, Choice, choose_look
 from cardvision.recognize.crops import Box
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     import onnxruntime as ort
 
     from cardvision.geometric.stage import GeometricOutcome, GeometricStage
+    from cardvision.spatial.stage import SpatialOutcome, SpatialStage
 
 # How many candidates a recognition carries beside the decision, for people to look at.
 CANDIDATE_ROWS = 5
@@ -87,7 +88,7 @@ class Recognition:
     accepted: bool
     rows: tuple[Candidate, ...] = ()
     names: tuple[Candidate, ...] = ()
-    geometric: GeometricOutcome | None = None
+    geometric: GeometricOutcome | SpatialOutcome | None = None
     tilted: TiltedOutcome | None = None
 
     @property
@@ -143,8 +144,11 @@ class Recognizer:
         preprocess: Preprocess | None = None,
         identities: Mapping[str, str] | None = None,
         geometric: GeometricStage | None = None,
+        spatial: SpatialStage | None = None,
         tilted: TiltedRetry | None = None,
     ) -> None:
+        if geometric is not None and spatial is not None:
+            raise ValueError("Recognizer accepts geometric or spatial verification, not both at once")
         rows = np.asarray(rows, dtype=np.float32)
         if rows.ndim != 2 or len(rows) != len(ids) or len(ids) == 0:
             raise ValueError(f"expected a non-empty bank with one row per id: {len(ids)} ids, rows of shape {rows.shape}")
@@ -162,6 +166,7 @@ class Recognizer:
         self._names = [names[card_id] for card_id in self.ids]
         self._bank_t = bank_transposed(rows)
         self.geometric = geometric
+        self.spatial = spatial
         self.tilted = tilted
         self._columns: dict[str, list[int]] = {}
         for column, card_id in enumerate(self.ids):
@@ -178,6 +183,7 @@ class Recognizer:
         contract: str | None = None,
         providers: Sequence[str] = DEFAULT_PROVIDERS,
         geometric: GeometricStage | None = None,
+        spatial: SpatialStage | None = None,
         identities: Mapping[str, str] | None = None,
         tilted: TiltedRetry | None = None,
     ) -> Recognizer:
@@ -198,19 +204,26 @@ class Recognizer:
         session = create_session(model_path, providers=providers)
         identities = catalog.identities() if identities is None else {**catalog.identities(), **identities}
         return cls(session, ids, rows, catalog.names(), rule, preprocessor(contract), identities, geometric=geometric,
-                   tilted=tilted)
+                   spatial=spatial, tilted=tilted)
 
     def _candidate(self, column: int, row: np.ndarray) -> Candidate:
         return Candidate(card_id=self.ids[column], name=self._names[column], similarity=float(row[column]))
 
-    def _turned_rows(self, tensors: Sequence[np.ndarray], which: Sequence[int]) -> np.ndarray:
+    def _turned_rows(
+        self, tensors: Sequence[np.ndarray], which: Sequence[int]
+    ) -> tuple[np.ndarray, np.ndarray | None]:
         """Similarities of the three turned looks of ``tensors[i]`` for each ``i`` in ``which``, as
-        ``(len(which), 3, N)``. The turned tensors are embedded in one batch, in that order."""
+        ``(len(which), 3, N)``. When ``self.spatial`` is set, also returns ``(len(which), 3, C, H, W)``
+        spatial maps from the same single forward pass."""
         if not which:
-            return np.zeros((0, 3, self._bank_t.shape[1]))
+            return np.zeros((0, 3, self._bank_t.shape[1])), None
         turned = [look for i in which for look in rot4(tensors[i])[1:]]
+        if self.spatial is not None:
+            flat, sp_flat = run_batched_with_spatial(self.session, turned)
+            sp_shaped = sp_flat.reshape(len(which), 3, *sp_flat.shape[1:])
+            return similarities(flat.reshape(len(which), 3, flat.shape[-1]), self._bank_t), sp_shaped
         flat = run_batched(self.session, turned)
-        return similarities(flat.reshape(len(which), 3, flat.shape[-1]), self._bank_t)
+        return similarities(flat.reshape(len(which), 3, flat.shape[-1]), self._bank_t), None
 
     def _recognition(self, choice: Choice, row: np.ndarray | None = None, first: bool = False) -> Recognition:
         """The ``Recognition`` of a crop whose look was chosen. ``row`` is the chosen look's
@@ -271,12 +284,17 @@ class Recognizer:
         if frame is not None and (boxes is None or len(boxes) != len(crops)):
             raise ValueError("recognize: a frame needs one box per crop")
         tensors = [self.preprocess(crop) for crop in crops]
-        upright_rows = similarities(run_batched(self.session, tensors), self._bank_t)
+        upright_spatial: np.ndarray | None = None
+        if self.spatial is not None:
+            upright_embs, upright_spatial = run_batched_with_spatial(self.session, tensors)
+            upright_rows = similarities(upright_embs, self._bank_t)
+        else:
+            upright_rows = similarities(run_batched(self.session, tensors), self._bank_t)
         uprights = [score_look(row, self.column_identity) for row in upright_rows]
 
         retry = [i for i, look in enumerate(uprights) if not self.rule.accepts(look)] if self.rule.rotation_retry else []
         slot = {i: j for j, i in enumerate(retry)}
-        turned_rows = self._turned_rows(tensors, retry)
+        turned_rows, turned_spatial = self._turned_rows(tensors, retry)
 
         results = []
         for i, upright in enumerate(uprights):
@@ -285,10 +303,17 @@ class Recognizer:
 
             choice = choose_look(upright, rotations, self.rule)
             row = upright_rows[i] if choice.orientation == 0 else turned_rows[slot[i]][choice.orientation - 1]
-            if self.geometric is None or not self.geometric.applies(source_type, choice.accepted):
-                results.append(self._recognition(choice, row))
-            else:
+            if self.spatial is not None and self.spatial.applies(source_type, choice.accepted):
+                sp_map = (
+                    upright_spatial[i]
+                    if choice.orientation == 0
+                    else turned_spatial[slot[i]][choice.orientation - 1]
+                )
+                results.append(self._spatial_recognition(choice, row, sp_map))
+            elif self.geometric is not None and self.geometric.applies(source_type, choice.accepted):
                 results.append(self._geometric_recognition(choice, row, crops[i]))
+            else:
+                results.append(self._recognition(choice, row))
         if self.tilted is not None and tilted and frame is not None:
             results = self._tilted_retry(results, crops, frame, boxes)
         return results
@@ -374,6 +399,34 @@ class Recognizer:
                                    accepted=before.accepted, result=result)
         return dataclasses.replace(self._recognition(fused_choice, fused, first=True), geometric=outcome)
 
+    def _spatial_recognition(self, choice: Choice, row: np.ndarray, spatial_chw: np.ndarray) -> Recognition:
+        """Fuse ``SpatialStage`` local-neighborhood MaxSim evidence into the chosen look's scores."""
+        assert self.spatial is not None
+        before = self._recognition(choice, row)
+        order = np.argsort(-row, kind="stable")
+        ranked = list(dict.fromkeys(self.ids[column] for column in order))
+        best = {card_id: float(row[self._columns[card_id]].max()) for card_id in ranked}
+        result = self.spatial.verify_features(spatial_chw, [(card_id, best[card_id]) for card_id in ranked])
+        fused = np.array(row, dtype=np.float64, copy=True)
+        for found in result.candidates:
+            for column in self._columns[found.card_id]:
+                fused[column] += found.fused - found.cosine
+        if self.spatial.config.reorder:
+            look = score_look(fused, self.column_identity)
+        else:
+            same = self.column_identity == self.column_identity[choice.look.top]
+            masked = np.where(same, fused, -np.inf)
+            top = int(np.argmax(masked))
+            other = float(fused[~same].max()) if (~same).any() else NO_OTHER_IDENTITY
+            look = Look(top=top, score=float(fused[top]), margin=float(fused[top]) - other)
+        fused_choice = Choice(orientation=choice.orientation, look=look, retried=choice.retried,
+                              tau_passed=self.rule.passes_tau(look), accepted=self.rule.accepts(look))
+        from cardvision.spatial.stage import SpatialOutcome
+
+        outcome = SpatialOutcome(top_id=before.top_id, similarity=before.similarity, margin=before.margin,
+                                 accepted=before.accepted, result=result)
+        return dataclasses.replace(self._recognition(fused_choice, fused, first=True), geometric=outcome)
+
     def looks(self, crops: Sequence[np.ndarray]) -> list[tuple[Look, ...]]:
         """The looks of each ``(H, W, 3)`` uint8 RGB crop, upright first, before any threshold.
 
@@ -396,7 +449,7 @@ class Recognizer:
         uprights = [score_look(row, self.column_identity) for row in upright_rows]
         if not self.rule.rotation_retry:
             return [(upright,) for upright in uprights]
-        turned_rows = self._turned_rows(tensors, range(len(tensors)))
+        turned_rows, _ = self._turned_rows(tensors, range(len(tensors)))
         return [(upright, *(score_look(row, self.column_identity) for row in turned))
                 for upright, turned in zip(uprights, turned_rows)]
 
@@ -415,6 +468,9 @@ class Recognizer:
     def _refuse_geometric(self, method: str) -> None:
         if self.geometric is not None:
             raise ValueError(f"Recognizer.{method} works on looks alone, and the geometric stage needs the crop: "
+                             "use recognize, or a recognizer without the stage")
+        if self.spatial is not None:
+            raise ValueError(f"Recognizer.{method} works on looks alone, and the spatial stage needs the crop: "
                              "use recognize, or a recognizer without the stage")
         if self.tilted is not None:
             raise ValueError(f"Recognizer.{method} works on looks alone, and the tilted retry needs the frame: "

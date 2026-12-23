@@ -85,6 +85,36 @@ def run_batched(session: ort.InferenceSession, tensors: Sequence[np.ndarray], ba
     return np.concatenate(outputs).astype(np.float32)
 
 
+def run_batched_with_spatial(
+    session: ort.InferenceSession,
+    tensors: Sequence[np.ndarray],
+    spatial_output: str = "spatial",
+    batch_size: int = 256,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Run tensors in one forward pass per batch and return ``(embeddings, spatial)`` float32 arrays."""
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be at least 1, got {batch_size}")
+    out_names = [o.name for o in session.get_outputs()]
+    if spatial_output not in out_names:
+        raise ValueError(
+            f"recognizer model has no {spatial_output!r} output (outputs: {out_names}); "
+            "expose it with cardvision build-spatial --model-out"
+        )
+    emb_name = out_names[0]
+    if len(tensors) == 0:
+        sp_meta = next(o for o in session.get_outputs() if o.name == spatial_output)
+        sp_tail = tuple(int(d) for d in sp_meta.shape[1:])
+        return np.zeros((0, output_width(session)), np.float32), np.zeros((0, *sp_tail), np.float32)
+    in_name = session.get_inputs()[0].name
+    embs, pats = [], []
+    for i in range(0, len(tensors), batch_size):
+        batch = np.ascontiguousarray(np.stack(tensors[i : i + batch_size]))
+        e_out, s_out = session.run([emb_name, spatial_output], {in_name: batch})
+        embs.append(e_out)
+        pats.append(s_out)
+    return np.concatenate(embs).astype(np.float32), np.concatenate(pats).astype(np.float32)
+
+
 def embed(session: ort.InferenceSession, crops: Sequence[np.ndarray], preprocess: Preprocess) -> np.ndarray:
     """Embed each crop once, upright: ``(N, D)`` float32 for ``N`` RGB crops.
 
