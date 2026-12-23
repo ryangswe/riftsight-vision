@@ -10,6 +10,10 @@
 # Linux home first, as the quickstart says, Ubuntu is prepared with the quickstart's own blocks,
 # and the demo is also fetched from Windows at the localhost address the quickstart gives.
 #
+# On a pull request, `scope` runs the Linux and WSL 2 jobs only when the PR touches the
+# quickstart docs, install locks, CLI entrypoint or quickstart scripts/tests; pushes to main
+# and a weekly schedule always run both. One final `Quickstart` gate job aggregates the result.
+#
 # The Linux job runs on Ubuntu 24.04, not ubuntu-latest: it uses the system's python3, which must
 # be one the documents support (3.11 to 3.14). Ubuntu 24.04's is 3.12, and it is also the Ubuntu
 # the quickstart names for WSL.
@@ -28,14 +32,47 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "23 7 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: quickstart-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  scope:
+    name: Scope
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this change affects the beginner path
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ "$EVENT" = pull_request ] && git rev-parse --verify -q HEAD^1 > /dev/null; then
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            if [ -n "$files" ] && ! grep -qE '^(docs/quickstart\.md$|browser/README\.md$|browser/package-lock\.json$|browser/scripts/|pyproject\.toml$|requirements-lock\.txt$|cardvision/(cli|next_step)\.py$|cardvision/try_game/|tests/beginner_path\.py$|tests/test_browser_fixtures\.py$|\.github/workflows/quickstart\.yml$)' <<<"$files"; then
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "quickstart scope: run=$run"
+
   linux:
     name: Beginner path on Linux
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -48,6 +85,8 @@ jobs:
 
   windows-wsl:
     name: Beginner path on Windows, in Ubuntu under WSL 2
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     defaults:
@@ -109,3 +148,30 @@ jobs:
             else
               echo "from Windows: ${DEMO_URL} does not answer"
             fi'
+
+  gate:
+    name: Quickstart
+    needs: [scope, linux, windows-wsl]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every selected check passed
+        env:
+          RESULTS: >-
+            scope=${{ needs.scope.result }}
+            linux=${{ needs.linux.result }}
+            windows-wsl=${{ needs.windows-wsl.result }}
+        run: |
+          set -eu
+          failed=0
+          for entry in $RESULTS; do
+            name="${entry%%=*}"
+            result="${entry#*=}"
+            echo "$name: $result"
+            if [ "$name" = scope ] && [ "$result" != success ]; then
+              failed=1
+            elif [ "$result" != success ] && [ "$result" != skipped ]; then
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0

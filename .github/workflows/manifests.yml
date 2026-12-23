@@ -12,19 +12,54 @@
 # Step 3 is skipped for a pull request labeled "roles-assigned", which is how the maintainer
 # gives accepted rows their roles and records whether their videos could be found. Its messages
 # number the rows among the added lines of each file, not among all the lines of the file.
+#
+# On a pull request that touches no manifests, catalogs or manifest validator code, `scope` skips
+# the Python install and `Validate manifests` passes cleanly.
 name: Manifests
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: manifests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  validate:
-    name: Validate manifests
+  scope:
+    name: Scope
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide whether this change affects label manifests
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ "$EVENT" = pull_request ] && git rev-parse --verify -q HEAD^1 > /dev/null; then
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            if [ -n "$files" ] && ! grep -qE '^(data/|games/|cardvision/(data|core)/|cardvision/cli\.py$|requirements-lock\.txt$|\.github/workflows/manifests\.yml$)' <<<"$files"; then
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "manifests scope: run=$run"
+
+  validate-run:
+    name: Check manifests
+    needs: scope
+    if: needs.scope.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -33,6 +68,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
       - name: Install
         run: |
           python -m pip install --require-hashes -r requirements-lock.txt
@@ -86,3 +123,20 @@ jobs:
           fi
           cardvision validate-manifest "$offered" \
             --catalog games/riftbound/catalog.json --sources games/riftbound/sources.json --contribution
+
+  validate:
+    name: Validate manifests
+    needs: [scope, validate-run]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every selected check passed
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          CHECK: ${{ needs.validate-run.result }}
+        run: |
+          set -eu
+          echo "scope: $SCOPE"
+          echo "check: $CHECK"
+          test "$SCOPE" = success
+          test "$CHECK" = success -o "$CHECK" = skipped

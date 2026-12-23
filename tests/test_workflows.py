@@ -404,11 +404,13 @@ def test_the_pages_steps_write_the_toy_game_and_build_the_site_with_the_game_pic
 
 
 # ----------------------------------------------------------------------------- quickstart.yml
+QUICKSTART_SCOPE = "Decide whether this change affects the beginner path"
 QUICKSTART_LINUX = "Run the beginner path as the documents write it"
 QUICKSTART_WSL = ("Let the user run sudo, as the user Ubuntu asks for on its first start can",
                   "Check that Ubuntu can resolve the servers the beginner path downloads from",
                   "Prepare Ubuntu with the quickstart's blocks for Windows", "Clone the repository into the Linux home",
                   "Run the beginner path as the documents write it, and open the demo from Windows")
+QUICKSTART_GATE = "Every selected check passed"
 SETUP_WSL = "Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4"
 CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1"
 SETUP_NODE = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0"
@@ -434,7 +436,7 @@ def test_the_quickstart_workflow_runs_the_documents_beginner_path_on_linux_and_i
     under WSL 2 on Windows after preparing Ubuntu with the quickstart's own blocks."""
     text = (WORKFLOWS / "quickstart.yml").read_text(encoding="utf-8")
     steps = steps_of("quickstart.yml")
-    assert list(steps) == [QUICKSTART_LINUX, *QUICKSTART_WSL]
+    assert list(steps) == [QUICKSTART_SCOPE, QUICKSTART_LINUX, *QUICKSTART_WSL, QUICKSTART_GATE]
     assert steps[QUICKSTART_LINUX]["run"] == "python3 tests/beginner_path.py\n"
     prepare = steps[QUICKSTART_WSL[2]]["run"]
     assert "--print windows-packages" in prepare and "--print windows-node" in prepare
@@ -444,8 +446,8 @@ def test_the_quickstart_workflow_runs_the_documents_beginner_path_on_linux_and_i
     run = steps[QUICKSTART_WSL[4]]["run"]
     assert run.startswith('cd "$HOME/riftsight-vision"\n') and "python3 tests/beginner_path.py --while-serving '" in run
     assert '"${DEMO_URL/127.0.0.1/localhost}"' in run and "/mnt/c/Windows/System32/curl.exe" in run
-    # A push to main, a pull request, a run by hand; no secret and no variable.
-    assert "on:\n  push:\n    branches: [main]\n  pull_request:\n  workflow_dispatch:\n\n" in text
+    # A push to main, a pull request, a weekly schedule, a run by hand; no secret and no variable.
+    assert "on:\n  push:\n    branches: [main]\n  pull_request:\n  schedule:\n" in text and "  workflow_dispatch:\n" in text
     assert "secrets." not in text and "vars." not in text
     assert "permissions:\n  contents: read\n" in text and text.count("permissions:") == 1
     # The system's python3 must be a supported one (3.11 to 3.14): Ubuntu 24.04's, not the newest.
@@ -453,16 +455,18 @@ def test_the_quickstart_workflow_runs_the_documents_beginner_path_on_linux_and_i
     assert "          distribution: Ubuntu-24.04\n          wsl-version: 2\n" in text
     assert "    defaults:\n      run:\n        shell: wsl-bash {0}\n" in text
     used = [line.strip() for line in text.splitlines() if "uses: " in line]
-    assert used == [f"- uses: {CHECKOUT}", f"- uses: {SETUP_NODE}", f"- uses: {CHECKOUT}", f"- uses: {SETUP_WSL} # v7.2.0"]
+    assert used == [f"- uses: {CHECKOUT}", f"- uses: {CHECKOUT}", f"- uses: {SETUP_NODE}",
+                    f"- uses: {CHECKOUT}", f"- uses: {SETUP_WSL} # v7.2.0"]
 
 
 def test_the_wsl_job_has_no_second_try_and_fails_fast():
     """A step that needs a second try hides a fault, and a hang must not hold the check for an
     hour: WSL is set up once, with a limit of 5 minutes, and the job stops after 15."""
     text = (WORKFLOWS / "quickstart.yml").read_text(encoding="utf-8")
-    job = text.split("\n  windows-wsl:\n", 1)[1]
+    job = text.split("\n  windows-wsl:\n", 1)[1].split("\n  gate:\n", 1)[0]
     assert "continue-on-error" not in text and "outcome" not in text and text.count(SETUP_WSL) == 1
-    assert job.startswith("    name: Beginner path on Windows, in Ubuntu under WSL 2\n    runs-on: windows-latest\n"
+    assert job.startswith("    name: Beginner path on Windows, in Ubuntu under WSL 2\n    needs: scope\n"
+                          "    if: needs.scope.outputs.run == 'true'\n    runs-on: windows-latest\n"
                           "    timeout-minutes: 15\n")
     assert f"      - uses: {SETUP_WSL} # v7.2.0\n        timeout-minutes: 5\n        with:\n" in job
 
@@ -1122,3 +1126,89 @@ def test_every_workflow_installs_the_same_pinned_ffmpeg_within_a_time_limit():
         text = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert "apt-get" not in text, name
         assert re.search(r"- name: Install ffmpeg\n(?:        if: .*\n)?        timeout-minutes: 5\n", text), name
+
+
+def test_every_pull_request_workflow_cancels_superseded_runs():
+    """Pushing a newer commit to a pull request cancels in-progress runs of every PR workflow."""
+    for name in ("tests.yml", "browser.yml", "quickstart.yml", "manifests.yml", "dco.yml", "no-binaries.yml", "canary.yml"):
+        text = (WORKFLOWS / name).read_text(encoding="utf-8")
+        assert re.search(r"^concurrency:\n  group: ", text, re.M), name
+        assert re.search(r"  cancel-in-progress: (true|\$\{\{ github\.event_name == 'pull_request' \}\})\n", text), name
+
+
+def test_the_scope_scripts_route_pr_changes_accurately(tmp_path, tools):
+    """Run the real scope steps from tests.yml, browser.yml, quickstart.yml and manifests.yml
+    against synthetic pull-request commits in a temporary git repository."""
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    git(repo, "init", "--quiet")
+    git(repo, "add", "-A")
+    git(repo, "commit", "--quiet", "-m", "base")
+    base = git(repo, "rev-parse", "HEAD")
+
+    def run_scope(workflow: str, step_name: str, changed: list[str], event: str = "pull_request") -> dict[str, str]:
+        git(repo, "checkout", "--quiet", "-B", "pr", base)
+        for rel in changed:
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("changed\n", encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "--quiet", "-m", "change")
+        out = tmp_path / "out.txt"
+        out.unlink(missing_ok=True)
+        done = run_step(steps_of(workflow)[step_name]["run"], repo, {**tools, "EVENT": event, "GITHUB_OUTPUT": str(out)})
+        assert done.returncode == 0, done.stdout + done.stderr
+        return read_outputs(out)
+
+    tests_step = "Decide which Python checks this change needs"
+    # Docs-only PR skips full Python shards, lint and training.
+    assert run_scope("tests.yml", tests_step, ["docs/guide.md"]) == {
+        "lint": "false", "python": "false", "training": "false", "all_versions": "false",
+    }
+    # Non-training Python PR runs lint + Python 3.12 only (no PyTorch, no 3.11/3.13/3.14).
+    assert run_scope("tests.yml", tests_step, ["cardvision/try_game/run.py"]) == {
+        "lint": "true", "python": "true", "training": "false", "all_versions": "false",
+    }
+    # Augmentation/training PR runs lint + Python 3.12 + Training tests.
+    assert run_scope("tests.yml", tests_step, ["cardvision/augment/crop.py"]) == {
+        "lint": "true", "python": "true", "training": "true", "all_versions": "false",
+    }
+    # Lockfile / packaging PR runs all four Python versions + training.
+    assert run_scope("tests.yml", tests_step, ["requirements-lock.txt"]) == {
+        "lint": "false", "python": "true", "training": "true", "all_versions": "true",
+    }
+    # Push to main always runs everything.
+    assert run_scope("tests.yml", tests_step, ["docs/guide.md"], event="push") == {
+        "lint": "true", "python": "true", "training": "true", "all_versions": "true",
+    }
+
+    # Browser, quickstart and manifests scope checks.
+    browser_step = "Decide whether this change affects the browser runtime"
+    assert run_scope("browser.yml", browser_step, ["docs/guide.md"]) == {"run": "false"}
+    assert run_scope("browser.yml", browser_step, ["browser/src/pipeline.ts"]) == {"run": "true"}
+
+    qs_step = "Decide whether this change affects the beginner path"
+    assert run_scope("quickstart.yml", qs_step, ["cardvision/spatial/index.py"]) == {"run": "false"}
+    assert run_scope("quickstart.yml", qs_step, ["docs/quickstart.md"]) == {"run": "true"}
+
+    man_step = "Decide whether this change affects label manifests"
+    assert run_scope("manifests.yml", man_step, ["browser/src/index.ts"]) == {"run": "false"}
+    assert run_scope("manifests.yml", man_step, ["data/example.manifest.jsonl"]) == {"run": "true"}
+
+
+def test_the_gate_jobs_pass_on_skipped_and_fail_on_failure_or_cancelled(tmp_path, tools):
+    """Gate jobs accept skipped scoped jobs, but fail on any failure, cancellation or failed scope."""
+    script = steps_of("tests.yml")["Every selected check passed"]["run"]
+    ok = run_step(script, tmp_path, {**tools, "RESULTS": "scope=success lint=success repo-checks=skipped tests-3-12=success training=skipped"})
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    for bad in (
+        "scope=success lint=failure tests-3-12=success",
+        "scope=success lint=success tests-3-12=cancelled",
+        "scope=skipped lint=skipped tests-3-12=skipped",
+        "scope=failure lint=skipped tests-3-12=skipped",
+    ):
+        done = run_step(script, tmp_path, {**tools, "RESULTS": bad})
+        assert done.returncode != 0, bad

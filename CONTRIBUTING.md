@@ -54,7 +54,8 @@ the Python package and the browser runtime agree is skipped too, unless `npm ci`
 `browser/`; `.github/workflows/browser.yml` runs that check and requires it. Some tests need the
 `ffmpeg` program and are skipped without it: one of `tests/test_data_extract.py`, and those of
 `tests/test_data_frame_times.py` that read a recording of variable frame rate. The tests that need
-PyTorch run on every pull request, in the check named "Training tests". To run them yourself, build
+PyTorch run in CI ("Training tests") on pushes to `main`, weekly, and on pull requests that touch
+training, augmentation, export, core/recognition code or lock files. To run them yourself, build
 the training environment as `requirements-lock-train.txt` describes.
 
 If you touched a manifest:
