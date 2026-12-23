@@ -1389,7 +1389,23 @@ export class SessionCore {
 
   private statusKey(): string {
     const s = this.status();
-    return JSON.stringify({ ...s, release: s.release ? s.release.id : null });
+    const g = s.geometric;
+    const t = s.tilted;
+    const l = s.loading;
+    return [
+      s.state,
+      s.error ?? "",
+      s.release ? s.release.id : "",
+      s.backend ?? "",
+      s.schedule,
+      String(s.frames),
+      s.lastWorkerMs === null ? "" : String(s.lastWorkerMs),
+      s.lastRoundTripMs === null ? "" : String(s.lastRoundTripMs),
+      s.lastFrameError ?? "",
+      g ? `${g.state}:${g.reason ?? ""}:${g.bytes ?? ""}` : "",
+      t ? `${t.state}:${t.reason ?? ""}` : "",
+      l ? `${l.phase}:${l.bytes ?? ""}` : "",
+    ].join("\0");
   }
 
   private publishStatus(): void {

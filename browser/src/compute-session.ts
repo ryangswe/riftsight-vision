@@ -44,3 +44,21 @@ export {
 export { type ComputeFrame, type ComputeFrameEnv, type ComputeFrameWindow, startComputeFrame } from "./compute-frame.js";
 export { DRIVER_TICK_MS } from "./frame-scheduler.js";
 export { PROTOCOL_VERSION } from "./compute-messages.js";
+export type { AmbientMode } from "./pipeline.js";
+export {
+  type AmbientCard,
+  attachVideoFrameCounter,
+  DEFAULT_PUSH_LIMITS,
+  NoncePortBinder,
+  type PrivatePort,
+  type PushBox,
+  type PushControllerDeps,
+  type PushControllerState,
+  type PushHoldMode,
+  type PushHoverCard,
+  PushHoverController,
+  type PushLimits,
+  type PushWorkerReq,
+  type PushWorkerRes,
+  type VideoFrameSource,
+} from "./push-hover.js";

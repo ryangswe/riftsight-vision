@@ -83,7 +83,7 @@ CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png
 
 # config.json fields a data file's key may not take.
 RESERVED_FIELDS = frozenset({"schemaVersion", "updatedAt", "namesOnly", "primary", "fallbacks", "cardLink",
-                             "geometric", "release", "update"})
+                             "geometric", "release", "releases", "update"})
 
 
 class Refused(Exception):

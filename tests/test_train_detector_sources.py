@@ -319,6 +319,13 @@ def test_frame_readers(tmp_path):
     assert [kept[i].shape for i in (0, 1, 2, 0)] == [(80, 120, 3), (40, 120, 3), (120, 120, 3), (80, 120, 3)]
     assert len(kept._kept) == 2 and len(pickle.loads(pickle.dumps(kept))._kept) == 0
     assert np.array_equal(kept[1], np.asarray(Image.fromarray(arrays[1]).resize((120, 40), Image.BILINEAR)))
+    # Cache eviction is LRU, not FIFO: revisiting index 0 refreshes it so index 1 is evicted when 2 loads.
+    lru = S.ImageFrames(paths, width=120, cache=2)
+    _ = lru[0]
+    _ = lru[1]
+    _ = lru[0]
+    _ = lru[2]
+    assert list(lru._kept.keys()) == [0, 2]
 
     stack = np.stack([pattern(8, 12), pattern(8, 12)[::-1]])
     np.save(tmp_path / "stack.npy", stack)

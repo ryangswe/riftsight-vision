@@ -158,10 +158,12 @@ class ImageFrames:
     def __getitem__(self, index: int) -> np.ndarray:
         if not self.cache:
             return self._read(index)
-        if index not in self._kept:
-            self._kept[index] = self._read(index)
-            if len(self._kept) > self.cache:
-                self._kept.popitem(last=False)
+        if index in self._kept:
+            self._kept.move_to_end(index)
+            return self._kept[index]
+        self._kept[index] = self._read(index)
+        if len(self._kept) > self.cache:
+            self._kept.popitem(last=False)
         return self._kept[index]
 
 

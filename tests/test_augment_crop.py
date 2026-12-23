@@ -102,14 +102,19 @@ def test_background_swap_keeps_the_center_and_replaces_the_border():
 
 
 def test_cutout_paints_one_flat_rectangle_within_the_stated_area():
-    for seed in range(40):
-        out = A.cutout(CROP, random.Random(seed), CropAugment(cutout_p=1.0))
+    areas = []
+    for seed in range(60):
+        out = A.cutout(CROP, random.Random(seed), CropAugment(cutout_p=1.0, cutout_max=0.25))
         changed = np.any(out != CROP, axis=2)
         if not changed.any():
             continue
         ys, xs = np.where(changed)
         box = out[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
         assert len(np.unique(box)) == 1 and 10 <= int(box.flat[0]) <= 60          # dark, flat
+        frac = (ys.max() - ys.min() + 1) * (xs.max() - xs.min() + 1) / (CROP.shape[0] * CROP.shape[1])
+        assert frac <= 0.30, f"cutout area fraction {frac:.3f} exceeded target range"
+        areas.append(frac)
+    assert len(areas) >= 40 and sum(areas) / len(areas) < 0.22
     light = A.cutout(CROP, random.Random(3), CropAugment(cutout_p=1.0, cutout_light_p=1.0))
     assert 190 <= int(light[np.any(light != CROP, axis=2)].flat[0]) <= 240
 

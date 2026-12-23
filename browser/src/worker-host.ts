@@ -271,7 +271,21 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
   }
 
   async function frame(request: Extract<WorkerRequest, { kind: "frame" }>): Promise<void> {
-    const { bitmap, videoTimeSec, envelope, tilted, focus, geometricScope, rotatedOutlines, reuseOf } = request;
+    const {
+      bitmap,
+      videoTimeSec,
+      envelope,
+      tilted,
+      focus,
+      geometricScope,
+      rotatedOutlines,
+      reuseOf,
+      focusOnly,
+      ambientMode,
+      tracks,
+      tileMadThreshold,
+      discontinuityForwardSec,
+    } = request;
     const t0 = now();
     const { width, height } = bitmap;
     // Every frame gets an answer: the session waits for one before it sends the next.
@@ -306,6 +320,11 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
         ...(focus !== undefined ? { focus } : {}),
         ...(geometricScope === "focus" ? { geometricScope } : {}),
         ...(rotatedOutlines === true ? { rotatedOutlines } : {}),
+        ...(focusOnly !== undefined ? { focusOnly } : {}),
+        ...(ambientMode !== undefined ? { ambientMode } : {}),
+        ...(tracks !== undefined ? { tracks } : {}),
+        ...(tileMadThreshold !== undefined ? { tileMadThreshold } : {}),
+        ...(discontinuityForwardSec !== undefined ? { discontinuityForwardSec } : {}),
       });
       lastAnalyzedRequestId = envelope.requestId;
       watch(analysis);
@@ -320,12 +339,77 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
     }
   }
 
+  async function hoverCached(request: Extract<WorkerRequest, { kind: "hover-cached" }>): Promise<void> {
+    const { videoTimeSec, envelope, focus, tilted, geometricScope, rotatedOutlines, ambientMode, tracks } = request;
+    const t0 = now();
+    const fail = (error: string): void => deps.post(frameResult(null, { envelope, error, videoTimeSec, width: 0, height: 0, t0 }));
+    if (busy) {
+      fail(BUSY_ERROR);
+      return;
+    }
+    busy = true;
+    try {
+      if (!loaded) {
+        fail("no-release");
+        return;
+      }
+      const analysis = await loaded.pipeline.hoverCached(focus, {
+        ...(tilted !== undefined ? { tilted } : {}),
+        ...(geometricScope === "focus" ? { geometricScope } : {}),
+        ...(rotatedOutlines === true ? { rotatedOutlines } : {}),
+        ...(ambientMode !== undefined ? { ambientMode } : {}),
+        ...(tracks !== undefined ? { tracks } : {}),
+      });
+      if (!analysis) {
+        fail("no-cached-frame");
+        return;
+      }
+      watch(analysis);
+      deps.post(frameResult(analysis, { envelope, videoTimeSec, width: analysis.frame.width, height: analysis.frame.height, t0 }));
+    } catch (error) {
+      fail(`${ANALYSIS_FAILED}: ${String(error)}`);
+    } finally {
+      busy = false;
+      settleStage();
+    }
+  }
+
+  async function ambientStep(request: Extract<WorkerRequest, { kind: "ambient-step" }>): Promise<void> {
+    const { videoTimeSec, envelope, maxFaces } = request;
+    const t0 = now();
+    const fail = (error: string): void => deps.post(frameResult(null, { envelope, error, videoTimeSec, width: 0, height: 0, t0 }));
+    if (busy) {
+      fail(BUSY_ERROR);
+      return;
+    }
+    busy = true;
+    try {
+      if (!loaded) {
+        fail("no-release");
+        return;
+      }
+      const analysis = await loaded.pipeline.stepAmbientIdle(maxFaces);
+      if (!analysis) {
+        fail("no-pending-ambient");
+        return;
+      }
+      deps.post(frameResult(analysis, { envelope, videoTimeSec, width: analysis.frame.width, height: analysis.frame.height, t0 }));
+    } catch (error) {
+      fail(`${ANALYSIS_FAILED}: ${String(error)}`);
+    } finally {
+      busy = false;
+      settleStage();
+    }
+  }
+
   return {
     async handle(request: WorkerRequest): Promise<void> {
       if (request.kind === "ping") deps.post({ kind: "pong" });
       else if (request.kind === "load") await load(request);
       else if (request.kind === "load-stage") await laterStage(request);
       else if (request.kind === "frame") await frame(request);
+      else if (request.kind === "hover-cached") await hoverCached(request);
+      else if (request.kind === "ambient-step") await ambientStep(request);
     },
   };
 }

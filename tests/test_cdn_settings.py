@@ -15,6 +15,7 @@ from cardvision.cdn.settings import (
     load_data_files,
     load_page,
     release_pointer_problems,
+    releases_pointers_problems,
     serialize_config,
     validate_config,
 )
@@ -119,6 +120,20 @@ def test_release_pointer_rules(panel, geo):
     # Without the stage, any geometric field is refused, even null.
     assert release_pointer_problems(panel, {**OK_PTR, "geometric": GEO_PTR})
     assert release_pointer_problems(panel, {**OK_PTR, "geometric": None})
+
+
+def test_releases_array_pointer_rules(panel, geo):
+    v2 = {**OK_PTR, "minimumExtensionVersion": "0.5.0"}
+    for p in (panel, geo):
+        assert releases_pointers_problems(p, None) == []
+        assert releases_pointers_problems(p, []) == []
+        assert releases_pointers_problems(p, [OK_PTR, v2]) == []
+        assert validate_config(p, {**GOOD, "cardLink": None, "releases": [OK_PTR, v2]}, None) == []
+        assert releases_pointers_problems(p, OK_PTR), "must be a list"
+        errs = releases_pointers_problems(p, [OK_PTR, {**v2, "path": "bad"}])
+        assert any("releases[1].path" in e for e in errs)
+    assert releases_pointers_problems(geo, [{**OK_PTR, "geometric": GEO_PTR}]) == []
+    assert releases_pointers_problems(panel, [{**OK_PTR, "geometric": GEO_PTR}])
 
 
 def test_the_serializer_is_byte_stable():

@@ -255,6 +255,44 @@ export function keepAfterNms(
  * With `rotatedOutlines`, every proposal whose score reaches tau carries its card's `outline`,
  * from the same crop; nothing else changes.
  */
+/** Optional subset / cache controls for focus-only and incremental ambient recognition. */
+export interface RecognizeSubsetOptions {
+  /** When set, only face indices (in `faces`, after minCropPx filtering) in this set are
+   *  embedded; others reuse `cachedProposals` or stay lightweight unverified placeholders. */
+  onlyIndices?: ReadonlySet<number>;
+  /** Already-recognized proposals keyed by face index (e.g., from an earlier focus pass or
+   *  16x16 crop-diff cache) to merge without re-embedding. */
+  cachedProposals?: ReadonlyMap<number, ScoredProposal>;
+}
+
+/** Check cropped integer width/height without allocating RGBA pixels. */
+function cropDimensions(frame: Frame, box: AABB): { width: number; height: number } {
+  const x0 = Math.max(0, Math.floor(box.x));
+  const y0 = Math.max(0, Math.floor(box.y));
+  const x1 = Math.min(frame.width, Math.floor(box.x + box.width));
+  const y1 = Math.min(frame.height, Math.floor(box.y + box.height));
+  return { width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+}
+
+function unverifiedPlaceholder(face: Candidate): ScoredProposal {
+  return {
+    aabb: face.aabb,
+    rect: face.rect,
+    detectorScore: face.score,
+    topId: "",
+    identity: "",
+    displayId: "",
+    score: -2,
+    margin: 0,
+    orientation: 0,
+    retried: false,
+    tauPassed: false,
+    accepted: false,
+    embedding: null,
+    unverified: true,
+  };
+}
+
 export async function recognizeFrame(
   frame: Frame,
   embedder: BatchEmbedder,
@@ -265,15 +303,68 @@ export async function recognizeFrame(
   tilted: TiltedRun | null = null,
   rotatedOutlines = false,
   geometricFocus?: { x: number; y: number } | null,
+  subset?: RecognizeSubsetOptions,
 ): Promise<ScoredFrame> {
   const contract = recognizer.preprocessing;
   const rule = recognizer.rule;
   const n = contract.size;
   const dim = recognizer.dim;
+  const allKept: Candidate[] = [];
+  for (const face of faces) {
+    const { width, height } = cropDimensions(frame, face.aabb);
+    if (width < minCropPx || height < minCropPx) continue;
+    allKept.push(face);
+  }
+  if (allKept.length === 0) {
+    return { proposals: [], kept: [], retried: 0, embeddings: 0, ...(stage ? { geometricMs: 0 } : {}), ...(tilted ? { tiltedMs: 0 } : {}) };
+  }
+
+  // Subset fast path: embed only faces in `onlyIndices` that are not already in `cachedProposals`,
+  // then merge with cached proposals and lightweight unverified placeholders so `proposals.length === allKept.length`.
+  if (subset && (subset.onlyIndices !== undefined || (subset.cachedProposals && subset.cachedProposals.size > 0))) {
+    const only = subset.onlyIndices;
+    const cached = subset.cachedProposals;
+    const activeIndices: number[] = [];
+    for (let i = 0; i < allKept.length; i++) {
+      if (cached?.has(i)) continue;
+      if (only !== undefined && !only.has(i)) continue;
+      activeIndices.push(i);
+    }
+    const activeFaces = activeIndices.map((i) => allKept[i]!);
+    const activeScored =
+      activeFaces.length > 0
+        ? await recognizeFrame(frame, embedder, recognizer, activeFaces, minCropPx, stage, tilted, rotatedOutlines, geometricFocus)
+        : { proposals: [], kept: [], retried: 0, embeddings: 0, ...(stage ? { geometricMs: 0 } : {}), ...(tilted ? { tiltedMs: 0 } : {}) };
+    const activeMap = new Map<number, ScoredProposal>();
+    activeIndices.forEach((origIdx, pos) => activeMap.set(origIdx, activeScored.proposals[pos]!));
+    const merged: ScoredProposal[] = allKept.map((face, i) => {
+      const hit = activeMap.get(i) ?? cached?.get(i);
+      return hit ?? unverifiedPlaceholder(face);
+    });
+    let mergedBase: { proposals: ScoredProposal[]; kept: number[] } | undefined;
+    if (activeScored.base) {
+      const baseMap = new Map<number, ScoredProposal>();
+      activeIndices.forEach((origIdx, pos) => baseMap.set(origIdx, activeScored.base!.proposals[pos]!));
+      const baseProposals = allKept.map((face, i) => baseMap.get(i) ?? cached?.get(i) ?? unverifiedPlaceholder(face));
+      mergedBase = { proposals: baseProposals, kept: keepAfterNms(baseProposals, nmsPreOrder(baseProposals)) };
+    }
+    return {
+      proposals: merged,
+      kept: keepAfterNms(merged, nmsPreOrder(merged)),
+      retried: activeScored.retried,
+      embeddings: activeScored.embeddings,
+      ...(activeScored.geometricMs !== undefined ? { geometricMs: activeScored.geometricMs } : {}),
+      ...(activeScored.tiltedMs !== undefined ? { tiltedMs: activeScored.tiltedMs } : {}),
+      ...(mergedBase ? { base: mergedBase } : {}),
+      ...(activeScored.geometricError !== undefined ? { geometricError: activeScored.geometricError } : {}),
+      ...(activeScored.tiltedError !== undefined ? { tiltedError: activeScored.tiltedError } : {}),
+    };
+  }
+
   const tensors: Float32Array[] = [];
   const kept: Candidate[] = [];
   const crops: Array<{ rgba: Uint8ClampedArray; width: number; height: number }> = [];
-  for (const face of faces) {
+  for (const face of allKept) {
     const crop = cropRgba(frame, face.aabb);
     const { rgba, width, height } = crop;
     if (width < minCropPx || height < minCropPx) continue;

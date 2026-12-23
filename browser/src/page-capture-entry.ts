@@ -55,3 +55,21 @@ export {
   SLOW_START_GRANT_MS,
   SLOW_START_RETRY_MS,
 } from "./capture-control.js";
+export type { AmbientMode } from "./pipeline.js";
+export {
+  type AmbientCard,
+  attachVideoFrameCounter,
+  DEFAULT_PUSH_LIMITS,
+  NoncePortBinder,
+  type PrivatePort,
+  type PushBox,
+  type PushControllerDeps,
+  type PushControllerState,
+  type PushHoldMode,
+  type PushHoverCard,
+  PushHoverController,
+  type PushLimits,
+  type PushWorkerReq,
+  type PushWorkerRes,
+  type VideoFrameSource,
+} from "./push-hover.js";

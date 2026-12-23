@@ -8,6 +8,7 @@
 
 import * as ort from "onnxruntime-web/all";
 
+import { ORT_WASM_FILES } from "./ort-wasm-files.js";
 import type { ExecutionProvider } from "./providers.js";
 
 /** The version of onnxruntime-web this build runs on. */
@@ -18,11 +19,20 @@ export function ortWebVersion(): string {
 /**
  * Set the runtime's global options. `wasmPaths` is the URL of the folder that holds ONNX
  * Runtime's `.wasm` files (in a browser they are fetched from there; under Node, leave it out
- * and the package's own files are used).
+ * and the package's own files are used). Passing a folder prefix maps explicitly to this
+ * build's single `{ mjs, wasm }` pair (`jsep` in the default build serves both WebGPU and CPU
+ * WASM, eliminating the duplicate 13 MiB plain WASM file).
  */
-export function configureOrt(options: { wasmPaths?: string; wasmThreads?: number } = {}): void {
+export function configureOrt(options: { wasmPaths?: string | { mjs?: string; wasm?: string }; wasmThreads?: number } = {}): void {
   ort.env.wasm.numThreads = options.wasmThreads ?? 1;
-  if (options.wasmPaths !== undefined) ort.env.wasm.wasmPaths = options.wasmPaths;
+  if (options.wasmPaths !== undefined) {
+    if (typeof options.wasmPaths === "string") {
+      const base = options.wasmPaths.endsWith("/") ? options.wasmPaths : `${options.wasmPaths}/`;
+      ort.env.wasm.wasmPaths = { mjs: `${base}${ORT_WASM_FILES.mjs}`, wasm: `${base}${ORT_WASM_FILES.wasm}` };
+    } else {
+      ort.env.wasm.wasmPaths = options.wasmPaths;
+    }
+  }
 }
 
 /** Why sessions failed to start since the list was last taken: one line per provider tried. */

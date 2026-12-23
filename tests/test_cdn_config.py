@@ -95,6 +95,7 @@ def test_the_config_file_sits_in_the_repository_cdn_folder(tmp_path):
     {"forbiddenWords": ["UPPER"]},
     {"forbiddenWords": "otherproject"},
     {"dataFiles": {"release": {"namePattern": "r-<sha8>.json"}}},
+    {"dataFiles": {"releases": {"namePattern": "r-<sha8>.json"}}},
     {"dataFiles": {"details": {"namePattern": "details.json"}}},
     {"dataFiles": {"details": {"namePattern": "details-<sha8>.txt"}}},
     {"dataFiles": {"details": {"namePattern": "sub/details-<sha8>.json"}}},

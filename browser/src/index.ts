@@ -19,7 +19,42 @@
 export { analyzeFrame, type LoadedRelease, type LoadOptions, type LoadProgress, type LoadTimings, loadRelease, type ModelLoadTimings, ReleaseError } from "./load.js";
 export type { SessionSetup } from "./ort.js";
 export { type ClientBox, createSession, type Session, type SessionOptions, type SessionStatus, type Shown } from "./session.js";
-export { type AnalyzeOptions, type BoxResult, type FaceResult, type FrameAnalysis, hoverAt, hoverCardsOf, Pipeline, type PipelineOptions } from "./pipeline.js";
+export { type AmbientMode, type AnalyzeOptions, type BoxResult, type FaceResult, type FrameAnalysis, hoverAt, hoverCardsOf, Pipeline, type PipelineOptions } from "./pipeline.js";
+export {
+  CROP_SIG_LEN,
+  CROP_SIG_SIDE,
+  CropDiffCache,
+  cropSignature16,
+  cropSignatureMad,
+  DEFAULT_CROP_DIFF_THRESHOLD,
+  DEFAULT_CROP_MATCH_IOU,
+} from "./crop-diff.js";
+export {
+  DEFAULT_TILE_MAD_THRESHOLD,
+  maxTileMadOf,
+  TILE_COLS,
+  TILE_ROWS,
+  TileMadGate,
+  type TileMadResult,
+  tileSignature,
+} from "./tile-mad.js";
+export {
+  type AmbientCard,
+  attachVideoFrameCounter,
+  DEFAULT_PUSH_LIMITS,
+  NoncePortBinder,
+  type PrivatePort,
+  type PushBox,
+  type PushControllerDeps,
+  type PushControllerState,
+  type PushHoldMode,
+  type PushHoverCard,
+  PushHoverController,
+  type PushLimits,
+  type PushWorkerReq,
+  type PushWorkerRes,
+  type VideoFrameSource,
+} from "./push-hover.js";
 
 export { type AABB, type Candidate, iou, nonMaxSuppression, type Rect } from "./boxes.js";
 export { type EmbeddingBank, parseBank } from "./bank.js";
@@ -89,7 +124,19 @@ export { type IdentityDisplay, type IdentityGroups, IdentityMap, type IdentityRu
 export type { FrameEnvelope, FrameResult, ReleaseProgress, ReleaseStatus, TiltedStatus, WorkerReply, WorkerRequest } from "./messages.js";
 export { boxAverageRgb, PREPROCESSING, type PreprocessingContract, rotateTensor90, toContractTensor } from "./preprocess.js";
 export { EXECUTION_PROVIDERS, type ExecutionProvider } from "./providers.js";
-export { chooseLook, cropRgba, lookAccepted, recognizeFrame, type ScoredFrame, type ScoredProposal, type TiltedEvidence, type TiltedRun, tiltedOrder } from "./recognition.js";
+export {
+  chooseLook,
+  cropRgba,
+  focusGroup,
+  lookAccepted,
+  recognizeFrame,
+  type RecognizeSubsetOptions,
+  type ScoredFrame,
+  type ScoredProposal,
+  type TiltedEvidence,
+  type TiltedRun,
+  tiltedOrder,
+} from "./recognition.js";
 export {
   DEFAULT_TILTED_RETRY,
   estimateTilt,

@@ -156,7 +156,7 @@ def cutout(crop: np.ndarray, rng: random.Random, cfg: CropAugment) -> np.ndarray
     h, w = crop.shape[:2]
     area = rng.uniform(0.05, cfg.cutout_max)
     cw = int(w * np.sqrt(area) * rng.uniform(0.7, 1.4))
-    ch = int(h * area / max(cw / w, 1e-6) * w) if cw else 0
+    ch = int(h * area / max(cw / w, 1e-6)) if cw else 0
     cw, ch = min(cw, w - 1), min(max(ch, 4), h - 1)
     if cw < 2 or ch < 2:
         return crop

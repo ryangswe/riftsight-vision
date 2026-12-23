@@ -1033,6 +1033,9 @@ def test_the_live_settings_gate(tmp_path):
     assert "HTTP 503" in gate(LIVE, get=live_is(b"", 503)), "the live file can't be read: refused, not passed"
     assert gate(LIVE | {"release": OLD}, check_release=False) is None, "publish-release sets the pointer itself"
     assert "drops" in gate(LIVE | {"detailsJa": None}, check_release=False), "and keeps the rest of the live file"
+    assert "its releases list differs from the live one" in gate(LIVE | {"releases": [OLD]}, live=LIVE | {"releases": [NEW]})
+    assert gate(LIVE | {"releases": [NEW]}, live=LIVE | {"releases": [NEW]}) is None
+    assert gate(LIVE | {"releases": [OLD]}, live=LIVE | {"releases": [NEW]}, check_release=False) is None
     assert live_settings_gate(p, BASE, None, get=lambda *a, **k: pytest.fail("fetched")) is None, "no config: nothing to check"
 
 
@@ -1259,3 +1262,21 @@ def test_the_override_is_not_undone_by_the_reread_before_config_json(setup):
                         allow_settings_change="roll back (test)")
     assert plan_or_publish(p, args, TGT, s3=s3, get=live_is(LIVE), pointer_check=lambda b, r: None, log=quiet) == 0
     assert s3.put_keys == [mine.key, CONFIG_KEY]
+
+
+def test_plan_or_publish_gates_new_entries_in_releases_array(tmp_path):
+    p = product(TWO_KINDS, tmp_path)
+    cfg_file = tmp_path / "with-releases.json"
+    v2 = {**OLD, "minimumExtensionVersion": "0.5.0"}
+    cfg_file.write_text(json.dumps(LIVE | {"releases": [NEW, v2]}))
+    seen = []
+
+    def check(base, rel):
+        seen.append(rel)
+        return "blocked v2" if rel["id"] == v2["id"] else None
+
+    s3 = FakeS3()
+    args = publish_args(config=str(cfg_file), dry_run=True, allow_settings_change="add v2 target")
+    with pytest.raises(Refused, match="blocked v2"):
+        plan_or_publish(p, args, TGT, s3=s3, get=live_is(LIVE), pointer_check=check, log=quiet)
+    assert any(r["id"] == v2["id"] for r in seen) and not s3.puts

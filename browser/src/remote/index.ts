@@ -29,6 +29,7 @@ export {
   type Decision,
   type DecideInput,
   parsePointer,
+  parsePointers,
   type PointerField,
   readSkip,
   refusalRecorded,
