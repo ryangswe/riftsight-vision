@@ -26,12 +26,13 @@ from cardvision.core.catalog import load_catalog  # noqa: E402
 from cardvision.train_recognizer import loop  # noqa: E402
 from cardvision.train_recognizer.config import parse_config  # noqa: E402
 
-# Recorded on the toy game before the identity rule existed (17 cards: the 20 less the 3 kept unseen).
+# Recorded on the toy game for the default `name` rule (17 cards: the 20 less the 3 kept unseen).
+# FIRST_LOSS refreshed after fixing the stray `* w` height multiplier in `cardvision.augment.crop.cutout`.
 CLASSES = ["TOY-001", "TOY-002", "TOY-003", "TOY-003A", "TOY-004", "TOY-006", "TOY-007", "TOY-008", "TOY-009", "TOY-010",
            "TOY-011", "TOY-013", "TOY-014", "TOY-016", "TOY-017", "TOY-018", "TOY-P01"]
 MASK = [0, 4, 7, 7, 8, 13, 2, 6, 10, 11, 14, 5, 9, 12, 1, 3, 11]       # TOY-003 with TOY-003A, TOY-010 with TOY-P01
 FIRST_BATCH = [2, 49, 108, 12, 6, 62, 148, 116, 124, 72, 130, 140, 80, 57, 52, 63]
-FIRST_LOSS = 16.801116943359375
+FIRST_LOSS = 16.580387115478516
 
 
 @pytest.fixture(scope="module", autouse=True)
