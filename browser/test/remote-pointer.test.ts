@@ -3,7 +3,7 @@
 // skip-list (rule 2.1), and what a worker refusal means for it (rule 10).
 import { describe, expect, it } from "vitest";
 
-import { clearStaleSkip, compareVersions, decide, parsePointer, readSkip, refusalRecorded, SKIP_KEY, SKIP_TTL_MS, type SkipStorage, writeSkip } from "../src/remote/pointer.js";
+import { clearStaleSkip, compareVersions, decide, parsePointer, parsePointers, readSkip, refusalRecorded, SKIP_KEY, SKIP_TTL_MS, type SkipStorage, writeSkip } from "../src/remote/pointer.js";
 
 const ID = "0123456789abcdef";
 const SHA = "a".repeat(64);
@@ -56,6 +56,40 @@ describe("parsePointer", () => {
     ["a malformed maximum", { ...ok, maximumExtensionVersion: "1.0" }, "maximumExtensionVersion"],
   ])("refuses %s", (_, raw, key) => {
     expect(parsePointer(raw)).toEqual({ kind: "malformed", key });
+  });
+});
+
+describe("parsePointers (version-targeted releases[] with singular fallback)", () => {
+  const ID_B = "1111111111111111";
+  const ID_C = "2222222222222222";
+  const ptr = (id: string, min: string, max?: string) => ({
+    id,
+    path: `vision/releases/${id}/release.json`,
+    sha256: SHA,
+    minimumExtensionVersion: min,
+    ...(max !== undefined ? { maximumExtensionVersion: max } : {}),
+  });
+
+  it("picks the highest matching minimumExtensionVersion within [min, max)", () => {
+    const releases = [ptr(ID, "0.3.0", "0.5.0"), ptr(ID_B, "0.4.0", "0.8.0"), ptr(ID_C, "0.8.0")];
+    expect(parsePointers({ releases }, "0.3.5")).toMatchObject({ kind: "pointer", pointer: { id: ID } });
+    expect(parsePointers({ releases }, "0.4.9")).toMatchObject({ kind: "pointer", pointer: { id: ID_B } });
+    expect(parsePointers({ releases }, "0.8.0")).toMatchObject({ kind: "pointer", pointer: { id: ID_C } });
+  });
+
+  it("falls back to singular release when releases[] is absent, empty, or has no version match", () => {
+    const fallback = ptr(ID, "0.3.0");
+    const newer = [ptr(ID_C, "0.9.0")];
+    expect(parsePointers({ release: fallback }, "0.3.0")).toMatchObject({ kind: "pointer", pointer: { id: ID } });
+    expect(parsePointers({ release: fallback, releases: [] }, "0.3.0")).toMatchObject({ kind: "pointer", pointer: { id: ID } });
+    expect(parsePointers({ release: fallback, releases: newer }, "0.4.0")).toMatchObject({ kind: "pointer", pointer: { id: ID } });
+    expect(parsePointers({ releases: newer }, "0.4.0")).toEqual({ kind: "absent" });
+  });
+
+  it("reports malformed releases[] cleanly while tolerating an unrelated sibling entry", () => {
+    expect(parsePointers({ releases: ok }, "0.3.0")).toEqual({ kind: "malformed", key: "releases" });
+    expect(parsePointers({ releases: [{ ...ok, sha256: "bad" }] }, "0.3.0")).toEqual({ kind: "malformed", key: "releases[0].sha256" });
+    expect(parsePointers({ releases: [ok, { ...ok, sha256: "bad" }] }, "0.3.0")).toMatchObject({ kind: "pointer", pointer: { id: ID } });
   });
 });
 

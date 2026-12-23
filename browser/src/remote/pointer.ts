@@ -55,6 +55,39 @@ export function parsePointer(raw: unknown): PointerField {
   return { kind: "pointer", pointer: { id, path, sha256, minimumExtensionVersion: min, maximumExtensionVersion: typeof max === "string" ? max : null } };
 }
 
+/** Parse an optional `releases[]` version-targeted array (falling back to singular `release`)
+ *  and return the effective pointer for `running` extension version: among valid entries whose
+ *  `[minimumExtensionVersion, maximumExtensionVersion)` range includes `running`, picks the one
+ *  with the highest `minimumExtensionVersion` (last entry breaks ties). Falls back to `release`
+ *  when `releases` is absent, empty, or has no entry matching `running`. */
+export function parsePointers(settings: { release?: unknown; releases?: unknown }, running: string): PointerField {
+  const list = settings.releases;
+  if (list !== undefined && list !== null) {
+    if (!Array.isArray(list)) return { kind: "malformed", key: "releases" };
+    let matched: ReleasePointer | null = null;
+    let sawMalformed: string | null = null;
+    for (let i = 0; i < list.length; i += 1) {
+      const parsed = parsePointer(list[i]);
+      if (parsed.kind === "malformed") {
+        sawMalformed ??= `releases[${i}].${parsed.key}`;
+        continue;
+      }
+      if (parsed.kind !== "pointer") continue;
+      const p = parsed.pointer;
+      if (compareVersions(running, p.minimumExtensionVersion) < 0) continue;
+      if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) continue;
+      if (matched === null || compareVersions(p.minimumExtensionVersion, matched.minimumExtensionVersion) >= 0) {
+        matched = p;
+      }
+    }
+    if (matched !== null) return { kind: "pointer", pointer: matched };
+    if (settings.release === undefined || settings.release === null) {
+      return sawMalformed !== null && list.length > 0 ? { kind: "malformed", key: sawMalformed } : { kind: "absent" };
+    }
+  }
+  return parsePointer(settings.release);
+}
+
 // ------------------------------------------------------------------ the skip-list ("The skip-list")
 
 /** One release that failed in a way that will fail again (a bad document or file, a refusal by

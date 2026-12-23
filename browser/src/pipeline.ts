@@ -19,6 +19,7 @@
 
 import type { AABB, Candidate } from "./boxes.js";
 import type { EmbeddingBank } from "./bank.js";
+import { CropDiffCache, cropSignature16, DEFAULT_CROP_DIFF_THRESHOLD } from "./crop-diff.js";
 import { clipToFrame, DEFAULT_MIN_CROP_PX, FACE_CLASS, splitByClass, validBox } from "./detector/decode.js";
 import type { Frame, FrameDetector } from "./detector/detector.js";
 import type { BatchEmbedder } from "./embedder.js";
@@ -34,12 +35,21 @@ import {
 } from "./hover-layer.js";
 export { hoverAt, hoverCardsOf } from "./hover-at.js";
 import { type IdentityDisplay, type IdentityGroups, IdentityMap } from "./identity.js";
-import { recognizeFrame, type Orientation, type ScoredFrame, type TiltedEvidence } from "./recognition.js";
+import { focusGroup, keepAfterNms, nmsPreOrder, recognizeFrame, type Orientation, type ScoredFrame, type ScoredProposal, type TiltedEvidence } from "./recognition.js";
 import { type AcceptRule, DEFAULT_ACCEPT, EmbeddingRecognizer } from "./recognizer.js";
 import { type SceneContext, toLayerCards } from "./scene.js";
+import type { SpatialStage } from "./spatial/stage.js";
 import { CONFIRM_FRAMES, TemporalGate } from "./temporal-gate.js";
+import { TileMadGate } from "./tile-mad.js";
 import type { TiltedRetrySettings } from "./tilt.js";
 import { type Detection, Tracker } from "./tracker.js";
+
+/** How off-pointer ambient outlines are populated:
+ *  - `"off"`: tooltip only (default in toolkit).
+ *  - `"boxes"`: draw ambient outlines from detector face boxes with zero off-pointer embeddings.
+ *  - `"recognized-idle"`: Phase-1 publishes focus-only tooltip immediately; Phase-2 incrementally
+ *    recognizes remaining faces via `stepAmbientIdle()` using a 16x16 crop-diff cache. */
+export type AmbientMode = "off" | "boxes" | "recognized-idle";
 
 /** What the recognizer concluded about one face. */
 export interface FaceResult {
@@ -115,6 +125,10 @@ export interface FrameAnalysis {
    *  `discontinuity` is false, `retried` and `embeddings` are 0; every other field is the
    *  previous analysis's. Absent on an analyzed frame. */
   reused?: true;
+  /** True when 8x6 Tile-Max MAD determined the picture was static and skipped running the detector. */
+  staticSkipped?: true;
+  /** Number of off-pointer faces awaiting Phase-2 `stepAmbientIdle()` when `ambientMode === "recognized-idle"`. */
+  pendingAmbient?: number;
   /** Where the time went, in ms. `geometricMs` and `tiltedMs`, parts of `recognizeMs`, are
    *  there only while a geometric stage is set and while the tilted retry runs. */
   timings: { detectorMs: number; recognizeMs: number; analyzeMs: number; geometricMs?: number; tiltedMs?: number };
@@ -136,6 +150,23 @@ export interface AnalyzeOptions {
    *  `localWidth` and `localHeight` follow a tilted card, `bounds` stays the box. Default false:
    *  every card's outline is its box, as before. */
   rotatedOutlines?: boolean;
+  /** True runs the recognizer ONLY on `focusGroup(faces, focus)`, leaving other faces as
+   *  unverified box placeholders (100% mathematically equivalent hover answer at `focus`, 8-16x
+   *  fewer embeddings). Default false for backward compatibility with full-frame callers. */
+  focusOnly?: boolean;
+  /** Controls off-pointer ambient recognition (`"off"` | `"boxes"` | `"recognized-idle"`).
+   *  `"recognized-idle"` implies Phase-1 focus-only recognition and queues remaining faces for
+   *  incremental `stepAmbientIdle()` passes. Default `"off"`. */
+  ambientMode?: AmbientMode;
+  /** False skips the `Tracker` and `TemporalGate` (`tracks` returns `{ shown: false, cards: [] }`).
+   *  Default true for backward compatibility. */
+  tracks?: boolean;
+  /** Positive luma MAD threshold (0..255) enabling 8x6 Tile-Max MAD static-frame detection
+   *  to skip re-running `detector.propose()` when the picture has not changed. Off when absent/0. */
+  tileMadThreshold?: number;
+  /** Forward video-time jump (seconds) treated as a seek discontinuity. Defaults to the
+   *  pipeline's `discontinuityForwardSec` (`DISCONTINUITY_FORWARD_SEC = 5`). */
+  discontinuityForwardSec?: number;
 }
 
 export interface PipelineOptions {
@@ -157,9 +188,16 @@ export interface PipelineOptions {
   /** The optional geometric stage (geometric/stage.ts). Without it the pipeline is exactly what
    *  it was before the stage existed. `setGeometric` sets or removes it between frames. */
   geometric?: GeometricStage | null;
+  /** Optional zero-OpenCV mid-layer spatial verification stage (`spatial.bin`, spatial/stage.ts).
+   *  `setSpatial` sets or removes it between frames. */
+  spatial?: SpatialStage | null;
   /** The release's `tiltedRetry` settings (tilt.ts), or null: the retry is off. `setTiltedRetry`
    *  turns it off between frames. */
   tiltedRetry?: TiltedRetrySettings | null;
+  /** Forward discontinuity threshold in seconds (default `DISCONTINUITY_FORWARD_SEC = 5`). */
+  discontinuityForwardSec?: number;
+  /** 16x16 crop-diff MAD threshold for `"recognized-idle"` ambient caching (default 4.0). */
+  cropDiffThreshold?: number;
 }
 
 /** Video time moving back by more than this is a break in continuity (a seek back, a new still). */
@@ -170,10 +208,14 @@ export const DISCONTINUITY_FORWARD_SEC = 5;
 
 /** Whether the picture at `currentSec` breaks continuity with the one at `previousSec`. With
  *  no previous time, or no time at all, it does not. */
-export function isDiscontinuity(previousSec: number | null, currentSec: number | undefined): boolean {
+export function isDiscontinuity(
+  previousSec: number | null,
+  currentSec: number | undefined,
+  forwardSec: number = DISCONTINUITY_FORWARD_SEC,
+): boolean {
   if (previousSec === null || currentSec === undefined) return false;
   const delta = currentSec - previousSec;
-  return delta < -DISCONTINUITY_BACK_SEC || delta > DISCONTINUITY_FORWARD_SEC;
+  return delta < -DISCONTINUITY_BACK_SEC || delta > forwardSec;
 }
 
 function boxOf(b: AABB): [number, number, number, number] {
@@ -198,6 +240,7 @@ export class Pipeline {
   private heldCards: LayerCard[] = [];
   private lastVideoTimeSec: number | null = null;
   private geometric: GeometricStage | null;
+  private spatial: SpatialStage | null;
   /** The stage that failed during the last frame, and why; taken by `takeGeometricFailure`. */
   private geometricFailure: { stage: GeometricStage; error: unknown } | null = null;
   private tiltedRetry: TiltedRetrySettings | null;
@@ -206,6 +249,19 @@ export class Pipeline {
   /** What the newest analyzed frame left for `reuse`; null once anything that could change an
    *  answer happened since (a reset, a stage or retry set, removed or failed). */
   private lastRun: { analysis: FrameAnalysis; detections: Detection[]; recognized: boolean; ctx: SceneContext } | null = null;
+  private readonly discontinuityForwardSec: number;
+  private readonly cropDiff: CropDiffCache<ScoredProposal>;
+  private tileGate: TileMadGate | null = null;
+  /** Cached latest analyzed frame & detector boxes for zero-detector `hoverCached()`,
+   *  8x6 Tile-Max MAD static skips, and Phase-2 `stepAmbientIdle()`. */
+  private cached: {
+    frame: Frame;
+    valid: Candidate[];
+    faces: Candidate[];
+    proposals: Map<number, ScoredProposal>;
+    pendingAmbient: number[];
+    options: AnalyzeOptions;
+  } | null = null;
 
   constructor(options: PipelineOptions) {
     this.detector = options.detector;
@@ -217,7 +273,10 @@ export class Pipeline {
     this.hoverSelection = options.hoverSelection ?? DEFAULT_HOVER_SELECTION;
     this.now = options.now ?? (() => performance.now());
     this.geometric = options.geometric ?? null;
+    this.spatial = options.spatial ?? null;
     this.tiltedRetry = options.tiltedRetry ?? null;
+    this.discontinuityForwardSec = options.discontinuityForwardSec ?? DISCONTINUITY_FORWARD_SEC;
+    this.cropDiff = new CropDiffCache<ScoredProposal>(options.cropDiffThreshold ?? DEFAULT_CROP_DIFF_THRESHOLD);
     const identity = new IdentityMap(options.identityGroups ?? null, (id) => this.names.has(id), options.identityDisplay ?? "best-printing");
     this.recognizer = new EmbeddingRecognizer(options.bank, options.accept ?? DEFAULT_ACCEPT, identity);
     this.tracker = new Tracker((pooled) => this.recognizer.matchPooled(pooled).cardId);
@@ -254,6 +313,8 @@ export class Pipeline {
     this.tiltedRetry = settings;
     this.tiltedFailure = null;
     this.lastRun = null;
+    this.cached = null;
+    this.cropDiff.reset();
   }
 
   /** The geometric stage in use, or null. */
@@ -267,6 +328,26 @@ export class Pipeline {
     this.geometric = stage;
     this.geometricFailure = null;
     this.lastRun = null;
+    this.cached = null;
+    this.cropDiff.reset();
+  }
+
+  /** The compact spatial stage (`spatial.bin`) in use, or null. */
+  get spatialStage(): SpatialStage | null {
+    return this.spatial;
+  }
+
+  /** Set or remove the compact spatial stage between frames. */
+  setSpatial(stage: SpatialStage | null): void {
+    this.spatial = stage;
+    this.lastRun = null;
+    this.cached = null;
+    this.cropDiff.reset();
+  }
+
+  /** Number of off-pointer faces awaiting Phase-2 `stepAmbientIdle()` on the cached frame. */
+  get pendingAmbientCount(): number {
+    return this.cached?.pendingAmbient.length ?? 0;
   }
 
   /** Forget everything carried between frames: tracks, the gate's run, the hover ids. Models
@@ -278,6 +359,9 @@ export class Pipeline {
     this.hoverIds.reset();
     this.lastVideoTimeSec = null;
     this.lastRun = null;
+    this.cached = null;
+    this.tileGate?.reset();
+    this.cropDiff.reset();
   }
 
   /**
@@ -345,16 +429,46 @@ export class Pipeline {
    */
   async analyze(frame: Frame, videoTimeSec?: number, options: AnalyzeOptions = {}): Promise<FrameAnalysis> {
     const tStart = this.now();
-    const discontinuity = isDiscontinuity(this.lastVideoTimeSec, videoTimeSec);
+    const discontinuity = isDiscontinuity(
+      this.lastVideoTimeSec,
+      videoTimeSec,
+      options.discontinuityForwardSec ?? this.discontinuityForwardSec,
+    );
     if (discontinuity) {
       this.reset();
     }
     if (videoTimeSec !== undefined) this.lastVideoTimeSec = videoTimeSec;
 
-    const proposed = await this.detector.propose(frame);
-    const detectorMs = this.now() - tStart;
-    const valid = proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame));
-    const { faces } = splitByClass(valid, this.faceClass);
+    // Optional 8x6 Tile-Max MAD static-frame skip: reuse cached detector boxes when no tile changed.
+    let valid: Candidate[];
+    let faces: Candidate[];
+    let detectorMs = 0;
+    let staticSkipped = false;
+    let reuseProposals: Map<number, ScoredProposal> | undefined;
+    const tileThreshold = options.tileMadThreshold;
+    if (tileThreshold !== undefined && tileThreshold > 0) {
+      if (this.tileGate === null || this.tileGate.threshold !== tileThreshold) {
+        this.tileGate = new TileMadGate(tileThreshold);
+      }
+      const checked = this.tileGate.check(frame);
+      if (checked.staticFrame && this.cached !== null) {
+        valid = this.cached.valid;
+        faces = this.cached.faces;
+        reuseProposals = this.cached.proposals;
+        staticSkipped = true;
+      } else {
+        const proposed = await this.detector.propose(frame);
+        detectorMs = this.now() - tStart;
+        valid = proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame));
+        faces = splitByClass(valid, this.faceClass).faces;
+        this.tileGate.commit(checked.signature, frame.width, frame.height);
+      }
+    } else {
+      const proposed = await this.detector.propose(frame);
+      detectorMs = this.now() - tStart;
+      valid = proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame));
+      faces = splitByClass(valid, this.faceClass).faces;
+    }
 
     const tRecognize = this.now();
     // Focus scope needs a stage: without one (none set, or one a failure removed) the request's
@@ -363,7 +477,22 @@ export class Pipeline {
     const focusScope = asked && this.geometric !== null;
     const focus = asked && !focusScope ? null : (options.focus ?? null);
     const tilted = this.tiltedRetry && options.tilted !== false ? { settings: this.tiltedRetry, focus } : null;
-    const scored = await recognizeFrame(frame, this.embedder, this.recognizer, faces, this.minCropPx, this.geometric, tilted, options.rotatedOutlines === true, focusScope ? focus : undefined);
+    const ambientMode: AmbientMode = options.ambientMode ?? "off";
+    const focusOnly = options.focusOnly === true || ambientMode === "recognized-idle";
+    const onlyIndices = focusOnly ? focusGroup(faces.map((f) => f.aabb), options.focus ?? null) : undefined;
+    const scored = await recognizeFrame(
+      frame,
+      this.embedder,
+      this.recognizer,
+      faces,
+      this.minCropPx,
+      this.geometric,
+      tilted,
+      options.rotatedOutlines === true,
+      focusScope ? focus : undefined,
+      onlyIndices !== undefined || reuseProposals !== undefined ? { onlyIndices, cachedProposals: reuseProposals } : undefined,
+      this.spatial,
+    );
     const recognizeMs = this.now() - tRecognize;
     if (scored.tiltedError !== undefined && this.tiltedRetry) {
       // The retry failed on this frame: the frame is answered without it, and it is off.
@@ -378,33 +507,213 @@ export class Pipeline {
     }
     if (scored.proposals.length !== faces.length) throw new Error("pipeline: a valid face box was not recognized");
 
+    // Populate per-frame cache & 16x16 crop-diff cache for lazy hoverCached() & Phase-2 stepAmbientIdle().
+    const proposalsMap = new Map<number, ScoredProposal>();
+    const pendingAmbient: number[] = [];
+    for (let i = 0; i < scored.proposals.length; i++) {
+      const p = scored.proposals[i]!;
+      if (!p.unverified) {
+        proposalsMap.set(i, p);
+        if (ambientMode === "recognized-idle" && !staticSkipped) {
+          this.cropDiff.put(faces[i]!.aabb, cropSignature16(frame, faces[i]!.aabb), p);
+        }
+      } else if (ambientMode === "recognized-idle") {
+        pendingAmbient.push(i);
+      }
+    }
+    this.cached = { frame, valid, faces, proposals: proposalsMap, pendingAmbient, options };
+
+    return this.assembleAnalysis(frame, valid, faces, scored, {
+      tStart,
+      detectorMs,
+      recognizeMs,
+      discontinuity,
+      tracksEnabled: options.tracks !== false,
+      staticSkipped,
+      pendingAmbient: pendingAmbient.length,
+    });
+  }
+
+  /**
+   * Zero-detector lazy hover query against the latest cached frame and its detector boxes.
+   * Embeds ONLY uncached faces in `focusGroup(cached.faces, focus)` (0 embeddings on cache hit
+   * or off-card points; ~1 face on a newly hovered card). Returns null when no frame is cached.
+   */
+  async hoverCached(focus: { x: number; y: number } | null, overrides: Partial<AnalyzeOptions> = {}): Promise<FrameAnalysis | null> {
+    const state = this.cached;
+    if (state === null) return null;
+    const tStart = this.now();
+    const opts: AnalyzeOptions = { ...state.options, ...overrides, focus };
+    const fg = focusGroup(state.faces.map((f) => f.aabb), focus);
+    const missing = new Set<number>();
+    for (const i of fg) {
+      if (!state.proposals.has(i)) missing.add(i);
+    }
+    const asked = opts.geometricScope === "focus";
+    const focusScope = asked && this.geometric !== null;
+    const tilted = this.tiltedRetry && opts.tilted !== false ? { settings: this.tiltedRetry, focus } : null;
+    const tRecognize = this.now();
+    const scored = await recognizeFrame(
+      state.frame,
+      this.embedder,
+      this.recognizer,
+      state.faces,
+      this.minCropPx,
+      this.geometric,
+      tilted,
+      opts.rotatedOutlines === true,
+      focusScope ? focus : undefined,
+      { onlyIndices: missing, cachedProposals: state.proposals },
+      this.spatial,
+    );
+    const recognizeMs = this.now() - tRecognize;
+    for (const i of missing) {
+      const p = scored.proposals[i]!;
+      if (!p.unverified) {
+        state.proposals.set(i, p);
+        if (opts.ambientMode === "recognized-idle") {
+          this.cropDiff.put(state.faces[i]!.aabb, cropSignature16(state.frame, state.faces[i]!.aabb), p);
+        }
+      }
+    }
+    state.pendingAmbient = state.pendingAmbient.filter((i) => !state.proposals.has(i));
+    return this.assembleAnalysis(state.frame, state.valid, state.faces, scored, {
+      tStart,
+      detectorMs: 0,
+      recognizeMs,
+      discontinuity: false,
+      tracksEnabled: opts.tracks !== false,
+      staticSkipped: true,
+      pendingAmbient: state.pendingAmbient.length,
+    });
+  }
+
+  /**
+   * Phase-2 incremental ambient recognition pass (`ambientMode: "recognized-idle"`). Processes up
+   * to `maxFaces` pending off-pointer faces per idle slice, reusing the 16x16 crop-diff cache for
+   * unchanged cards and embedding only changed ones. Returns the updated `FrameAnalysis`, or null
+   * when no pending ambient faces remain.
+   */
+  async stepAmbientIdle(maxFaces = 4): Promise<FrameAnalysis | null> {
+    const state = this.cached;
+    if (state === null || state.pendingAmbient.length === 0) return null;
+    const tStart = this.now();
+    const batch = state.pendingAmbient.splice(0, Math.max(1, maxFaces));
+    const toEmbed = new Set<number>();
+    const sigs = new Map<number, Uint8Array>();
+    for (const i of batch) {
+      if (state.proposals.has(i)) continue;
+      const box = state.faces[i]!.aabb;
+      const sig = cropSignature16(state.frame, box);
+      const cachedHit = this.cropDiff.lookup(box, sig);
+      if (cachedHit !== null) {
+        state.proposals.set(i, { ...cachedHit, aabb: box, rect: state.faces[i]!.rect, detectorScore: state.faces[i]!.score });
+      } else {
+        toEmbed.add(i);
+        sigs.set(i, sig);
+      }
+    }
+    const opts = state.options;
+    const tRecognize = this.now();
+    let scored: ScoredFrame;
+    if (toEmbed.size > 0) {
+      scored = await recognizeFrame(
+        state.frame,
+        this.embedder,
+        this.recognizer,
+        state.faces,
+        this.minCropPx,
+        null, // ambient idle uses fast embedding path without geometric/tilted retries
+        null,
+        opts.rotatedOutlines === true,
+        undefined,
+        { onlyIndices: toEmbed, cachedProposals: state.proposals },
+      );
+      for (const i of toEmbed) {
+        const p = scored.proposals[i]!;
+        state.proposals.set(i, p);
+        this.cropDiff.put(state.faces[i]!.aabb, sigs.get(i)!, p);
+      }
+    } else {
+      const proposals = state.faces.map((face, i) => state.proposals.get(i) ?? {
+        aabb: face.aabb,
+        rect: face.rect,
+        detectorScore: face.score,
+        topId: "",
+        identity: "",
+        displayId: "",
+        score: -2,
+        margin: 0,
+        orientation: 0 as Orientation,
+        retried: false,
+        tauPassed: false,
+        accepted: false,
+        embedding: null,
+        unverified: true as const,
+      });
+      scored = { proposals, kept: keepAfterNms(proposals, nmsPreOrder(proposals)), retried: 0, embeddings: 0 };
+    }
+    const recognizeMs = this.now() - tRecognize;
+    return this.assembleAnalysis(state.frame, state.valid, state.faces, scored, {
+      tStart,
+      detectorMs: 0,
+      recognizeMs,
+      discontinuity: false,
+      tracksEnabled: opts.tracks !== false,
+      staticSkipped: true,
+      pendingAmbient: state.pendingAmbient.length,
+    });
+  }
+
+  private assembleAnalysis(
+    frame: Frame,
+    valid: readonly Candidate[],
+    faces: readonly Candidate[],
+    scored: ScoredFrame,
+    meta: {
+      tStart: number;
+      detectorMs: number;
+      recognizeMs: number;
+      discontinuity: boolean;
+      tracksEnabled: boolean;
+      staticSkipped: boolean;
+      pendingAmbient: number;
+    },
+  ): FrameAnalysis {
     const ctx: SceneContext = { frameWidth: frame.width, frameHeight: frame.height, names: this.names };
     const entries = selectHoverLayer(scored, this.hoverSelection);
     const boxIndexOfFace = faces.map((face) => valid.indexOf(face));
     const hoverCards = hoverEntriesToCards(entries, this.hoverIds.assign(entries), ctx, (i) => boxIndexOfFace[i]!);
 
-    // The tracker pools the cosine looks, with or without the geometric stage: the stage may
-    // change a face's answer, not what the tracks are built from.
-    const tracked = scored.base ?? scored;
-    const detections: Detection[] = tracked.kept.map((i) => {
-      const p = tracked.proposals[i]!;
-      return { aabb: p.aabb, rect: p.rect, cardId: p.topId, embedding: p.embedding!, ...(p.outline ? { outline: p.outline } : {}) };
-    });
-    const recognized = detections.length > 0;
-    const tracks = this.trackLayer(detections, recognized, ctx);
+    let tracks: { shown: boolean; cards: LayerCard[] } = { shown: false, cards: [] };
+    let detections: Detection[] = [];
+    let recognized = false;
+    if (meta.tracksEnabled) {
+      // The tracker pools the cosine looks, with or without the geometric stage: the stage may
+      // change a face's answer, not what the tracks are built from.
+      const tracked = scored.base ?? scored;
+      detections = tracked.kept.map((i) => {
+        const p = tracked.proposals[i]!;
+        return { aabb: p.aabb, rect: p.rect, cardId: p.topId, embedding: p.embedding!, ...(p.outline ? { outline: p.outline } : {}) };
+      });
+      recognized = detections.length > 0;
+      tracks = this.trackLayer(detections, recognized, ctx);
+    }
 
     const analysis: FrameAnalysis = {
       frame: { width: frame.width, height: frame.height },
       boxes: this.boxResults(valid, faces, scored),
       hover: { selection: this.hoverSelection, cards: hoverCards },
       tracks,
-      discontinuity,
+      discontinuity: meta.discontinuity,
       retried: scored.retried,
       embeddings: scored.embeddings,
+      ...(meta.staticSkipped ? { staticSkipped: true as const } : {}),
+      ...(meta.pendingAmbient > 0 ? { pendingAmbient: meta.pendingAmbient } : {}),
       timings: {
-        detectorMs,
-        recognizeMs,
-        analyzeMs: this.now() - tStart,
+        detectorMs: meta.detectorMs,
+        recognizeMs: meta.recognizeMs,
+        analyzeMs: this.now() - meta.tStart,
         ...(scored.geometricMs !== undefined ? { geometricMs: scored.geometricMs } : {}),
         ...(scored.tiltedMs !== undefined ? { tiltedMs: scored.tiltedMs } : {}),
       },

@@ -8,7 +8,7 @@
 
 import type { IdentityRule } from "./identity.js";
 import type { LoadTimings } from "./load.js";
-import type { FrameAnalysis } from "./pipeline.js";
+import type { AmbientMode, FrameAnalysis } from "./pipeline.js";
 import type { ExecutionProvider } from "./providers.js";
 import type { AcceptRule } from "./recognizer.js";
 import type { TiltedRetrySettings } from "./tilt.js";
@@ -158,6 +158,35 @@ export type WorkerRequest =
        *  and only while nothing that changes an answer happened since; otherwise it analyzes
        *  this picture. The reply's analysis then has `reused: true`. */
       reuseOf?: number;
+      /** True runs recognition only on `focusGroup(faces, focus)` (pipeline.ts `AnalyzeOptions`). */
+      focusOnly?: boolean;
+      /** Controls off-pointer ambient recognition (`"off"` | `"boxes"` | `"recognized-idle"`). */
+      ambientMode?: AmbientMode;
+      /** False skips the Tracker and TemporalGate (`tracks` returns `{ shown: false, cards: [] }`). */
+      tracks?: boolean;
+      /** Positive luma MAD threshold enabling 8x6 Tile-Max MAD static-frame skip before detector. */
+      tileMadThreshold?: number;
+      /** Override forward seek discontinuity threshold in seconds. */
+      discontinuityForwardSec?: number;
+    }
+  /** Zero-detector lazy hover query against the worker's latest cached frame and detector boxes. */
+  | {
+      kind: "hover-cached";
+      videoTimeSec: number;
+      envelope: FrameEnvelope;
+      focus: { x: number; y: number } | null;
+      tilted?: boolean;
+      geometricScope?: "focus";
+      rotatedOutlines?: boolean;
+      ambientMode?: AmbientMode;
+      tracks?: boolean;
+    }
+  /** Phase-2 incremental ambient recognition slice (`ambientMode: "recognized-idle"`). */
+  | {
+      kind: "ambient-step";
+      videoTimeSec: number;
+      envelope: FrameEnvelope;
+      maxFaces?: number;
     };
 
 /** A frame result's `error` when the frame arrived while another was still being analyzed. */

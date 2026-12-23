@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 const dist = (name: string): string => fileURLToPath(new URL(`../dist/${name}`, import.meta.url));
 const hostBundles = ["host-content.js", "host-compute.js", "host-settings.js"];
-const bundles = ["cardvision.js", "compute-session.js", "page-capture.js", ...hostBundles, "wasm/cardvision.js", "wasm/worker.js"];
+const bundles = ["cardvision.js", "layout.js", "compute-session.js", "page-capture.js", ...hostBundles, "wasm/cardvision.js", "wasm/worker.js"];
 const built = bundles.every((name) => existsSync(dist(name)));
 const required = process.env.CARDVISION_REQUIRE_BROWSER === "1";
 
@@ -24,7 +24,7 @@ describe("bundle purity", () => {
     expect(built).toBe(true);
   });
 
-  for (const name of ["compute-session.js", "page-capture.js"]) {
+  for (const name of ["compute-session.js", "page-capture.js", "layout.js"]) {
     it(`${name} holds no ONNX Runtime, WebAssembly or OpenCV`, () => {
       const text = readFileSync(dist(name), "utf-8");
       expect(text.length).toBeGreaterThan(0);
@@ -45,7 +45,7 @@ describe("bundle purity", () => {
 
   // At least these names; the entries grow as the session modules land.
   const entryExports: Record<string, string[]> = {
-    "compute-session.js": ["FrameScheduler", "replyRejection", "hoverAt", "cadenceMs", "computeProtocol", "SessionCore", "neighborBoxes", "createWorkerSession", "plainLoad", "startComputeFrame"],
+    "compute-session.js": ["FrameScheduler", "replyRejection", "hoverAt", "cadenceMs", "computeProtocol", "SessionCore", "neighborBoxes", "createWorkerSession", "plainLoad", "startComputeFrame", "PushHoverController", "NoncePortBinder", "attachVideoFrameCounter"],
     "page-capture.js": [
       "pictureBox",
       "fractionIn",
@@ -62,10 +62,14 @@ describe("bundle purity", () => {
       "acceptComputeOut",
       "fromExtensionFrame",
       "postWithTransfer",
+      "PushHoverController",
+      "NoncePortBinder",
+      "attachVideoFrameCounter",
     ],
-    "host-content.js": ["startHostContent", "pagePolicy"],
-    "host-compute.js": ["startHostCompute", "createSettingsCore"],
+    "host-content.js": ["startHostContent", "pagePolicy", "PushHoverController", "NoncePortBinder", "attachVideoFrameCounter"],
+    "host-compute.js": ["startHostCompute", "createSettingsCore", "PushHoverController", "NoncePortBinder", "attachVideoFrameCounter"],
     "host-settings.js": ["createSettingsCore", "createSwitches", "compareVersions", "updateNotice", "allowedParentOrigin", "pagePolicy", "productConfigError"],
+    "layout.js": ["LayoutRegistration", "fitFrame", "MismatchMonitor"],
   };
   for (const [name, names] of Object.entries(entryExports)) {
     it(`${name} exports ${names.join(", ")}`, async () => {
@@ -91,11 +95,15 @@ describe("bundle purity", () => {
     });
   }
 
-  it("the WebAssembly-only build names only ONNX Runtime's WebAssembly-only files, and they are beside it", () => {
+  it("the default build ships only the single jsep pair, and the WebAssembly-only build names only ONNX Runtime's WebAssembly-only files", () => {
     const named = (name: string): string[] => [...new Set(readFileSync(dist(name), "utf-8").match(/ort-wasm-[a-z-]+(?:\.[a-z]+)*\.(?:wasm|mjs)/g) ?? [])].sort();
     for (const name of ["wasm/cardvision.js", "wasm/worker.js"]) expect(named(name), name).toEqual(["ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"]);
-    // The default build names the file with WebGPU in it, which this build exists to leave out.
-    expect(named("worker.js").some((n) => n.includes("jsep"))).toBe(true);
+    // The default build names ONLY the single jsep pair (WebGPU + CPU WASM), dropping duplicate plain/jspi/asyncify WASM files.
+    expect(named("worker.js")).toEqual(["ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm"]);
+    expect(readdirSync(dist(".")).filter((n) => n.startsWith("ort-wasm")).sort()).toEqual([
+      "ort-wasm-simd-threaded.jsep.mjs",
+      "ort-wasm-simd-threaded.jsep.wasm",
+    ]);
     const folder = readdirSync(dist("wasm")).sort();
     expect(folder.filter((n) => n.startsWith("ort-wasm"))).toEqual(["ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"]);
     // 25 MiB is Cloudflare Pages' documented limit for one file, the host this build was first made for.

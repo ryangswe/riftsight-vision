@@ -129,7 +129,7 @@ flowchart TD
 | Frame scheduler | `browser/src/frame-scheduler.ts#FrameScheduler`, `browser/src/frame-scheduler.ts#DRIVER_TICK_MS` | S-C1, S-C10, S-C11 |
 | Measured pacer | `browser/src/cadence.ts#MeasuredPacer`, `browser/src/cadence.ts#pacedIntervalMs`, `browser/src/cadence.ts#cadenceMs`, `browser/src/cadence.ts#activeAnalyzeIntervalMs`, `browser/src/cadence.ts#analyzeIntervalMs`, `browser/src/session-core.ts#SessionCore.applyCadence`, `browser/src/session-core.ts#SessionCore.staleBudgetMs` | S-P1, S-P4, S-P5 |
 | Worker session | `browser/src/worker-session.ts#createWorkerSession`, `browser/src/worker-session.ts#plainLoad` | S-A9 |
-| Worker host and pipeline | `browser/src/worker-host.ts#createWorkerHost`, `browser/src/pipeline.ts#Pipeline`, `browser/src/pipeline.ts#FrameAnalysis` | S-X1 |
+| Worker host and pipeline | `browser/src/worker-host.ts#createWorkerHost`, `browser/src/worker-host.ts#hoverCached`, `browser/src/worker-host.ts#ambientStep`, `browser/src/pipeline.ts#Pipeline`, `browser/src/pipeline.ts#Pipeline.hoverCached`, `browser/src/pipeline.ts#Pipeline.stepAmbientIdle`, `browser/src/pipeline.ts#Pipeline.setSpatial`, `browser/src/pipeline.ts#AmbientMode`, `browser/src/pipeline.ts#FrameAnalysis` | S-X1 |
 | Hover rule: card at a point | `browser/src/hover-at.ts#hoverAt`, `browser/src/hover-at.ts#hoverCardsOf`, `browser/src/hover-layer.ts#selectHoverLayer`, `browser/src/hover-layer.ts#resolveHover`, `browser/src/hover-layer.ts#HoverOutcome` | S-W1 |
 | Shown card and hold | `browser/src/session-core.ts#SessionCore.shown`, `browser/src/session-core.ts#SHOWN_HOLD`, `browser/src/session-core.ts#READING_HOLD`, `browser/src/session-core.ts#ShownHold` | S-W4, S-W6 |
 | Post shown card | `browser/src/compute-frame.ts#onShown`, `browser/src/compute-frame.ts#postShown`, `browser/src/session-core.ts#SessionCore.publishShown`, `browser/src/session-core.ts#steady` | S-W8 |
@@ -213,6 +213,38 @@ flowchart TD
 | The view adapter and its frame handle | `browser/src/host/view.ts#ViewAdapter`, `browser/src/host/view.ts#ViewFrame`, `browser/src/host/view.ts#ViewLayout`, `browser/src/host/view.ts#createViewFrame`, `browser/src/host/view.ts#viewFrameHandle`, `browser/src/host/view.ts#fromViewFrame` | S-A10, S-W1 |
 | The outline | `browser/src/host/outline.ts#outlineRect`, `browser/src/host/outline.ts#outlinePlace`, `browser/src/host/outline.ts#CardOutline` | S-F1, S-F3, S-F4 |
 | Compute realm: origin gate, preset and hold | `browser/src/host/compute.ts#startHostCompute`, `browser/src/host/compute.ts#STANDARD_PRESET`, `browser/src/host/compute.ts#GEOMETRIC_OPTIONS` | S-A3, S-H2 |
+
+### 1e. Push hover controller and lazy worker paths
+
+Products adopting the push-driven hover controller replace the cross-frame capture polling loop
+with one unified state machine over a nonce-bound private port. A presented video frame advances
+`frameId` (`attachVideoFrameCounter`), triggering a fresh `identify` request (Phase-1 focus-only
+recognition, optionally gated by 8x6 Tile-Max MAD static skip). Pointer moves over the same
+presented frame issue a zero-capture `hover-cached` query against the worker's cached frame and
+detector boxes (`Pipeline.hoverCached`). When `ambientMode` is `"recognized-idle"`, remaining
+off-pointer faces run incrementally in Phase-2 `ambient-step` slices (`Pipeline.stepAmbientIdle`)
+strictly after tooltip publication, preempted immediately by any trusted pointer move.
+
+```mermaid
+flowchart TD
+  NB["NoncePortBinder: one-shot private port bind"]
+  VF["attachVideoFrameCounter: presented frame id"]
+  PH["PushHoverController: authority, hold, cadence, ambient idle"]
+  WH["Worker host: frame, hover-cached, ambient-step"]
+  PL["Pipeline: focusOnly, hoverCached, stepAmbientIdle"]
+  NB --> PH
+  VF --> PH
+  PH -->|"identify / hover-cached / ambient-step"| WH
+  WH --> PL
+  PL -->|"Phase-1 tooltip, then optional Phase-2 ambient"| PH
+```
+
+| Element | Anchors | Spec |
+| --- | --- | --- |
+| Nonce-bound private port | `browser/src/push-hover.ts#NoncePortBinder` | S-B9 |
+| Video frame counter | `browser/src/push-hover.ts#attachVideoFrameCounter` | S-B5 |
+| Push hover state machine | `browser/src/push-hover.ts#PushHoverController`, `browser/src/push-hover.ts#DEFAULT_PUSH_LIMITS`, `browser/src/push-hover.ts#PushHoverController.onPointer`, `browser/src/push-hover.ts#PushHoverController.onVideoFrame`, `browser/src/push-hover.ts#PushHoverController.flushAmbientIdle`, `browser/src/push-hover.ts#PushHoverController.checkIdle` | S-A4, S-A9, S-B1, S-B2, S-B3, S-B4, S-B13, S-W4, S-W6 |
+| Worker lazy hover and ambient hooks | `browser/src/worker-host.ts#hoverCached`, `browser/src/worker-host.ts#ambientStep`, `browser/src/pipeline.ts#Pipeline.hoverCached`, `browser/src/pipeline.ts#Pipeline.stepAmbientIdle` | S-X1 |
 
 ## Layer 2: the decision points
 
@@ -618,6 +650,7 @@ is chosen and loaded, and a product's own tooltip, look and settings schema.
 - `browser/src/page-capture-entry.ts`
 - `browser/src/page-capture.ts`
 - `browser/src/pipeline.ts`
+- `browser/src/push-hover.ts`
 - `browser/src/session-core.ts`
 - `browser/src/session.ts`
 - `browser/src/video-events.ts`

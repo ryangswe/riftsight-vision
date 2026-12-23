@@ -23,6 +23,7 @@ from cardvision.evaluate import cli as evaluate_cli
 from cardvision.export import cli as export_cli
 from cardvision import fetch_weights as fetch_weights_cli
 from cardvision.geometric.commands import COMMANDS as GEOMETRIC_COMMANDS
+from cardvision.spatial.commands import COMMANDS as SPATIAL_COMMANDS
 from cardvision.import_catalog import cli as import_catalog_cli
 from cardvision.infer import cli as infer_cli
 from cardvision import next_step as next_cli
@@ -39,6 +40,7 @@ SUBCOMMANDS: dict[str, Subcommand] = {
     **COMPOSITE_COMMANDS,  # make-composites, fetch-textures
     **DATA_COMMANDS,  # validate-manifest, assign-roles, fetch, record-reachable
     **GEOMETRIC_COMMANDS,  # build-features, pack-features (the optional geometric stage)
+    **SPATIAL_COMMANDS,  # build-spatial (compact zero-OpenCV spatial.bin booster)
     **CDN_COMMANDS,  # cdn (publishing a release, its settings and card images to a host of your own)
     "check-catalog": (CHECK_CATALOG_SUMMARY, check_catalog_arguments, check_catalog_run),
     "calibrate": (calibrate_cli.SUMMARY, calibrate_cli.add_arguments, calibrate_cli.run),
@@ -61,7 +63,7 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Start here", ("next", "try", "import-catalog", "check-catalog", "check-bank-art", "build-bank", "infer", "build-release",
                     "verify-release", "convert-release", "fetch-weights")),
     ("Train", ("make-composites", "fetch-textures", "train-recognizer", "train-detector", "export")),
-    ("Measure", ("evaluate", "calibrate", "check-refresh", "build-features", "pack-features")),
+    ("Measure", ("evaluate", "calibrate", "check-refresh", "build-features", "pack-features", "build-spatial")),
     ("Data", ("validate-manifest", "fetch", "record-reachable", "assign-roles")),
     ("Maintain a product", ("refresh", "cdn")),
 )

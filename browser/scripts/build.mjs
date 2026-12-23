@@ -5,6 +5,8 @@
 //   dist/worker.js       the analysis worker a session starts (src/worker.ts)
 //   dist/remote-release.js  remote releases for an extension (src/remote/index.ts, experimental;
 //                        not part of the public API): no ONNX Runtime, no browser globals
+//   dist/layout.js       optional external-board layout registration (src/layout-entry.ts): split
+//                        out so hover-only products never load or vendor it
 //   dist/compute-session.js, dist/page-capture.js  experimental entries an extension vendors
 //                        (src/compute-session.ts, src/page-capture-entry.ts): no ONNX Runtime,
 //                        no WebAssembly, no OpenCV; test/bundle-purity.test.ts checks it
@@ -37,7 +39,7 @@
 // Run it with `npm run build`.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -57,6 +59,7 @@ mkdirSync(join(dist, "demo"), { recursive: true });
 const shared = { bundle: true, format: "esm", platform: "browser", target: "es2022", minify: true, sourcemap: false, logLevel: "warning", legalComments: "linked" };
 await build({ ...shared, entryPoints: { cardvision: join(root, "src/index.ts"), worker: join(root, "src/worker.ts") }, outdir: dist });
 await build({ ...shared, entryPoints: { "remote-release": join(root, "src/remote/index.ts") }, outdir: dist });
+await build({ ...shared, entryPoints: { layout: join(root, "src/layout-entry.ts") }, outdir: dist });
 await build({
   ...shared,
   entryPoints: { "compute-session": join(root, "src/compute-session.ts"), "page-capture": join(root, "src/page-capture-entry.ts") },
@@ -98,8 +101,11 @@ for (const name of ["index.html", "score.html", "theme.css", "demo.css"]) copyFi
 writeFileSync(join(dist, NOTICES_NAME), noticesFor(root));
 
 // The package's entry point sits in its dist folder, beside the WebAssembly files.
+// Copy ONLY the ONNX Runtime files the built default worker actually names (single jsep pair).
+const ortNamed = (folder) => [...new Set(readFileSync(join(folder, "worker.js"), "utf-8").match(/ort-wasm-[a-z-]+(?:\.[a-z]+)*\.(?:wasm|mjs)/g) ?? [])];
 const ortDist = dirname(createRequire(import.meta.url).resolve("onnxruntime-web"));
-const wasm = readdirSync(ortDist).filter((name) => /^ort-wasm-.*\.(wasm|mjs)$/.test(name));
+const wasm = ortNamed(dist);
+if (wasm.length === 0) throw new Error("dist/worker.js should name its ONNX Runtime files, but names none");
 for (const name of wasm) copyFileSync(join(ortDist, name), join(dist, name));
 
 // The WebAssembly-only runtime: the public API and the worker again, in their own folder, with the
@@ -107,9 +113,8 @@ for (const name of wasm) copyFileSync(join(ortDist, name), join(dist, name));
 // change (scripts/runtime-hashes.mjs). The ONNX Runtime files the default worker loads must not be among them.
 const wasmDist = join(dist, "wasm");
 await build({ ...shared, entryPoints: { cardvision: join(root, "src/index.ts"), worker: join(root, "src/worker.ts") }, outdir: wasmDist, plugins: pluginsFor("wasm") });
-const ortNamed = (folder) => [...new Set(readFileSync(join(folder, "worker.js"), "utf-8").match(/ort-wasm-[a-z-]+(?:\.[a-z]+)*\.(?:wasm|mjs)/g) ?? [])];
 const wasmOrt = ortNamed(wasmDist);
-const overlap = wasmOrt.filter((name) => ortNamed(dist).includes(name));
+const overlap = wasmOrt.filter((name) => wasm.includes(name));
 if (wasmOrt.length === 0 || overlap.length > 0) throw new Error(`dist/wasm/worker.js should name its own ONNX Runtime file, but names ${wasmOrt.join(", ") || "none"}`);
 for (const name of wasmOrt) copyFileSync(join(ortDist, name), join(wasmDist, name));
 
@@ -150,6 +155,7 @@ if (opencvMissing.length === 0) for (const name of opencvFiles) copyFileSync(joi
   }
   const shims = {
     cardvision: "index",
+    layout: "layout-entry",
     "compute-session": "compute-session",
     "page-capture": "page-capture-entry",
     "remote-release": "remote/index",

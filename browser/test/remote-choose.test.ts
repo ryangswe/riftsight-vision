@@ -19,7 +19,7 @@ const DOC = docOf(ID, files);
 const BUNDLED = docOf(BUNDLED_ID, { ...files, "bank.json": enc('{"old":1}'), "catalog.json": enc('{"cards":[]}') });
 const pointer = { id: ID, path: `vision/releases/${ID}/release.json`, sha256: hex(DOC), minimumExtensionVersion: "0.3.0" };
 
-function setup(over: { field?: unknown; routes?: Record<string, () => Response>; stored?: Record<string, unknown> } = {}) {
+function setup(over: { field?: unknown; releases?: unknown; running?: string; routes?: Record<string, () => Response>; stored?: Record<string, unknown> } = {}) {
   const data: Record<string, unknown> = { ...(over.stored ?? {}) };
   const calls: string[] = [];
   const routes: Record<string, () => Response> = {
@@ -36,7 +36,8 @@ function setup(over: { field?: unknown; routes?: Record<string, () => Response>;
       remove: async (k: string) => void delete data[k],
     },
     readReleaseField: async () => ("field" in over ? over.field : pointer),
-    running: "0.3.0",
+    ...("releases" in over ? { readReleasesField: async () => over.releases } : {}),
+    running: over.running ?? "0.3.0",
     now: () => 0,
     bundled: { kind: "load" as const, releaseUrl: "ext://release/release.json", wasmPaths: "ext://runtime/" },
     buildCardTable: (c: unknown) => buildCardTable(c),
@@ -110,5 +111,17 @@ describe("chooseRelease", () => {
     expect(decisionLine("ExampleGame", { source: "remote", reason: "ok", pointer: ID, reused: 2, downloaded: 10, ms: 5 }, BUNDLED_ID)).toBe(
       `[ExampleGame] release source=remote reason=ok pointer=${ID} bundled=${BUNDLED_ID} reused=2/5 downloaded=10 ms=5`,
     );
+  });
+
+  it("selects a matching entry from readReleasesField when present, falling back to readReleaseField", async () => {
+    const v2 = { ...pointer, minimumExtensionVersion: "0.5.0" };
+    const tMatch = setup({ field: null, releases: [v2], running: "0.5.2" });
+    const chosen = await chooseRelease(tMatch.deps, hooks);
+    expect(chosen.source).toBe("remote");
+
+    const tFallback = setup({ field: pointer, releases: [{ ...pointer, id: "1111111111111111", path: "vision/releases/1111111111111111/release.json", minimumExtensionVersion: "0.9.0" }], running: "0.4.0" });
+    const fb = await chooseRelease(tFallback.deps, hooks);
+    expect(fb.source).toBe("remote");
+    if (fb.source === "remote") expect(fb.pointer.id).toBe(ID);
   });
 });

@@ -6,7 +6,7 @@
 
 import type { WorkerRequest } from "../messages.js";
 import type { CardTable } from "./card-table.js";
-import { clearStaleSkip, decide, parsePointer, readSkip, type SkipStorage, writeSkip } from "./pointer.js";
+import { clearStaleSkip, decide, parsePointer, parsePointers, readSkip, type SkipStorage, writeSkip } from "./pointer.js";
 import type { ReleasePointer } from "./pointer.js";
 import { loadRemoteRelease, type RemoteLoadDeps } from "./remote-load.js";
 
@@ -53,6 +53,10 @@ export interface ChooseDeps extends Omit<RemoteLoadDeps, "onDownloading"> {
   storage: SkipStorage;
   /** The settings in effect: their `release` field as written. */
   readReleaseField(): Promise<unknown>;
+  /** Optional version-targeted `releases[]` field from the settings in effect. When provided,
+   *  `parsePointers` picks the highest matching `minimumExtensionVersion` for `running` and
+   *  falls back to `readReleaseField()`. */
+  readReleasesField?(): Promise<unknown>;
   /** The running extension's version. */
   running: string;
   now(): number;
@@ -73,7 +77,10 @@ async function bundledId(deps: ChooseDeps): Promise<string> {
 export async function chooseRelease(deps: ChooseDeps, hooks: { onDownloading(): void }): Promise<RemoteReleaseChoice> {
   const t0 = deps.now();
   const ms = (): number => Math.round(deps.now() - t0);
-  const field = parsePointer(await deps.readReleaseField());
+  const releaseRaw = await deps.readReleaseField();
+  const field = deps.readReleasesField
+    ? parsePointers({ release: releaseRaw, releases: await deps.readReleasesField() }, deps.running)
+    : parsePointer(releaseRaw);
   const skip = await clearStaleSkip(deps.storage, field, await readSkip(deps.storage, Date.now()));
   const d = decide({ field, running: deps.running, bundledId: await bundledId(deps), skip });
   if (d.source === "bundled") return { source: "bundled", reason: d.reason, pointer: d.pointer, downloaded: 0, ms: ms() };

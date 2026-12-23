@@ -638,3 +638,72 @@ describe("a compute frame on a worker host", () => {
     expect(f.frame.core!.status().geometric).toMatchObject({ state: "ready" });
   });
 });
+
+describe("worker host focusOnly, hover-cached, and ambient-step hooks", () => {
+  it("supports focusOnly, tracks:false, hover-cached, and ambient-step over WorkerRequest", async () => {
+    const box2 = { aabb: { x: 110, y: 10, width: 60, height: 84 }, rect: rectOf({ x: 110, y: 10, width: 60, height: 84 }), score: 0.88, cls: 0 };
+    const matrix = new Float32Array(9);
+    for (let r = 0; r < 3; r++) matrix[r * 3 + r] = 1;
+    let detectorCalls = 0;
+    const pipeline = new Pipeline({
+      detector: { lastTimings: null, propose: async () => { detectorCalls += 1; return [box, box2]; } } as unknown as FrameDetector,
+      embedder: { embedBatch: async (_d: Float32Array, n: number) => { const out = new Float32Array(n * 3); for (let i = 0; i < n; i++) out.set([0.7, 0.1, 0.1], i * 3); return out; } },
+      bank: { ids: ["A", "B", "C"], matrix, dim: 3, version: 1, model: "fake", preprocessing: "full128", tau: null },
+      names: new Map([["A", "Alder"], ["B", "Birch"], ["C", "Cedar"]]),
+      accept: { tau: 0.62, delta: 0.05, rotationRetry: true },
+      now: () => 0,
+      minCropPx: 1,
+    });
+    const replies: WorkerReply[] = [];
+    const h = createWorkerHost<FakeDevice>({
+      post: (reply) => replies.push(reply),
+      loadRelease: async () => loadedRelease(pipeline),
+      wasmPaths: "/",
+      voteDevice: async () => null,
+      openStage: async () => { throw new Error("unused"); },
+      releaseDevice: () => {},
+      readBitmap: () => FRAME,
+    });
+    await h.handle({ kind: "load", releaseUrl: "https://x/release.json" });
+
+    // Before first frame, hover-cached reports no-cached-frame cleanly.
+    await h.handle({ kind: "hover-cached", videoTimeSec: 0, envelope: { requestId: 0, mediaTimeSec: 0, generation: 0, videoKey: "v" }, focus: { x: 30, y: 30 } });
+    expect((replies.at(-1) as FrameResult).error).toBe("no-cached-frame");
+
+    // Frame with ambientMode: "recognized-idle" and tracks: false embeds only focused box (box 0), leaving 1 pending ambient face.
+    await h.handle({
+      kind: "frame",
+      bitmap: { width: 200, height: 150, close() {} } as ImageBitmap,
+      videoTimeSec: 1,
+      envelope: { requestId: 1, mediaTimeSec: 1, generation: 0, videoKey: "v" },
+      focus: { x: 30, y: 30 },
+      ambientMode: "recognized-idle",
+      tracks: false,
+      tileMadThreshold: 3,
+    });
+    const r1 = replies.at(-1) as FrameResult;
+    expect(r1.error).toBeUndefined();
+    expect(detectorCalls).toBe(1);
+    expect(r1.analysis!.embeddings).toBe(1);
+    expect(r1.analysis!.pendingAmbient).toBe(1);
+    expect(r1.analysis!.tracks).toEqual({ shown: false, cards: [] });
+
+    // Zero-detector hover-cached switches to box 1 without running detector again.
+    await h.handle({
+      kind: "hover-cached",
+      videoTimeSec: 1,
+      envelope: { requestId: 2, mediaTimeSec: 1, generation: 0, videoKey: "v" },
+      focus: { x: 130, y: 30 },
+      tracks: false,
+    });
+    const r2 = replies.at(-1) as FrameResult;
+    expect(detectorCalls).toBe(1);
+    expect(r2.analysis!.staticSkipped).toBe(true);
+    expect(r2.analysis!.boxes[1]!.face!.cardId).toBe("A");
+    expect(r2.analysis!.pendingAmbient).toBeUndefined();
+
+    // No pending ambient faces remain -> ambient-step answers cleanly with error "no-pending-ambient".
+    await h.handle({ kind: "ambient-step", videoTimeSec: 1, envelope: { requestId: 3, mediaTimeSec: 1, generation: 0, videoKey: "v" } });
+    expect((replies.at(-1) as FrameResult).error).toBe("no-pending-ambient");
+  });
+});

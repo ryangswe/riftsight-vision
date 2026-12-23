@@ -14,8 +14,8 @@ These are the public surface: changed only as [versioning](#versioning) and
   `check-catalog`, `check-bank-art`, `build-bank`, `infer`, `build-release`, `verify-release`,
   `convert-release`, `make-composites`, `fetch-textures`, `train-recognizer`, `train-detector`,
   `export`, `evaluate`, `calibrate`, `check-refresh`, `build-features`, `pack-features`,
-  `validate-manifest`, `fetch`, `record-reachable` and `assign-roles`. `cdn` and `refresh` are
-  [experimental](#experimental) and not part of this promise. Report text meant for
+  `validate-manifest`, `fetch`, `record-reachable` and `assign-roles`. `cdn`, `refresh` and
+  `build-spatial` are [experimental](#experimental) and not part of this promise. Report text meant for
   people may be reworded; the object `next --json` prints keeps its fields and ids, and changes
   its `schemaVersion` when its shape changes.
 - **The files a release is made of:**
@@ -80,6 +80,8 @@ a minor release** (0.X.0), not only at 1.0. The changelog names each change.
   ([cdn.md](cdn.md)).
 - **`cardvision refresh`**, its steps and flags, and the rule schema `refresh-rule/1`
   ([refresh-rule-template.md](refresh-rule-template.md)).
+- **`cardvision build-spatial`**, the binary spatial-patch index (`spatial.bin`, magic `CVSPAT\0\x01`),
+  and the browser `SpatialStage` / `parseSpatialIndex` / `Pipeline.setSpatial` API.
 
 A product vendors the session modules, the remote-release module and the Node tools with the
 runtime ([extension.md](extension.md#the-maintenance-kit)), so a version it has vendored keeps

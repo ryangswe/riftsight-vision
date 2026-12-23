@@ -22,41 +22,57 @@ HEX64_RE = re.compile(r"[0-9a-f]{64}")
 DATA_PATH = re.compile(r"^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.json$")
 
 
-def release_pointer_problems(product: CdnConfig, rel: object) -> list[str]:
-    """The config's `release` field (schema 1, additive). The extension ignores a malformed one
-    (and loads its bundled release); refused here so that it is never published."""
+def release_pointer_problems(product: CdnConfig, rel: object, label: str = "release") -> list[str]:
+    """A release pointer field (`release` or an entry of `releases[]`, schema 1, additive). The
+    extension ignores a malformed one (and loads its bundled release); refused here so that it is
+    never published."""
     if rel is None:
         return []
     if not isinstance(rel, dict):
-        return ["config: release must be an object or null"]
+        return [f"config: {label} must be an object or null"]
     prefix = product.releases_prefix
     errs = []
     rid = rel.get("id")
     if not isinstance(rid, str) or not RELEASE_ID.match(rid):
-        errs.append("config: release.id must be 16 lowercase hex digits")
+        errs.append(f"config: {label}.id must be 16 lowercase hex digits")
     elif rel.get("path") != f"{prefix}{rid}/release.json":
-        errs.append(f"config: release.path must be exactly {prefix}{rid}/release.json")
+        errs.append(f"config: {label}.path must be exactly {prefix}{rid}/release.json")
     if not isinstance(rel.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", rel["sha256"]):
-        errs.append("config: release.sha256 must be 64 lowercase hex digits")
+        errs.append(f"config: {label}.sha256 must be 64 lowercase hex digits")
     if not isinstance(rel.get("minimumExtensionVersion"), str) or not VERSION_RE.match(rel["minimumExtensionVersion"]):
-        errs.append("config: release.minimumExtensionVersion is required, x.y.z")
+        errs.append(f"config: {label}.minimumExtensionVersion is required, x.y.z")
     if "maximumExtensionVersion" in rel and (not isinstance(rel["maximumExtensionVersion"], str) or not VERSION_RE.match(rel["maximumExtensionVersion"])):
-        errs.append("config: release.maximumExtensionVersion must be x.y.z (or left out)")
+        errs.append(f"config: {label}.maximumExtensionVersion must be x.y.z (or left out)")
     if not product.geometric:
         if "geometric" in rel:
-            errs.append("config: release.geometric is another product's field; this product has no geometric stage "
+            errs.append(f"config: {label}.geometric is another product's field; this product has no geometric stage "
                         "(cdn.config.json geometric: false)")
         return errs
     geo = rel.get("geometric")
     if geo is not None:
         if not isinstance(geo, dict):
-            errs.append("config: release.geometric must be an object (or left out)")
+            errs.append(f"config: {label}.geometric must be an object (or left out)")
         else:
             if isinstance(rid, str) and geo.get("path") != f"{prefix}{rid}/geometric.json":
-                errs.append(f"config: release.geometric.path must be exactly {prefix}{rid}/geometric.json")
+                errs.append(f"config: {label}.geometric.path must be exactly {prefix}{rid}/geometric.json")
             for k in ("sha256", "manifestSha256"):
                 if not isinstance(geo.get(k), str) or not re.fullmatch(r"[0-9a-f]{64}", geo[k]):
-                    errs.append(f"config: release.geometric.{k} must be 64 lowercase hex digits")
+                    errs.append(f"config: {label}.geometric.{k} must be 64 lowercase hex digits")
+    return errs
+
+
+def releases_pointers_problems(product: CdnConfig, rels: object) -> list[str]:
+    """Optional version-targeted `releases` array of release pointers."""
+    if rels is None:
+        return []
+    if not isinstance(rels, list):
+        return ["config: releases must be an array or null"]
+    errs: list[str] = []
+    for i, entry in enumerate(rels):
+        if not isinstance(entry, dict):
+            errs.append(f"config: releases[{i}] must be an object")
+        else:
+            errs += release_pointer_problems(product, entry, label=f"releases[{i}]")
     return errs
 
 
@@ -140,6 +156,7 @@ def validate_config(product: CdnConfig, cfg: object, public_base: Optional[str],
             if not re.fullmatch(r"[0-9a-f]{64}", named["sha256"]):
                 errs.append(f"config: {kind.name}.sha256 must be 64 lowercase hex digits")
     errs += release_pointer_problems(product, cfg.get("release"))
+    errs += releases_pointers_problems(product, cfg.get("releases"))
     return errs
 
 

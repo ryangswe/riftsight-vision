@@ -113,3 +113,20 @@ def test_a_release_with_a_binary_bank_whose_bytes_changed_is_refused(converted, 
     doc["bank"].update({"sha256": sha256_hex(body + b"\x00\x00"), "bytes": len(body) + 2})
     errors = R.release_errors(R.with_id(doc), broken)
     assert any(error.startswith("bank: the binary bank holds") for error in errors)
+
+
+def test_convert_release_fp16_verifies_and_compresses_weights(setup, release, tmp_path, capsys):  # noqa: F811
+    import onnx
+
+    out = tmp_path / "fp16"
+    assert cli.main(["convert-release", str(release / "release.json"), "--out", str(out), "--fp16"]) == 0
+    printed = capsys.readouterr().out
+    doc = R.verify_release(out / "release.json")
+    assert doc["id"] == R.release_id(doc) and f"-> release {doc['id']}" in printed
+    for name in ("detector.onnx", "recognizer.onnx"):
+        model = onnx.load(str(out / name))
+        onnx.checker.check_model(model)
+        assert (out / name).stat().st_size <= (release / name).stat().st_size
+    code, after, err = run(capsys, str(setup.image), "--release", str(out / "release.json"))
+    assert code == 0, err
+    assert any(box.get("name") for frame in after for box in frame["boxes"])

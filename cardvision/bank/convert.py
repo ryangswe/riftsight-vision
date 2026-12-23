@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import json
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -62,12 +63,29 @@ def _out_folder(out: Path) -> bool:
     return False
 
 
-def convert_release(release: str | Path, out: str | Path) -> Conversion:
+def _fp16_model_bytes(source: Path) -> bytes:
+    """Convert an ONNX model's float32 weight initializers to fp16 with Cast->fp32 nodes."""
+    try:
+        from cardvision.export.onnx_tools import fp16_weights
+    except ImportError as error:
+        raise ReleaseError(f"fp16 conversion requires the onnx package: {error}") from None
+    with tempfile.TemporaryDirectory(prefix="cardvision-fp16-") as tmp:
+        dest = Path(tmp) / source.name
+        try:
+            fp16_weights(source, dest)
+        except ImportError as error:
+            raise ReleaseError(f"fp16 conversion requires the onnx package: {error}") from None
+        return dest.read_bytes()
+
+
+def convert_release(release: str | Path, out: str | Path, *, fp16: bool = False) -> Conversion:
     """Write the converted form of the release document ``release`` into the folder ``out``.
 
     The release must pass ``verify_release``, and ``out`` must not exist or be empty. The new
-    release document gets the source document's file name. Raises ``ReleaseError`` naming
-    every problem; then nothing is left in ``out``.
+    release document gets the source document's file name. With ``fp16=True``, detector and
+    recognizer ONNX weights are also stored in half precision (``Cast``-folded to float32 at
+    session load, ~48% smaller, compatible with existing banks and runtimes). Raises
+    ``ReleaseError`` naming every problem; then nothing is left in ``out``.
     """
     release, out = Path(release), Path(out)
     doc = verify_release(release)
@@ -85,7 +103,10 @@ def convert_release(release: str | Path, out: str | Path) -> Conversion:
 
     for label in ("detector", "recognizer"):
         path = doc[label]["path"]
-        files[path] = (root / path).read_bytes()
+        if fp16:
+            seal(new[label], path, _fp16_model_bytes(root / path))
+        else:
+            files[path] = (root / path).read_bytes()
 
     bank_path = doc["bank"]["path"]
     bank_body = (root / bank_path).read_bytes()

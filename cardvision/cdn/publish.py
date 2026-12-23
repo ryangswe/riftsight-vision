@@ -249,6 +249,8 @@ def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional
             problems.append(f"its release block differs from the live one (both name release {mine})")
         else:
             problems.append(f"it names release {mine}, but the live file names {theirs}")
+    if check_release and live.get("releases") != cfg.get("releases"):
+        problems.append("its releases list differs from the live one")
     published = {d.kind.name: d.entry for d in data_files}
     declared = [k.name for k in product.data_files]
     # A live data-file entry this cdn.config.json does not declare: the checkout is behind the product.
@@ -692,7 +694,8 @@ def plan_or_publish(product: CdnConfig, args, t: Target, s3=None, get: Optional[
         # Read once for every check below, so they all judge the same live file.
         live_cfg = read_live_config(product, t.public_base, get) if config is not None else None
         # A pointer only ever moves to a folder that verifies live (this covers rollbacks too).
-        rel = json.loads(config).get("release") if config is not None else None
+        cfg_doc = json.loads(config) if config is not None else None
+        rel = cfg_doc.get("release") if cfg_doc is not None else None
         if rel:
             get = get or product_get(product)
             live_rel = (live_cfg[1] or {}).get("release")
@@ -703,6 +706,21 @@ def plan_or_publish(product: CdnConfig, args, t: Target, s3=None, get: Optional[
             problem = release_index_gate(product, s3, t.bucket, rel, live_rel, log=log)
             if problem:
                 raise Refused(problem + "; nothing written")
+        rels = cfg_doc.get("releases") if cfg_doc is not None else None
+        if isinstance(rels, list) and rels:
+            get = get or product_get(product)
+            live_rels = (live_cfg[1] or {}).get("releases")
+            live_list = live_rels if isinstance(live_rels, list) else []
+            for entry in rels:
+                if entry in live_list or entry == rel:
+                    continue
+                problem = (pointer_check or (lambda base, r: pointer_gate(product, base, r, get=get, live_release=None)))(t.public_base, entry)
+                if problem:
+                    raise Refused(problem + "; nothing written")
+                s3 = s3 or r2_client(t)
+                problem = release_index_gate(product, s3, t.bucket, entry, None, log=log)
+                if problem:
+                    raise Refused(problem + "; nothing written")
         problem = data_file_gate(product, t.public_base, config, data_files, get=get)
         if problem:
             raise Refused(problem + "; nothing written")

@@ -368,6 +368,9 @@ def _convert_release_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("release", type=Path, metavar="RELEASE", help="the release document to convert")
     parser.add_argument("--out", required=True, type=Path,
                         help="the folder to write the converted release to; it must not exist or must be empty")
+    parser.add_argument("--fp16", action="store_true",
+                        help="also store detector and recognizer ONNX weights as float16 (~48% smaller, "
+                             "Cast-folded to float32 at load; requires the onnx package)")
 
 
 def _convert_release(args: argparse.Namespace) -> int:
@@ -375,7 +378,7 @@ def _convert_release(args: argparse.Namespace) -> int:
     from cardvision.bank.release import ReleaseError
 
     try:
-        done = convert_release(args.release, args.out)
+        done = convert_release(args.release, args.out, fp16=args.fp16)
     except ReleaseError as error:
         return _fail("convert-release", error.errors)
     except (OSError, ValueError) as error:

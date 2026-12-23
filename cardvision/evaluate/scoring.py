@@ -70,8 +70,9 @@ def _event_labels(names):
 
 def source_of(config: Configuration, row: Row) -> dict[str, str]:
     """The row's source type, as a keyword for the pipeline, when the configuration has a
-    geometric stage (whose ``gate.sources`` reads it); nothing otherwise."""
-    return {"source_type": row.source_type} if config.pipeline.recognizer.geometric is not None else {}
+    geometric or spatial stage (whose ``gate.sources`` reads it); nothing otherwise."""
+    rec = config.pipeline.recognizer
+    return {"source_type": row.source_type} if (rec.geometric is not None or rec.spatial is not None) else {}
 
 
 def run_hover(rows: Sequence[Row], frames: FrameStore | str | Path, config: Configuration, account: Account,

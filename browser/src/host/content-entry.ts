@@ -4,6 +4,24 @@
 
 export type { ClientBox } from "../capture.js";
 export type { FractionBox, ShownCard } from "../compute-messages.js";
+export type { AmbientMode } from "../pipeline.js";
+export {
+  type AmbientCard,
+  attachVideoFrameCounter,
+  DEFAULT_PUSH_LIMITS,
+  NoncePortBinder,
+  type PrivatePort,
+  type PushBox,
+  type PushControllerDeps,
+  type PushControllerState,
+  type PushHoldMode,
+  type PushHoverCard,
+  PushHoverController,
+  type PushLimits,
+  type PushWorkerReq,
+  type PushWorkerRes,
+  type VideoFrameSource,
+} from "../push-hover.js";
 export { HIDE_DELAY_MS, type HostContent, type HostContentEnv, startHostContent } from "./content.js";
 export { pagePolicy } from "./site-policy.js";
 export type { KeyValueStorage, StorageChanges } from "./settings-core.js";
