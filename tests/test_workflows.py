@@ -635,6 +635,7 @@ def test_publish_npm_runs_only_by_hand_uses_oidc_and_verifies_install():
     installed = text.split("\n  installed:\n", 1)[1]
     assert "    needs: [build, npm]\n" in installed
     assert "    permissions:\n      contents: read\n" in installed
+    assert "--prefer-online --cache \"/tmp/fresh-npm-cache-${attempt}\"" in installed
     for forbidden in ("id-token", "environment:", "secrets.", "contents: write"):
         assert forbidden not in installed
 
