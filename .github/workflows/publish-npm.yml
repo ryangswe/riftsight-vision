@@ -5,8 +5,8 @@
 # file on this repository, and the `npm` job runs in the protected `npm` environment requiring
 # a maintainer's approval on `v*` tags.
 #
-# It runs only by dispatch (Actions -> Publish npm -> Run workflow); publishing a GitHub release
-# uploads nothing automatically.
+# It runs only by dispatch, by hand (Actions -> Publish npm -> Run workflow) or started by
+# release.yml; publishing a GitHub release uploads nothing automatically.
 #
 # - Target `dry-run` (the default) packs `@cardvision/core`, runs the isolated consumer
 #   TypeScript and Node ESM smoke test, and uploads the staged package artifact. Nothing reaches
