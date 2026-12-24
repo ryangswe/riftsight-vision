@@ -18,14 +18,22 @@ import { DEFAULT_ALLOWLIST_BOOST } from "../src/recognizer.js";
 import type { NormalizedRect } from "../src/scanner.js";
 import {
   buildFrameInspection,
+  clampStageTransform,
+  containedMediaRect,
   type FrameInspection,
   frameInspectionToJson,
   type InspectedBox,
   inspectedBoxToJson,
+  type LabelDensity,
+  labelForBox,
+  MAX_STAGE_ZOOM,
+  MIN_STAGE_ZOOM,
   parseAllowlistText,
   parseExcludeRectsText,
   pickBoxAtPoint,
   reconstructModelInputRgba,
+  type StageTransform,
+  zoomAroundPoint,
 } from "./inspector-core.js";
 import {
   addressRequest,
@@ -61,6 +69,8 @@ const showDroppedToggle = byId<HTMLInputElement>("show-dropped");
 const showExcludesToggle = byId<HTMLInputElement>("show-excludes");
 const rotatedOutlinesToggle = byId<HTMLInputElement>("rotated-outlines");
 const boardGraphToggle = byId<HTMLInputElement>("board-graph-enabled");
+const hoverPreviewToggle = byId<HTMLInputElement>("hover-preview-enabled");
+const labelDensitySelect = byId<HTMLSelectElement>("label-density");
 
 const stateEl = byId<HTMLSpanElement>("state");
 const stateMark = byId<HTMLSpanElement>("state-mark");
@@ -68,6 +78,7 @@ const stateText = byId<HTMLSpanElement>("state-text");
 const statusNote = byId<HTMLSpanElement>("status-note");
 const errorBanner = byId<HTMLParagraphElement>("error-banner");
 
+const workbenchEl = byId<HTMLElement>("workbench");
 const stageEl = byId<HTMLDivElement>("stage");
 const dropzoneEl = byId<HTMLDivElement>("dropzone");
 const mediaFileInput = byId<HTMLInputElement>("media-file");
@@ -75,6 +86,11 @@ const pictureEl = byId<HTMLDivElement>("picture");
 const videoEl = byId<HTMLVideoElement>("video");
 const imageEl = byId<HTMLImageElement>("image");
 const overlayCanvas = byId<HTMLCanvasElement>("inspect-canvas");
+const hoverPreviewEl = byId<HTMLDivElement>("hover-preview");
+const hoverPreviewImg = byId<HTMLImageElement>("hover-preview-img");
+const hoverPreviewTitle = byId<HTMLDivElement>("hover-preview-title");
+const hoverPreviewBadges = byId<HTMLDivElement>("hover-preview-badges");
+const hoverPreviewStats = byId<HTMLDivElement>("hover-preview-stats");
 
 const playbackBar = byId<HTMLDivElement>("playback-bar");
 const playBtn = byId<HTMLButtonElement>("btn-play");
@@ -83,6 +99,12 @@ const stepFwdBtn = byId<HTMLButtonElement>("btn-step-fwd");
 const analyzeBtn = byId<HTMLButtonElement>("btn-analyze");
 const liveWrap = byId<HTMLLabelElement>("live-wrap");
 const liveToggle = byId<HTMLInputElement>("live-analyze");
+const reuseCropsToggle = byId<HTMLInputElement>("reuse-crops");
+const viewToolbarEl = byId<HTMLDivElement>("view-toolbar");
+const zoomOutBtn = byId<HTMLButtonElement>("btn-zoom-out");
+const zoomResetBtn = byId<HTMLButtonElement>("btn-zoom-reset");
+const zoomInBtn = byId<HTMLButtonElement>("btn-zoom-in");
+const dockSideBtn = byId<HTMLButtonElement>("btn-dock-side");
 const changeMediaBtn = byId<HTMLButtonElement>("btn-change-media");
 const timeReadout = byId<HTMLSpanElement>("time-readout");
 const metricsStrip = byId<HTMLDListElement>("metrics-strip");
@@ -150,9 +172,13 @@ let lastBoardStep: BoardStepResult | null = null;
 const boardGraph = new BoardGraph();
 let lastExcludeRects: NormalizedRect[] = [];
 let selectedIndex: number | null = null;
+let hoveredIndex: number | null = null;
 let activeFilter: FilterKind = "all";
 let analyzing = false;
 let liveTimer: number | null = null;
+let lastUsedCropCache = false;
+let stageTransform: StageTransform = { zoom: 1, panX: 0, panY: 0 };
+let dragState: { pointerId: number; startX: number; startY: number; origPanX: number; origPanY: number; moved: boolean } | null = null;
 
 // Track last live-region message so VoiceOver announces repeated copies (Modern Web Guidance).
 let lastCopiedMessage = "";
@@ -234,27 +260,36 @@ function currentAcceptRule(): { tau: number; delta: number } {
   };
 }
 
-function buildAnalyzeOptions(): { opts: AnalyzeOptions; excludeRects: NormalizedRect[]; error: string | null } {
+function buildAnalyzeOptions(mode: "fresh" | "incremental"): {
+  opts: AnalyzeOptions;
+  excludeRects: NormalizedRect[];
+  usedCropCache: boolean;
+  error: string | null;
+} {
   const allowParsed = parseAllowlistText(allowlistInput.value);
-  if (allowParsed.error) return { opts: {}, excludeRects: [], error: allowParsed.error };
+  if (allowParsed.error) return { opts: {}, excludeRects: [], usedCropCache: false, error: allowParsed.error };
   const excludeParsed = parseExcludeRectsText(excludesInput.value);
-  if (excludeParsed.error) return { opts: {}, excludeRects: [], error: excludeParsed.error };
+  if (excludeParsed.error) return { opts: {}, excludeRects: [], usedCropCache: false, error: excludeParsed.error };
 
-  const mode = allowlistModeSelect.value;
+  const allowMode = allowlistModeSelect.value;
   const boost = Number(allowlistBoostInput.value);
   const overlap = Number(excludeOverlapInput.value);
   const topK = Math.max(1, Math.min(20, Math.floor(Number(topKInput.value) || 5)));
+  const useCache = mode === "incremental" && reuseCropsToggle.checked;
+  const isLivePlaying = useCache && liveToggle.checked && mediaKind === "video" && !videoEl.paused;
 
   const opts: AnalyzeOptions = {
     topK,
     includeDroppedBoxes: true,
     rotatedOutlines: rotatedOutlinesToggle.checked,
     tracks: tracksEnabledToggle.checked,
+    ...(useCache ? { reuseCropDiff: true } : {}),
+    ...(isLivePlaying ? { tileMadThreshold: 2.5 } : {}),
   };
 
-  if (mode !== "off" && allowParsed.ids.length > 0) {
+  if (allowMode !== "off" && allowParsed.ids.length > 0) {
     opts.allowlist = allowParsed.ids;
-    opts.allowlistMode = mode === "filter" ? "filter" : "boost";
+    opts.allowlistMode = allowMode === "filter" ? "filter" : "boost";
     opts.expandIdentityGroups = expandIdentitiesToggle.checked;
     if (opts.allowlistMode === "boost") {
       opts.allowlistBoost = Number.isFinite(boost) && boost >= 0 ? boost : DEFAULT_ALLOWLIST_BOOST;
@@ -264,7 +299,7 @@ function buildAnalyzeOptions(): { opts: AnalyzeOptions; excludeRects: Normalized
     opts.excludeRects = excludeParsed.rects;
     opts.excludeOverlap = Number.isFinite(overlap) && overlap > 0 && overlap <= 1 ? overlap : 0.5;
   }
-  return { opts, excludeRects: excludeParsed.rects, error: null };
+  return { opts, excludeRects: excludeParsed.rects, usedCropCache: useCache, error: null };
 }
 
 async function openRelease(releaseUrl: string, files?: Record<string, Blob>): Promise<void> {
@@ -355,9 +390,35 @@ function captureCurrentSource(): { frame: Frame; tSec: number } | null {
   return { frame, tSec };
 }
 
-async function runAnalysisOnFrame(frame: Frame, tSec: number): Promise<void> {
+function applyStageTransform(next: StageTransform): void {
+  const vw = stageEl.clientWidth;
+  const vh = stageEl.clientHeight;
+  stageTransform = clampStageTransform(next, vw, vh);
+  const z = stageTransform.zoom;
+  pictureEl.style.transform =
+    z > 1 ? `translate(${stageTransform.panX.toFixed(1)}px, ${stageTransform.panY.toFixed(1)}px) scale(${z})` : "";
+  stageEl.dataset.zoomed = z > 1 ? "true" : "false";
+  zoomResetBtn.textContent = `${Math.round(z * 100)}%`;
+  renderOverlay();
+  renderHoverPreview();
+}
+
+function stepStageZoom(factor: number): void {
+  const vw = stageEl.clientWidth;
+  const vh = stageEl.clientHeight;
+  applyStageTransform(zoomAroundPoint(stageTransform, stageTransform.zoom * factor, vw / 2, vh / 2, vw, vh));
+}
+
+function toggleDockSideLayout(): void {
+  const isSide = workbenchEl.dataset.layout === "side";
+  workbenchEl.dataset.layout = isSide ? "wide" : "side";
+  dockSideBtn.setAttribute("aria-pressed", isSide ? "false" : "true");
+  requestAnimationFrame(() => applyStageTransform(stageTransform));
+}
+
+async function runAnalysisOnFrame(frame: Frame, tSec: number, mode: "fresh" | "incremental" = "incremental"): Promise<void> {
   if (!loaded || analyzing) return;
-  const built = buildAnalyzeOptions();
+  const built = buildAnalyzeOptions(mode);
   tuningError.textContent = built.error ?? "";
   tuningError.hidden = built.error === null;
   if (built.error !== null) return;
@@ -368,6 +429,7 @@ async function runAnalysisOnFrame(frame: Frame, tSec: number): Promise<void> {
     lastFrame = frame;
     lastFrameTimeSec = tSec;
     lastAnalysis = analysis;
+    lastUsedCropCache = built.usedCropCache;
     lastExcludeRects = built.excludeRects;
     lastBoardStep = boardGraphToggle.checked ? boardGraph.step(tSec, observationsFromAnalysis(analysis), frame) : null;
     rebuildInspectionAndRender();
@@ -378,20 +440,20 @@ async function runAnalysisOnFrame(frame: Frame, tSec: number): Promise<void> {
   }
 }
 
-async function analyzeCurrentFrame(): Promise<void> {
+async function analyzeCurrentFrame(mode: "fresh" | "incremental" = "incremental"): Promise<void> {
   const captured = captureCurrentSource();
   if (!captured) return;
-  await runAnalysisOnFrame(captured.frame, captured.tSec);
+  await runAnalysisOnFrame(captured.frame, captured.tSec, mode);
 }
 
 async function reanalyzeFrozenFrame(): Promise<void> {
   if (!lastFrame) {
-    await analyzeCurrentFrame();
+    await analyzeCurrentFrame("fresh");
     return;
   }
   loaded?.pipeline.reset();
   boardGraph.reset();
-  await runAnalysisOnFrame(lastFrame, lastFrameTimeSec);
+  await runAnalysisOnFrame(lastFrame, lastFrameTimeSec, "fresh");
 }
 
 function rebuildInspectionAndRender(): void {
@@ -407,8 +469,12 @@ function rebuildInspectionAndRender(): void {
   } else if (selectedIndex === null && lastInspection.boxes.length > 0) {
     selectedIndex = 0;
   }
+  if (hoveredIndex !== null && hoveredIndex >= lastInspection.boxes.length) {
+    hoveredIndex = null;
+  }
   renderMetrics();
   renderOverlay();
+  renderHoverPreview();
   renderBoxesTable();
   renderSelectedDetail();
   updateTimeReadout();
@@ -433,6 +499,11 @@ function renderMetrics(): void {
   metricsStrip.hidden = false;
   const s = lastInspection.summary;
   const t = lastInspection.timings;
+  const embLabel = lastInspection.staticSkipped
+    ? `${lastInspection.embeddings} (static)`
+    : lastUsedCropCache
+      ? `${lastInspection.embeddings} (cached)`
+      : String(lastInspection.embeddings);
   const items: Array<[string, string]> = [
     ["Raw Boxes", String(s.totalRaw)],
     ["Named", String(s.named)],
@@ -441,7 +512,7 @@ function renderMetrics(): void {
     ["Detector", `${t.detectorMs.toFixed(1)} ms`],
     ["Recognizer", `${t.recognizeMs.toFixed(1)} ms`],
     ["Total", `${t.analyzeMs.toFixed(1)} ms`],
-    ["Embeddings", String(lastInspection.embeddings)],
+    ["Embeddings", embLabel],
   ];
   if (t.spatialMs !== undefined) items.push(["Spatial", `${t.spatialMs.toFixed(1)} ms`]);
   if (t.geometricMs !== undefined) items.push(["Geometric", `${t.geometricMs.toFixed(1)} ms`]);
@@ -472,10 +543,12 @@ function colorForBox(item: InspectedBox): { stroke: string; fill: string; dash: 
 }
 
 function renderOverlay(): void {
-  const rect = overlayCanvas.getBoundingClientRect();
+  const baseW = pictureEl.clientWidth || overlayCanvas.clientWidth;
+  const baseH = pictureEl.clientHeight || overlayCanvas.clientHeight;
   const dpr = Math.max(1, window.devicePixelRatio || 1);
-  const w = Math.max(1, Math.round(rect.width * dpr));
-  const h = Math.max(1, Math.round(rect.height * dpr));
+  const renderScale = Math.min(dpr * Math.min(stageTransform.zoom, 2.5), 4);
+  const w = Math.max(1, Math.round(baseW * renderScale));
+  const h = Math.max(1, Math.round(baseH * renderScale));
   if (overlayCanvas.width !== w || overlayCanvas.height !== h) {
     overlayCanvas.width = w;
     overlayCanvas.height = h;
@@ -488,45 +561,62 @@ function renderOverlay(): void {
   const fw = lastInspection.frame.width;
   const fh = lastInspection.frame.height;
   if (!(fw > 0 && fh > 0)) return;
-  const sx = w / fw;
-  const sy = h / fh;
+  const content = containedMediaRect(w, h, fw, fh);
+  const sx = content.width / fw;
+  const sy = content.height / fh;
+  // Scale stroke & label sizes inversely with zoom so zoomed inspection stays razor-sharp without giant labels.
+  const uiScale = renderScale / Math.max(1, stageTransform.zoom);
+  const density = (labelDensitySelect.value as LabelDensity) || "compact";
 
   // Draw normalized excludeRects first so cards stay legible above them.
   if (showExcludesToggle.checked && lastExcludeRects.length > 0) {
     ctx.save();
     ctx.strokeStyle = "#f472b6";
     ctx.fillStyle = "rgba(244, 114, 182, 0.14)";
-    ctx.lineWidth = 1.5 * dpr;
-    ctx.setLineDash([8 * dpr, 5 * dpr]);
+    ctx.lineWidth = 1.5 * uiScale;
+    ctx.setLineDash([8 * uiScale, 5 * uiScale]);
     for (const r of lastExcludeRects) {
-      const rx = r.x * w;
-      const ry = r.y * h;
-      const rw = r.width * w;
-      const rh = r.height * h;
+      const rx = content.x + r.x * content.width;
+      const ry = content.y + r.y * content.height;
+      const rw = r.width * content.width;
+      const rh = r.height * content.height;
       ctx.fillRect(rx, ry, rw, rh);
       ctx.strokeRect(rx, ry, rw, rh);
     }
     ctx.restore();
   }
 
+  // Draw regular boxes first, then hovered box, then selected box last so active labels are never obscured.
+  const order: number[] = [];
   for (let i = 0; i < lastInspection.boxes.length; i++) {
-    const item = lastInspection.boxes[i]!;
-    if (item.sourceKind === "active" && !showRawToggle.checked && i !== selectedIndex) continue;
-    if (item.sourceKind === "dropped" && !showDroppedToggle.checked && i !== selectedIndex) continue;
+    if (i !== hoveredIndex && i !== selectedIndex) order.push(i);
+  }
+  if (hoveredIndex !== null && hoveredIndex !== selectedIndex && hoveredIndex < lastInspection.boxes.length) {
+    order.push(hoveredIndex);
+  }
+  if (selectedIndex !== null && selectedIndex < lastInspection.boxes.length) {
+    order.push(selectedIndex);
+  }
 
+  for (const i of order) {
+    const item = lastInspection.boxes[i]!;
     const isSelected = i === selectedIndex;
+    const isHovered = i === hoveredIndex;
+    if (item.sourceKind === "active" && !showRawToggle.checked && !isSelected && !isHovered) continue;
+    if (item.sourceKind === "dropped" && !showDroppedToggle.checked && !isSelected && !isHovered) continue;
+
     const style = colorForBox(item);
     const [bx, by, bw, bh] = item.box;
-    const x = bx * sx;
-    const y = by * sy;
+    const x = content.x + bx * sx;
+    const y = content.y + by * sy;
     const rw = bw * sx;
     const rh = bh * sy;
 
     ctx.save();
-    ctx.strokeStyle = isSelected ? "#c4b5fd" : style.stroke;
-    ctx.fillStyle = isSelected ? "rgba(167, 139, 250, 0.18)" : style.fill;
-    ctx.lineWidth = (isSelected ? 3 : 1.75) * dpr;
-    ctx.setLineDash(style.dash.map((v) => v * dpr));
+    ctx.strokeStyle = isSelected ? "#c4b5fd" : isHovered ? "#f8fafc" : style.stroke;
+    ctx.fillStyle = isSelected ? "rgba(167, 139, 250, 0.20)" : isHovered ? "rgba(248, 250, 252, 0.12)" : style.fill;
+    ctx.lineWidth = (isSelected ? 3 : isHovered ? 2.5 : 1.75) * uiScale;
+    ctx.setLineDash(style.dash.map((v) => v * uiScale));
     ctx.fillRect(x, y, rw, rh);
     ctx.strokeRect(x, y, rw, rh);
 
@@ -536,31 +626,112 @@ function renderOverlay(): void {
       ctx.translate(x + rw / 2, y + rh / 2);
       ctx.rotate((item.rotationDeg * Math.PI) / 180);
       ctx.strokeStyle = "#a78bfa";
-      ctx.lineWidth = 1.5 * dpr;
-      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.lineWidth = 1.5 * uiScale;
+      ctx.setLineDash([4 * uiScale, 3 * uiScale]);
       ctx.strokeRect(-rw * 0.44, -rh * 0.44, rw * 0.88, rh * 0.88);
       ctx.restore();
     }
 
-    // Crisp corner tag: #N + detector score + short name/reason
-    ctx.setLineDash([]);
-    const tag =
-      item.reason === "accepted" && item.name
-        ? `#${item.index} ${item.name}`
-        : `#${item.index} ${item.reason} (${item.detectorScore.toFixed(2)})`;
-    const fontSize = Math.round(11 * dpr);
-    ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-    const padX = 4 * dpr;
-    const textW = Math.min(ctx.measureText(tag).width + padX * 2, Math.max(rw, 160 * dpr));
-    const tagH = Math.round(16 * dpr);
-    const tagY = y >= tagH ? y - tagH : y;
-    ctx.fillStyle = isSelected ? "#4c1d95" : "rgba(7, 10, 16, 0.86)";
-    ctx.fillRect(x, tagY, textW, tagH);
-    ctx.fillStyle = isSelected ? "#ffffff" : style.stroke;
-    ctx.textBaseline = "middle";
-    ctx.fillText(tag, x + padX, tagY + tagH / 2, textW - padX * 2);
+    const tag = labelForBox(item, density, { isSelected, isHovered });
+    if (tag !== null) {
+      ctx.setLineDash([]);
+      const fontSize = Math.max(9, Math.round(11 * uiScale));
+      ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      const padX = 4 * uiScale;
+      const maxTagW = isSelected || isHovered ? Math.max(rw, 260 * uiScale) : Math.max(rw, 160 * uiScale);
+      const textW = Math.min(ctx.measureText(tag).width + padX * 2, maxTagW);
+      const tagH = Math.round(16 * uiScale);
+      const tagX = Math.max(content.x, Math.min(x, content.x + content.width - textW));
+      const tagY = y >= content.y + tagH ? y - tagH : y;
+      ctx.fillStyle = isSelected ? "#4c1d95" : isHovered ? "rgba(15, 23, 42, 0.96)" : "rgba(7, 10, 16, 0.86)";
+      ctx.fillRect(tagX, tagY, textW, tagH);
+      ctx.fillStyle = isSelected ? "#ffffff" : isHovered ? "#f8fafc" : style.stroke;
+      ctx.textBaseline = "middle";
+      ctx.fillText(tag, tagX + padX, tagY + tagH / 2, textW - padX * 2);
+    }
     ctx.restore();
   }
+}
+
+function renderHoverPreview(): void {
+  if (!hoverPreviewToggle.checked || !lastInspection || hoveredIndex === null || dragState?.moved) {
+    hoverPreviewEl.hidden = true;
+    return;
+  }
+  const item = lastInspection.boxes[hoveredIndex];
+  if (!item) {
+    hoverPreviewEl.hidden = true;
+    return;
+  }
+
+  const refId = item.cardId ?? item.topId;
+  const refUrl = artUrlFor(refId);
+  if (refUrl) {
+    hoverPreviewImg.hidden = false;
+    if (hoverPreviewImg.src !== refUrl) hoverPreviewImg.src = refUrl;
+  } else {
+    hoverPreviewImg.hidden = true;
+    hoverPreviewImg.removeAttribute("src");
+  }
+
+  const heading = item.name ?? (item.topName ? `Nearest: ${item.topName}` : item.className);
+  hoverPreviewTitle.textContent = `#${item.index} · ${heading}`;
+
+  const badges: Array<{ text: string; tone: "ok" | "warn" | "err" | "accent" }> = [
+    { text: item.reason, tone: toneForReason(item.reason) },
+  ];
+  if (refId) badges.push({ text: refId, tone: "accent" });
+  if (boardGraphToggle.checked && item.trackState !== "OFF") {
+    badges.push({
+      text: item.trackState,
+      tone: item.trackState === "VISIBLE" || item.trackState === "CONFIRMED" ? "ok" : "warn",
+    });
+  }
+  hoverPreviewBadges.replaceChildren(
+    ...badges.map((b) => {
+      const span = document.createElement("span");
+      span.className = "badge";
+      span.dataset.tone = b.tone;
+      span.textContent = b.text;
+      return span;
+    }),
+  );
+
+  const parts: string[] = [];
+  if (item.similarity !== null) parts.push(`sim ${item.similarity.toFixed(3)}`);
+  if (item.margin !== null) parts.push(`Δ ${item.margin.toFixed(3)}`);
+  parts.push(`det ${item.detectorScore.toFixed(2)}`);
+  if (item.look !== null) parts.push(`${item.look * 90}°`);
+  if (item.stage) parts.push(item.stage.kind);
+  hoverPreviewStats.textContent = parts.join(" · ");
+
+  hoverPreviewEl.hidden = false;
+
+  // Position cleanly beside the hovered box inside #stage (flipping left if near right edge).
+  const stageRect = stageEl.getBoundingClientRect();
+  const canvasRect = overlayCanvas.getBoundingClientRect();
+  const fw = lastInspection.frame.width;
+  const fh = lastInspection.frame.height;
+  if (!(stageRect.width > 0 && stageRect.height > 0 && canvasRect.width > 0 && canvasRect.height > 0 && fw > 0 && fh > 0)) {
+    return;
+  }
+  const content = containedMediaRect(canvasRect.width, canvasRect.height, fw, fh);
+  const [bx, by, bw, bh] = item.box;
+  const boxLeft = canvasRect.left - stageRect.left + content.x + (bx / fw) * content.width;
+  const boxTop = canvasRect.top - stageRect.top + content.y + (by / fh) * content.height;
+  const boxRight = boxLeft + (bw / fw) * content.width;
+  const boxCenterY = boxTop + ((bh / fh) * content.height) / 2;
+
+  const previewW = hoverPreviewEl.offsetWidth || 224;
+  const previewH = hoverPreviewEl.offsetHeight || 340;
+  const gap = 12;
+  let left = boxRight + gap;
+  if (left + previewW > stageRect.width - 8) {
+    left = boxLeft - previewW - gap;
+  }
+  left = Math.max(8, Math.min(left, stageRect.width - previewW - 8));
+  const top = Math.max(8, Math.min(boxCenterY - previewH / 2, stageRect.height - previewH - 8));
+  hoverPreviewEl.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
 }
 
 function toneForReason(reason: InspectedBox["reason"]): "ok" | "warn" | "err" | "accent" {
@@ -852,8 +1023,11 @@ function openMediaBlob(blob: Blob, name: string): void {
   lastAnalysis = null;
   lastInspection = null;
   lastBoardStep = null;
+  loaded?.pipeline.reset();
   boardGraph.reset();
   selectedIndex = null;
+  hoveredIndex = null;
+  applyStageTransform({ zoom: 1, panX: 0, panY: 0 });
 
   stageEl.dataset.holds = "file";
   dropzoneEl.hidden = true;
@@ -875,7 +1049,7 @@ function openMediaBlob(blob: Blob, name: string): void {
         videoEl.pause();
         playBtn.textContent = "Play";
         updateTimeReadout();
-        void analyzeCurrentFrame();
+        void analyzeCurrentFrame("fresh");
       },
       { once: true },
     );
@@ -888,7 +1062,7 @@ function openMediaBlob(blob: Blob, name: string): void {
       () => {
         pictureEl.style.setProperty("--ratio", String(imageEl.naturalWidth / Math.max(1, imageEl.naturalHeight)));
         updateTimeReadout();
-        void analyzeCurrentFrame();
+        void analyzeCurrentFrame("fresh");
       },
       { once: true },
     );
@@ -898,17 +1072,27 @@ function openMediaBlob(blob: Blob, name: string): void {
 
 function stopLiveLoop(): void {
   if (liveTimer !== null) {
-    window.clearInterval(liveTimer);
+    window.clearTimeout(liveTimer);
     liveTimer = null;
   }
+}
+
+function scheduleNextLiveTick(): void {
+  stopLiveLoop();
+  if (!(liveToggle.checked && mediaKind === "video" && !videoEl.paused)) return;
+  liveTimer = window.setTimeout(() => {
+    liveTimer = null;
+    if (!(liveToggle.checked && mediaKind === "video" && !videoEl.paused)) return;
+    void analyzeCurrentFrame("incremental").finally(() => {
+      scheduleNextLiveTick();
+    });
+  }, 60);
 }
 
 function syncLiveLoop(): void {
   stopLiveLoop();
   if (liveToggle.checked && mediaKind === "video" && !videoEl.paused) {
-    liveTimer = window.setInterval(() => {
-      if (!analyzing && !videoEl.paused) void analyzeCurrentFrame();
-    }, 250);
+    scheduleNextLiveTick();
   }
 }
 
@@ -918,8 +1102,17 @@ loadReleaseBtn.addEventListener("click", () => {
   const url = releaseUrlInput.value.trim();
   if (url) void openRelease(url);
 });
+releaseUrlInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.isComposing) {
+    const url = releaseUrlInput.value.trim();
+    if (url) void openRelease(url);
+  }
+});
 
 loadSpatialBtn.addEventListener("click", () => void attachSpatial());
+spatialUrlInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.isComposing) void attachSpatial();
+});
 
 async function handleReleaseFolder(): Promise<void> {
   const files = pickedFiles(releaseFolderInput.files ?? []);
@@ -1016,9 +1209,49 @@ stepFwdBtn.addEventListener("click", () => {
   videoEl.currentTime = Math.min(maxT, videoEl.currentTime + STEP_SEC);
 });
 
-analyzeBtn.addEventListener("click", () => void analyzeCurrentFrame());
+analyzeBtn.addEventListener("click", () => void analyzeCurrentFrame("fresh"));
 reanalyzeBtn.addEventListener("click", () => void reanalyzeFrozenFrame());
 liveToggle.addEventListener("change", syncLiveLoop);
+reuseCropsToggle.addEventListener("change", () => {
+  if (!reuseCropsToggle.checked) loaded?.pipeline.reset();
+});
+
+zoomInBtn.addEventListener("click", () => stepStageZoom(1.35));
+zoomOutBtn.addEventListener("click", () => stepStageZoom(1 / 1.35));
+zoomResetBtn.addEventListener("click", () => applyStageTransform({ zoom: 1, panX: 0, panY: 0 }));
+dockSideBtn.addEventListener("click", toggleDockSideLayout);
+labelDensitySelect.addEventListener("change", renderOverlay);
+hoverPreviewToggle.addEventListener("change", renderHoverPreview);
+
+// Roving-tabindex fallback for browsers without native `focusgroup` (Modern Web Guidance toolbar pattern).
+if (!("focusGroup" in HTMLElement.prototype)) {
+  const items = Array.from(viewToolbarEl.querySelectorAll<HTMLButtonElement>("button"));
+  items.forEach((b, i) => {
+    b.tabIndex = i === 0 ? 0 : -1;
+  });
+  viewToolbarEl.addEventListener("focusin", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target && items.includes(target as HTMLButtonElement)) {
+      items.forEach((b) => {
+        b.tabIndex = b === target ? 0 : -1;
+      });
+    }
+  });
+  viewToolbarEl.addEventListener("keydown", (e) => {
+    const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (idx < 0) return;
+    const rtl = getComputedStyle(viewToolbarEl).direction === "rtl";
+    let next: number | null = null;
+    if (e.key === "ArrowRight") next = (idx + (rtl ? -1 : 1) + items.length) % items.length;
+    else if (e.key === "ArrowLeft") next = (idx + (rtl ? 1 : -1) + items.length) % items.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    if (next !== null) {
+      e.preventDefault();
+      items[next]!.focus();
+    }
+  });
+}
 
 for (const toggle of [showRawToggle, showDroppedToggle, showExcludesToggle]) {
   toggle.addEventListener("change", renderOverlay);
@@ -1040,14 +1273,140 @@ resetAcceptBtn.addEventListener("click", () => {
   rebuildInspectionAndRender();
 });
 
-overlayCanvas.addEventListener("click", (e) => {
-  if (!lastInspection) return;
+function boxHitAtClientPoint(clientX: number, clientY: number): number | null {
+  if (!lastInspection) return null;
   const rect = overlayCanvas.getBoundingClientRect();
-  if (!(rect.width > 0 && rect.height > 0)) return;
-  const fx = ((e.clientX - rect.left) / rect.width) * lastInspection.frame.width;
-  const fy = ((e.clientY - rect.top) / rect.height) * lastInspection.frame.height;
-  const hit = pickBoxAtPoint(lastInspection.boxes, fx, fy);
+  const fw = lastInspection.frame.width;
+  const fh = lastInspection.frame.height;
+  if (!(rect.width > 0 && rect.height > 0 && fw > 0 && fh > 0)) return null;
+  const content = containedMediaRect(rect.width, rect.height, fw, fh);
+  if (!(content.width > 0 && content.height > 0)) return null;
+  const fx = ((clientX - rect.left - content.x) / content.width) * fw;
+  const fy = ((clientY - rect.top - content.y) / content.height) * fh;
+  if (fx < 0 || fy < 0 || fx > fw || fy > fh) return null;
+  return pickBoxAtPoint(lastInspection.boxes, fx, fy);
+}
+
+overlayCanvas.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0 || stageTransform.zoom <= MIN_STAGE_ZOOM) return;
+  dragState = {
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    origPanX: stageTransform.panX,
+    origPanY: stageTransform.panY,
+    moved: false,
+  };
+  overlayCanvas.setPointerCapture(e.pointerId);
+});
+
+overlayCanvas.addEventListener("pointermove", (e) => {
+  if (dragState && dragState.pointerId === e.pointerId) {
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    if (!dragState.moved && Math.hypot(dx, dy) >= 5) {
+      dragState.moved = true;
+      stageEl.dataset.dragging = "true";
+    }
+    if (dragState.moved) {
+      applyStageTransform({
+        zoom: stageTransform.zoom,
+        panX: dragState.origPanX + dx,
+        panY: dragState.origPanY + dy,
+      });
+    }
+    return;
+  }
+  const hit = boxHitAtClientPoint(e.clientX, e.clientY);
+  if (hit !== hoveredIndex) {
+    hoveredIndex = hit;
+    renderOverlay();
+    renderHoverPreview();
+  }
+});
+
+overlayCanvas.addEventListener("pointerup", (e) => {
+  if (dragState && dragState.pointerId === e.pointerId) {
+    const wasDrag = dragState.moved;
+    dragState = null;
+    delete stageEl.dataset.dragging;
+    if (overlayCanvas.hasPointerCapture(e.pointerId)) overlayCanvas.releasePointerCapture(e.pointerId);
+    if (wasDrag) {
+      renderHoverPreview();
+      return;
+    }
+  }
+  if (e.button !== 0) return;
+  const hit = boxHitAtClientPoint(e.clientX, e.clientY);
   if (hit !== null) selectBox(hit);
+});
+
+overlayCanvas.addEventListener("pointercancel", (e) => {
+  if (dragState && dragState.pointerId === e.pointerId) {
+    dragState = null;
+    delete stageEl.dataset.dragging;
+    renderHoverPreview();
+  }
+});
+
+overlayCanvas.addEventListener("pointerleave", () => {
+  if (hoveredIndex !== null) {
+    hoveredIndex = null;
+    renderOverlay();
+    renderHoverPreview();
+  }
+});
+
+overlayCanvas.addEventListener("dblclick", (e) => {
+  const rect = stageEl.getBoundingClientRect();
+  if (!(rect.width > 0 && rect.height > 0)) return;
+  if (stageTransform.zoom > 1.05) {
+    applyStageTransform({ zoom: 1, panX: 0, panY: 0 });
+  } else {
+    applyStageTransform(zoomAroundPoint(stageTransform, 2.25, e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height));
+  }
+});
+
+stageEl.addEventListener(
+  "wheel",
+  (e) => {
+    if (mediaKind === null) return;
+    if (!(e.ctrlKey || e.metaKey || stageTransform.zoom > 1)) return;
+    e.preventDefault();
+    const rect = stageEl.getBoundingClientRect();
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    const target = Math.max(MIN_STAGE_ZOOM, Math.min(MAX_STAGE_ZOOM, stageTransform.zoom * factor));
+    applyStageTransform(zoomAroundPoint(stageTransform, target, e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height));
+  },
+  { passive: false },
+);
+
+window.addEventListener("keydown", (e) => {
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement | null)?.isContentEditable) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "+" || e.key === "=") {
+    e.preventDefault();
+    stepStageZoom(1.35);
+  } else if (e.key === "-") {
+    e.preventDefault();
+    stepStageZoom(1 / 1.35);
+  } else if (e.key === "0") {
+    e.preventDefault();
+    applyStageTransform({ zoom: 1, panX: 0, panY: 0 });
+  } else if (e.key === "d" || e.key === "D") {
+    e.preventDefault();
+    toggleDockSideLayout();
+  } else if (e.key === "[" && mediaKind === "video") {
+    e.preventDefault();
+    stepBackBtn.click();
+  } else if (e.key === "]" && mediaKind === "video") {
+    e.preventDefault();
+    stepFwdBtn.click();
+  } else if (e.key === " " && mediaKind === "video" && tag !== "BUTTON") {
+    e.preventDefault();
+    playBtn.click();
+  }
 });
 
 for (const btn of filterButtons) {
@@ -1068,7 +1427,7 @@ copyFrameBtn.addEventListener("click", () => {
   void copyJson(frameInspectionToJson(lastInspection), copyFrameStatus);
 });
 
-window.addEventListener("resize", renderOverlay);
+window.addEventListener("resize", () => applyStageTransform(stageTransform));
 
 // --- Startup: auto-detect demo-server.mjs config -----------------------------
 async function init(): Promise<void> {

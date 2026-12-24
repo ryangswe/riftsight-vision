@@ -50,6 +50,15 @@
       <label class="check"><input id="show-excludes" type="checkbox" checked> Exclude rects</label>
       <label class="check"><input id="rotated-outlines" type="checkbox" checked> Rotated outlines</label>
       <label class="check"><input id="board-graph-enabled" type="checkbox"> Board memory (BoardGraph)</label>
+      <label class="check"><input id="hover-preview-enabled" type="checkbox" checked> Hover card</label>
+      <label class="inline-field">Labels
+        <select id="label-density" aria-label="Canvas box label density">
+          <option value="compact" selected>Compact (# + hover)</option>
+          <option value="all">All labels</option>
+          <option value="focus">Hover &amp; selected</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
     </div>
 
     <p class="status">
@@ -59,19 +68,27 @@
     <p id="error-banner" class="message problem" role="alert" hidden></p>
   </section>
 
-  <section class="workbench" aria-label="Frame stage and box inspector">
+  <section id="workbench" class="workbench" data-layout="wide" aria-label="Frame stage and box inspector">
     <div class="stage-col">
-      <div id="stage" class="inspect-stage" data-holds="drop">
+      <div id="stage" class="inspect-stage" data-holds="drop" data-zoomed="false">
         <div id="dropzone" class="dropzone">
           <p class="drop-title">Drop a video or screenshot to inspect</p>
           <input id="media-file" class="behind" type="file" accept="video/*,image/*">
           <label class="button primary" for="media-file">Choose video or image…</label>
-          <p class="quiet">Click any detected box on the frame to inspect its exact ONNX input crop and Top-5 bank matches.</p>
+          <p class="quiet">Hover any outline for a live card preview, or click a box to inspect its exact ONNX crop and Top-5 matches.</p>
         </div>
         <div id="picture" class="inspect-picture" hidden>
           <video id="video" muted playsinline hidden></video>
           <img id="image" alt="Inspected frame source" hidden>
           <canvas id="inspect-canvas"></canvas>
+        </div>
+        <div id="hover-preview" class="hover-preview" aria-hidden="true" hidden>
+          <img id="hover-preview-img" class="hover-preview-img" alt="" hidden>
+          <div class="hover-preview-meta">
+            <div id="hover-preview-title" class="hover-preview-title"></div>
+            <div id="hover-preview-badges" class="badge-row"></div>
+            <div id="hover-preview-stats" class="hover-preview-stats"></div>
+          </div>
         </div>
       </div>
 
@@ -81,6 +98,17 @@
         <button id="btn-step-fwd" class="button small" type="button" hidden>+0.2s</button>
         <button id="btn-analyze" class="button small" type="button">Analyze frame</button>
         <label id="live-wrap" class="check" hidden><input id="live-analyze" type="checkbox"> Live while playing</label>
+        <label id="reuse-crops-wrap" class="check" title="Reuse unchanged 16×16 card crops via CropDiffCache during playback and stepping (Analyze frame always runs a fresh full pass)."><input id="reuse-crops" type="checkbox" checked> Fast live (reuse unchanged crops)</label>
+        <span class="sep" aria-hidden="true"></span>
+        <div id="view-toolbar" class="stage-view-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Stage view controls" aria-controls="stage">
+          <div role="group" aria-label="Zoom">
+            <button id="btn-zoom-out" class="button small" type="button" aria-label="Zoom out" title="Zoom out (−)">−</button>
+            <button id="btn-zoom-reset" class="button small mono" type="button" aria-label="Reset zoom to 100%" title="Reset zoom (0)">100%</button>
+            <button id="btn-zoom-in" class="button small" type="button" aria-label="Zoom in" title="Zoom in (+)">+</button>
+          </div>
+          <span role="separator" aria-orientation="vertical" class="sep"></span>
+          <button id="btn-dock-side" class="button small" type="button" aria-pressed="false" title="Dock selected-box inspector beside the stage (D)">Dock right</button>
+        </div>
         <button id="btn-change-media" class="button small" type="button">Change file</button>
         <span id="time-readout" class="time-readout"></span>
       </div>
@@ -90,10 +118,10 @@
 
     <aside class="detail-panel" aria-label="Selected detection inspector">
       <div id="detail-empty" class="detail-empty">
-        Analyze a frame and click a box on the canvas (or a row in the table below) to inspect its exact ONNX input crop, Top-5 bank matches, boost delta, spatial score, and rejection reason.
+        Analyze a frame and hover or click a box on the canvas (or a row in the table below) to inspect its exact ONNX input crop, Top-5 bank matches, boost delta, spatial score, and rejection reason.
       </div>
 
-      <div id="detail-body" hidden>
+      <div id="detail-body" class="detail-body" hidden>
         <div class="detail-header">
           <div class="detail-title">
             <h2 id="sel-title">#1 — Card</h2>
@@ -105,59 +133,64 @@
           </div>
         </div>
 
-        <div class="crop-grid" aria-label="Crop pixel comparison">
-          <figure class="crop-card">
-            <canvas id="crop-raw" width="128" height="128"></canvas>
-            <figcaption id="crop-raw-caption">Raw crop</figcaption>
-          </figure>
-          <figure class="crop-card">
-            <canvas id="crop-onnx" width="128" height="128"></canvas>
-            <figcaption id="crop-onnx-caption">ONNX input</figcaption>
-          </figure>
-          <figure id="crop-ref-card" class="crop-card" hidden>
-            <img id="crop-ref-img" alt="Reference card art">
-            <figcaption id="crop-ref-caption">Top match art</figcaption>
-          </figure>
+        <div class="detail-columns">
+          <div class="detail-col-visual">
+            <div class="crop-grid" aria-label="Crop pixel comparison">
+              <figure class="crop-card">
+                <canvas id="crop-raw" width="128" height="128"></canvas>
+                <figcaption id="crop-raw-caption">Raw crop</figcaption>
+              </figure>
+              <figure class="crop-card">
+                <canvas id="crop-onnx" width="128" height="128"></canvas>
+                <figcaption id="crop-onnx-caption">ONNX input</figcaption>
+              </figure>
+              <figure id="crop-ref-card" class="crop-card" hidden>
+                <img id="crop-ref-img" alt="Reference card art">
+                <figcaption id="crop-ref-caption">Top match art</figcaption>
+              </figure>
+            </div>
+            <dl id="sel-kv" class="kv-grid"></dl>
+          </div>
+
+          <div class="detail-col-tables">
+            <section id="sel-topk-section" class="sub-section">
+              <h3 id="sel-topk-heading">Top-5 bank matches</h3>
+              <div class="table-wrapper flat-table">
+                <table class="inspect-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="num">#</th>
+                      <th scope="col">Card</th>
+                      <th scope="col" class="num">Raw</th>
+                      <th scope="col" class="num">Boost</th>
+                      <th scope="col" class="num">Score</th>
+                      <th scope="col" class="num">Margin</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sel-topk-rows"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section id="sel-stage-section" class="sub-section" hidden>
+              <h3 id="sel-stage-heading">Verification stage</h3>
+              <p id="sel-stage-summary" class="quiet"></p>
+              <div class="table-wrapper flat-table">
+                <table class="inspect-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Card ID</th>
+                      <th scope="col" class="num">Cosine</th>
+                      <th scope="col" class="num">Evidence</th>
+                      <th scope="col" class="num">Fused</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sel-stage-rows"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
         </div>
-
-        <dl id="sel-kv" class="kv-grid"></dl>
-
-        <section id="sel-stage-section" class="sub-section" hidden>
-          <h3 id="sel-stage-heading">Verification stage</h3>
-          <p id="sel-stage-summary" class="quiet"></p>
-          <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sel-stage-heading">
-            <table class="inspect-table">
-              <thead>
-                <tr>
-                  <th scope="col">Card ID</th>
-                  <th scope="col" class="num">Cosine</th>
-                  <th scope="col" class="num">Evidence</th>
-                  <th scope="col" class="num">Fused</th>
-                </tr>
-              </thead>
-              <tbody id="sel-stage-rows"></tbody>
-            </table>
-          </div>
-        </section>
-
-        <section id="sel-topk-section" class="sub-section">
-          <h3 id="sel-topk-heading">Top-5 bank matches</h3>
-          <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sel-topk-heading">
-            <table class="inspect-table">
-              <thead>
-                <tr>
-                  <th scope="col" class="num">#</th>
-                  <th scope="col">Card</th>
-                  <th scope="col" class="num">Raw</th>
-                  <th scope="col" class="num">Boost</th>
-                  <th scope="col" class="num">Score</th>
-                  <th scope="col" class="num">Margin</th>
-                </tr>
-              </thead>
-              <tbody id="sel-topk-rows"></tbody>
-            </table>
-          </div>
-        </section>
       </div>
     </aside>
   </section>

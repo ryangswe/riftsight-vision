@@ -562,3 +562,90 @@ export function frameInspectionToJson(inspection: FrameInspection): Record<strin
     droppedBoxes: inspection.boxes.filter((b) => b.sourceKind === "dropped").map(inspectedBoxToJson),
   };
 }
+
+/** Label rendering mode for dense tabletop boards. */
+export type LabelDensity = "compact" | "all" | "focus" | "off";
+
+/** Stage viewport transform (zoom >= 1 with centered pixel pan offsets). */
+export interface StageTransform {
+  readonly zoom: number;
+  readonly panX: number;
+  readonly panY: number;
+}
+
+export const MIN_STAGE_ZOOM = 1;
+export const MAX_STAGE_ZOOM = 4;
+
+/** Clamp zoom to `[MIN_STAGE_ZOOM, MAX_STAGE_ZOOM]` and keep the frame within viewport bounds. */
+export function clampStageTransform(
+  transform: StageTransform,
+  viewportWidth: number,
+  viewportHeight: number,
+): StageTransform {
+  const rawZoom = Number.isFinite(transform.zoom) ? transform.zoom : 1;
+  const zoom = Math.max(MIN_STAGE_ZOOM, Math.min(MAX_STAGE_ZOOM, Math.round(rawZoom * 100) / 100));
+  if (zoom <= 1 || !(viewportWidth > 0 && viewportHeight > 0)) {
+    return { zoom: 1, panX: 0, panY: 0 };
+  }
+  const maxPanX = ((zoom - 1) * viewportWidth) / 2;
+  const maxPanY = ((zoom - 1) * viewportHeight) / 2;
+  const panX = Number.isFinite(transform.panX) ? Math.max(-maxPanX, Math.min(maxPanX, transform.panX)) : 0;
+  const panY = Number.isFinite(transform.panY) ? Math.max(-maxPanY, Math.min(maxPanY, transform.panY)) : 0;
+  return { zoom, panX, panY };
+}
+
+/** Compute the new stage transform that zooms to `targetZoom` while anchoring the point
+ *  `(pointerX, pointerY)` (in viewport-local pixels relative to top-left of the stage). */
+export function zoomAroundPoint(
+  current: StageTransform,
+  targetZoom: number,
+  pointerX: number,
+  pointerY: number,
+  viewportWidth: number,
+  viewportHeight: number,
+): StageTransform {
+  const clamped = clampStageTransform({ zoom: targetZoom, panX: current.panX, panY: current.panY }, viewportWidth, viewportHeight);
+  if (clamped.zoom <= 1 || !(viewportWidth > 0 && viewportHeight > 0)) {
+    return { zoom: 1, panX: 0, panY: 0 };
+  }
+  const curZoom = Math.max(MIN_STAGE_ZOOM, current.zoom);
+  const ratio = clamped.zoom / curZoom;
+  const dx = pointerX - viewportWidth / 2;
+  const dy = pointerY - viewportHeight / 2;
+  const panX = dx - (dx - current.panX) * ratio;
+  const panY = dy - (dy - current.panY) * ratio;
+  return clampStageTransform({ zoom: clamped.zoom, panX, panY }, viewportWidth, viewportHeight);
+}
+
+/** Compute the exact `object-fit: contain` rectangle of `(mediaW, mediaH)` inside `(containerW, containerH)`. */
+export function containedMediaRect(
+  containerW: number,
+  containerH: number,
+  mediaW: number,
+  mediaH: number,
+): { x: number; y: number; width: number; height: number } {
+  if (!(containerW > 0 && containerH > 0 && mediaW > 0 && mediaH > 0)) {
+    return { x: 0, y: 0, width: Math.max(0, containerW), height: Math.max(0, containerH) };
+  }
+  const scale = Math.min(containerW / mediaW, containerH / mediaH);
+  const width = mediaW * scale;
+  const height = mediaH * scale;
+  return { x: (containerW - width) / 2, y: (containerH - height) / 2, width, height };
+}
+
+/** Format the canvas tag text for a box under the chosen `LabelDensity` and focus state. */
+export function labelForBox(
+  item: InspectedBox,
+  density: LabelDensity,
+  state: { isSelected: boolean; isHovered: boolean },
+): string | null {
+  if (density === "off") return null;
+  const highlighted = state.isSelected || state.isHovered;
+  if (density === "focus" && !highlighted) return null;
+  if (density === "compact" && !highlighted) return `#${item.index}`;
+  if (item.reason === "accepted" && item.name) {
+    const sim = item.similarity !== null ? ` · ${item.similarity.toFixed(2)}` : "";
+    return highlighted ? `#${item.index} ${item.name}${sim}` : `#${item.index} ${item.name}`;
+  }
+  return `#${item.index} ${item.reason} (${item.detectorScore.toFixed(2)})`;
+}
