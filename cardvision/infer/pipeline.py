@@ -235,8 +235,9 @@ def _recognizer_input_size(recognizer: Any) -> int:
     session = getattr(recognizer, "session", None)
     if session is not None and hasattr(session, "get_inputs"):
         inputs = session.get_inputs()
-        if inputs and len(inputs[0].shape) == 4 and isinstance(inputs[0].shape[-1], int):
-            return int(inputs[0].shape[-1])
+        shape = getattr(inputs[0], "shape", None) if inputs else None
+        if isinstance(shape, (list, tuple)) and len(shape) == 4 and isinstance(shape[-1], int):
+            return int(shape[-1])
     return 224
 
 
@@ -475,11 +476,13 @@ class Pipeline:
         # detector outputs 4-corner quads).
         crops: dict[int, np.ndarray] = {}
         boxes: dict[int, Box] = {}
-        warp_size = _recognizer_input_size(self.recognizer)
+        warp_size: int | None = None
         for index, detection in enumerate(detections):
             if detection.cls == DETECTOR_FACE_CLASS:
                 boxes[index] = frame_box(detection, 1.0, 1.0, analysis_width, analysis_height)
                 if detection.quad is not None:
+                    if warp_size is None:
+                        warp_size = _recognizer_input_size(self.recognizer)
                     crops[index] = warp_quad_rgb(analyzed, detection.quad, out_size=warp_size, is_card=True)
                 else:
                     crops[index] = crop_truncated(analyzed, boxes[index])
