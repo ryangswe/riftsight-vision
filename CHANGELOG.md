@@ -9,6 +9,72 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-24
+
+Candidate-set restriction (`allowlist` and `topK`), debounced card-appearance scanning
+(`CardAppearanceScanner` and `scanVideo` / `cardvision infer --scan`), the standalone
+`@cardvision/core` browser entry with split `{ mjs, wasm }` `wasmPaths`, Browser Push Host v2
+(`startPushHostContent`, `startPushHostCompute`, `push-port`), conditional R2 / S3 `If-Match`
+index writes, and a unified zero-dependency JSON Schema validator. Nothing is removed or renamed,
+existing extension hosts and single-output models continue to work unchanged, and the two-frame
+contract's `PROTOCOL_VERSION` stays 2. Changes that may need action:
+
+- `cardvision cdn` now threads read ETags into conditional `If-Match` writes for
+  `vision/releases/index.json`, `art/index.json`, and derived art indices, refusing with a
+  non-zero exit when an index changed concurrently on the bucket (HTTP 412 / `PreconditionFailed`).
+  Re-run the command to re-read and merge cleanly.
+
+### Added
+
+- **Candidate-set restriction (`allowlist`), opt-in `topK`, and `excludeRects` (browser and Python):**
+  - `EmbeddingRecognizer` (TypeScript `browser/src/recognizer.ts`) and `Recognizer` (Python
+    `cardvision/recognize/recognizer.py`) support optional candidate-set restriction (`allowlist`
+    with `expandIdentityGroups` defaulting to `true`, `allowlistMode`: `"filter"` or `"boost"`,
+    `allowlistBoost` defaulting to `0.06`, fail-closed on empty/unmatched filter) and opt-in
+    distinct-identity `topK` with score margins (`TopKCandidate` / `best_identities`).
+  - `Pipeline.analyze`, `analyzeFrame`, worker requests, and `cardvision infer` add pre-recognition
+    normalized `excludeRects` filtering (`--exclude-rect`, repeatable), `--allowlist`,
+    `--allowlist-mode`, `--allowlist-boost`, `--no-expand-identities`, and `--top-k`, plus
+    zero-detector `hoverCached` scoring overrides in the browser pipeline.
+- **Debounced `CardAppearanceScanner` and `scanVideo` (browser and Python):**
+  - `browser/src/scanner.ts` (`CardAppearanceScanner`, `scanVideo`, `ScannerOptions`,
+    `CardAppearance`, `AppearanceEvent`, `ScanStepResult`) and `cardvision/infer/scanner.py`
+    (`CardAppearanceScanner`, `scan_video`, `ScannerOptions`, `CardAppearance`,
+    `AppearanceEvent`, `ScanStep`) combine `TileMadGate` (with `excludeRects` tile masking via
+    `excludedTileMask`) and `CropDiffCache` with temporal confirmation/disappearance debouncing
+    (`confirmFrames`, `confirmWindowSec`, `disappearAfterSec`), suppression/reset controls
+    (`suppress`, `clearSuppression`, `resetCard`), `active` / `suggestions` / `appearances`
+    snapshots, and bounded per-appearance box history.
+  - `cardvision infer --scan` runs `CardAppearanceScanner` over video inputs with
+    `--confirm-frames`, `--confirm-window`, and `--disappear-after`.
+- **Standalone `@cardvision/core` bundle and split `wasmPaths`:**
+  - `browser/src/core-entry.ts` builds to `dist/core.js`, `dist/wasm/core.js`, and `dist/core.d.ts`
+    with zero extension-host, capture-polling, remote-release, or OpenCV.js dependencies (checked
+    by `realm-check.mjs` and `bundle-purity.test.ts`), exposed via `browser/package.json` `exports`
+    (`./core`, `./wasm/core`, `./worker`, `./wasm/worker`) and vendored via
+    `npm run vendor -- --core`.
+  - `LoadOptions.wasmPaths` widens to accept `string | { mjs?: string; wasm?: string }`, letting
+    hosts with per-file size caps serve the ONNX Runtime `.mjs` glue same-origin while loading the
+    `.wasm` binary from object storage / R2.
+- **Browser Push Host v2 (experimental):**
+  - `startPushHostContent` (`browser/src/host/push-content.ts`), `startPushHostCompute`
+    (`browser/src/host/push-compute.ts`), and `createPushPortClient` / `acceptPushPortHost`
+    (`browser/src/host/push-port.ts`) replace the 250 ms polling capture loop and
+    `location.ancestorOrigins` with a nonce-bound private `MessagePort` authenticated via
+    extension IPC (Chrome and Firefox compatible), driven by `PushHoverController` and
+    `attachVideoFrameCounter` with async `grabFrame`, live `keepCard` hold switching, zero-capture
+    hover-cached card switches, and lazy geometric/spatial stages.
+
+### Changed
+
+- **Conditional R2 / S3 index writes (`cardvision cdn`):** `put_index_conditional`
+  (`cardvision/cdn/target.py`) threads read ETags through `vision/releases/index.json`,
+  `art/index.json`, and derived art indices and fails closed with `Refused` on HTTP 412 /
+  `PreconditionFailed` instead of overwriting concurrent updates.
+- **Unified JSON Schema validator (`cardvision/core/json_schema.py`):** consolidates the two
+  duplicated zero-dependency Draft 2020-12 subset validators in `cardvision/data/schema.py` and
+  `cardvision/refresh/verdict.py` into one shared module.
+
 ## [0.17.0] - 2026-12-23
 
 A leaner, faster browser runtime and a compact zero-OpenCV verification stage: focus-only pointer
@@ -2287,7 +2353,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.15.0...v0.16.0
