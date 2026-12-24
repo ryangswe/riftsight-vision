@@ -9,6 +9,18 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-24
+
+Vision Admin/Debug Inspector (wide stage, live hover card preview, zoom/pan, `CropDiffCache` live
+mode, and Python `--inspect-out` trace export), opt-in Layer-2 persistent tabletop `BoardGraph`
+(Python, `@cardvision/core`, CLI `--board-graph` / `--bidirectional`, and Inspector toggle),
+canonical artwork deduplication (`build-bank --dedupe-canonical`), the `dinov2_224` preprocessing
+contract, WebGPU/WASM-safe per-channel weight-only `int8w` ONNX compression (`convert-release
+--weights int8w`), and multi-scale `spatial.bin` v2 (`CVSPAT\0\x02`) with ViT `patch_tokens` and
+partial-occlusion visibility masks. Nothing is removed or renamed, `full128` and `spatial.bin` v1
+(`CVSPAT\0\x01`) releases and `CardAppearanceScanner` / `scanVideo` continue to work unchanged, and
+the two-frame contract's `PROTOCOL_VERSION` stays 2. No action is needed to upgrade.
+
 ### Added
 
 - **Vision Debug Inspector wide layout, live hover card preview, zoom/pan & fast live caching (`browser/demo/inspect.*`):**
@@ -2453,7 +2465,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.1...HEAD
+[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.1...v0.17.0
