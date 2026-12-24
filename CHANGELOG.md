@@ -11,6 +11,18 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **Layer-2 persistent tabletop `BoardGraph` (opt-in Python, `@cardvision/core`, CLI, & Inspector):**
+  - Strictly additive, opt-in cross-frame tabletop tracker (`cardvision/infer/board_graph.py` and
+    `browser/src/board-graph.ts`, exported from `@cardvision/core` with zero DOM/OpenCV/extension
+    dependencies) leaving `CardAppearanceScanner` and `scanVideo` untouched.
+  - Tracks persistent physical card slots (`TENTATIVE`, `VISIBLE`, `MOVING`, `OCCLUDED_BY`,
+    `REMOVED`) using exact Kuhn–Munkres assignment, motion/aspect-flip debounce, a Z-Stack
+    Appearance Gate (stacking a new card pushes the buried card to `OCCLUDED_BY` instead of
+    overwriting it), a Z-Unstack Cycle Resolver, seek-discontinuity resets, bounded live-broadcast
+    memory by default, and opt-in offline bidirectional VOD propagation (`recordHistory: true`).
+  - Added `cardvision infer --board-graph` and `--bidirectional` (with fail-fast guards on invalid
+    flag combinations) plus a live **Board memory (`BoardGraph`)** toggle in the Admin/Debug
+    Inspector (`browser/demo/inspect.html`).
 - **`dinov2_224` preprocessing contract (bit-exact Python + TypeScript parity):**
   - Pools crops to `224x224` with `POOL_V2` and scales in float32 to `[0, 1]` (matching exported
     DINOv2 ONNX graphs with in-graph ImageNet mean/std normalization) without changing `full128`.

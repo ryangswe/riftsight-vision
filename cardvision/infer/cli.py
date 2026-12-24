@@ -79,6 +79,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--inspect-out", metavar="DIR",
                         help="write debug inspection JSONL (raw boxes, rejection reasons, Top-K with boost deltas, "
                              "droppedBoxes) and exact ONNX model-input crop PNGs into DIR (outside the repo)")
+    parser.add_argument("--board-graph", action="store_true",
+                        help="track persistent physical tabletop card slots (VISIBLE/MOVING/OCCLUDED_BY) across "
+                             "frames and attach 'boardGraph' track state to each output record")
+    parser.add_argument("--bidirectional", action="store_true",
+                        help="with --board-graph: buffer frame history and run offline bidirectional VOD "
+                             "propagation before printing output records")
     parser.add_argument("--scan", action="store_true",
                         help="emit debounced card-appearance records (CardAppearanceScanner) instead of per-frame JSON")
     parser.add_argument("--exclude-rect", action="append", default=None, metavar="X,Y,W,H",
@@ -191,6 +197,10 @@ def _run(args: argparse.Namespace) -> int:
 
     if args.inspect_out and args.scan:
         raise ValueError("--inspect-out cannot be combined with --scan")
+    if args.bidirectional and not args.board_graph:
+        raise ValueError("--bidirectional requires --board-graph")
+    if args.board_graph and args.scan:
+        raise ValueError("--board-graph cannot be combined with --scan")
     if not args.release:
         for label, value in (("detector", args.detector), ("recognizer", args.recognizer),
                              ("bank", args.bank), ("catalog", args.catalog), ("accept rule", args.accept)):
@@ -213,6 +223,8 @@ def _run(args: argparse.Namespace) -> int:
     if top_k is not None and top_k < 1:
         raise ValueError("--top-k must be at least 1")
     if args.inspect_out and top_k is None:
+        top_k = 5
+    if args.board_graph and top_k is None:
         top_k = 5
     expand_ids = not args.no_expand_identities
 
@@ -278,6 +290,12 @@ def _run(args: argparse.Namespace) -> int:
         inspect_jsonl = Path(args.inspect_out) / "inspection.jsonl"
         inspect_jsonl.parent.mkdir(parents=True, exist_ok=True)
         inspect_jsonl.write_text("", encoding="utf-8")
+    board_graph = None
+    buffered_records: list[tuple[int, float, bool, dict]] = []
+    if args.board_graph:
+        from cardvision.infer.board_graph import BoardGraph, BoardGraphConfig, observations_from_frame_result
+
+        board_graph = BoardGraph(BoardGraphConfig(record_history=bool(args.bidirectional)))
     try:
         for frame in read_frames(args.inputs, args.every, args.frame_format):
             result = pipeline.analyze_frame(
@@ -290,7 +308,18 @@ def _run(args: argparse.Namespace) -> int:
                 exclude_rects=exclude_rects or None,
                 include_dropped_boxes=bool(args.inspect_out),
             )
-            print(json.dumps(result.to_json()), flush=True)
+            payload = result.to_json()
+            if board_graph is not None:
+                t_sec = float(frame.t) if frame.t is not None else float(frames)
+                obs = observations_from_frame_result(result, identities=catalog.identities())
+                step = board_graph.step(t_sec, obs, frame_rgb=frame.rgb)
+                if args.bidirectional:
+                    buffered_records.append((step.frame_index, step.t_sec, step.discontinuity, payload))
+                else:
+                    payload["boardGraph"] = step.to_json()
+                    print(json.dumps(payload), flush=True)
+            else:
+                print(json.dumps(payload), flush=True)
             if args.inspect_out:
                 write_frame_inspection(
                     args.inspect_out,
@@ -319,6 +348,18 @@ def _run(args: argparse.Namespace) -> int:
                 room = max(0, max_rows - len(rows))
                 rows.extend(new_rows[:room])
                 skipped_rows += len(new_rows) - min(room, len(new_rows))
+        if board_graph is not None and args.bidirectional:
+            consolidated = board_graph.consolidate_bidirectional()
+            for fidx, t_sec, discontinuity, payload in buffered_records:
+                tracks = consolidated.get(fidx, [])
+                payload["boardGraph"] = {
+                    "frameIndex": fidx,
+                    "tSec": round(t_sec, 4),
+                    "discontinuity": discontinuity,
+                    "bidirectional": True,
+                    "tracks": [t.to_json() for t in tracks],
+                }
+                print(json.dumps(payload), flush=True)
     except BaseException:
         if prefill is not None:
             prefill.close()

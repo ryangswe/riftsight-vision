@@ -22,6 +22,8 @@ const tscBin = join(browserRoot, "node_modules", ".bin", "tsc");
 
 const consumerSource = `import {
   analyzeFrame,
+  BoardGraph,
+  boardTrackHintsFromStep,
   CardAppearanceScanner,
   configureOrt,
   CropDiffCache,
@@ -29,11 +31,14 @@ const consumerSource = `import {
   hoverAt,
   loadRelease,
   loadSpatial,
+  observationsFromAnalysis,
   ortWebVersion,
   Pipeline,
   scanVideo,
   TileMadGate,
   type AllowlistOptions,
+  type BoardGraphConfig,
+  type BoardStepResult,
   type CardAppearance,
   type LoadOptions,
   type NormalizedRect,
@@ -56,11 +61,16 @@ const allowlist: AllowlistOptions = {
 };
 const rect: NormalizedRect = { x: 0.1, y: 0.1, width: 0.2, height: 0.2 };
 const scannerOpts: ScannerOptions = { ...allowlist, topK: 3, excludeRects: [rect], confirmFrames: 2 };
+const boardCfg: BoardGraphConfig = { recordHistory: false, maxRemovedTracks: 128 };
 
 export async function smoke(pipeline: Pipeline, candidate: TopKCandidate, appearance: CardAppearance): Promise<string> {
   configureOrt(opts);
   const scanner = new CardAppearanceScanner(pipeline, scannerOpts);
   const wasmScanner = new WasmScanner(pipeline, scannerOpts);
+  const graph = new BoardGraph(boardCfg);
+  const step: BoardStepResult = graph.step(0, []);
+  void boardTrackHintsFromStep(step);
+  void observationsFromAnalysis;
   void loadRelease;
   void loadWasmRelease;
   void loadSpatial;
@@ -225,7 +235,7 @@ describe("@cardvision/core npm package", () => {
         [
           'const core = await import("@cardvision/core");',
           'const wasm = await import("@cardvision/core/wasm");',
-          'const required = ["loadRelease", "analyzeFrame", "loadSpatial", "Pipeline", "EmbeddingRecognizer", "CardAppearanceScanner", "scanVideo", "TileMadGate", "CropDiffCache", "configureOrt", "ortWebVersion", "hoverAt"];',
+          'const required = ["loadRelease", "analyzeFrame", "loadSpatial", "Pipeline", "EmbeddingRecognizer", "CardAppearanceScanner", "scanVideo", "TileMadGate", "CropDiffCache", "BoardGraph", "observationsFromAnalysis", "boardTrackHintsFromStep", "configureOrt", "ortWebVersion", "hoverAt"];',
           'for (const name of required) {',
           '  if (typeof core[name] !== "function") throw new Error("core missing " + name);',
           '  if (typeof wasm[name] !== "function") throw new Error("wasm missing " + name);',
