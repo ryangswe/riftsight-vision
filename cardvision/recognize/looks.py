@@ -83,11 +83,15 @@ def similarities(embeddings: np.ndarray, bank_t: np.ndarray) -> np.ndarray:
 
 
 def top_and_other(row: np.ndarray, column_identity: np.ndarray) -> tuple[int, float, float]:
-    """For one row of similarities: the best column, its value, and the best value among
-    columns of a different identity (``NO_OTHER_IDENTITY`` when there is none)."""
-    top = int(np.argmax(row))
+    """For one row of similarities: the best finite column, its value, and the best finite value
+    among columns of a different identity (``NO_OTHER_IDENTITY`` when there is none). Returns
+    ``(-1, NO_OTHER_IDENTITY, NO_OTHER_IDENTITY)`` when every column is masked (non-finite)."""
+    finite = np.isfinite(row)
+    if not finite.any():
+        return -1, NO_OTHER_IDENTITY, NO_OTHER_IDENTITY
+    top = int(np.argmax(np.where(finite, row, -np.inf)))
     best = float(row[top])
-    different = column_identity != column_identity[top]
+    different = finite & (column_identity != column_identity[top])
     other = float(row[different].max()) if different.any() else NO_OTHER_IDENTITY
     return top, best, other
 
@@ -95,25 +99,40 @@ def top_and_other(row: np.ndarray, column_identity: np.ndarray) -> tuple[int, fl
 def score_look(row: np.ndarray, column_identity: np.ndarray) -> Look:
     """Summarize one row of similarities as a ``Look``."""
     top, best, other = top_and_other(row, column_identity)
+    if top < 0:
+        return Look(top=-1, score=NO_OTHER_IDENTITY, margin=0.0)
     return Look(top=top, score=best, margin=best - other)
 
 
 def best_rows(row: np.ndarray, count: int) -> list[int]:
-    """The ``count`` highest columns of a row of similarities, best first (ties in column
+    """The ``count`` highest finite columns of a row of similarities, best first (ties in column
     order)."""
-    return [int(column) for column in np.argsort(-np.asarray(row), kind="stable")[:count]]
+    arr = np.asarray(row)
+    out: list[int] = []
+    for column in np.argsort(-arr, kind="stable"):
+        col = int(column)
+        if not np.isfinite(arr[col]):
+            continue
+        out.append(col)
+        if len(out) == count:
+            break
+    return out
 
 
 def best_identities(row: np.ndarray, column_identity: np.ndarray, count: int) -> list[int]:
-    """The best column of each of the ``count`` highest-scoring identities, best first."""
+    """The best finite column of each of the ``count`` highest-scoring identities, best first."""
+    arr = np.asarray(row)
     seen: set[int] = set()
     chosen: list[int] = []
-    for column in np.argsort(-np.asarray(row), kind="stable"):
-        identity = int(column_identity[column])
+    for column in np.argsort(-arr, kind="stable"):
+        col = int(column)
+        if not np.isfinite(arr[col]):
+            continue
+        identity = int(column_identity[col])
         if identity in seen:
             continue
         seen.add(identity)
-        chosen.append(int(column))
+        chosen.append(col)
         if len(chosen) == count:
             break
     return chosen

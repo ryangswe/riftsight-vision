@@ -44,8 +44,8 @@ export interface VoteDevice {
 export interface WorkerHostDeps<D extends VoteDevice = GPUDevice> {
   post(reply: WorkerReply): void;
   loadRelease(url: string, options: LoadOptions): Promise<LoadedRelease>;
-  /** The folder of ONNX Runtime's `.wasm` files when the request does not say. */
-  wasmPaths: string;
+  /** The folder of ONNX Runtime's `.wasm` files (or explicit `{ mjs, wasm }` URL map) when the request does not say. */
+  wasmPaths: string | { mjs?: string; wasm?: string };
   /** A WebGPU device for the vote, or null when this browser has none. */
   voteDevice(): Promise<D | null>;
   /** Open the stage on `device`. The stage owns the device: disposing of it frees both. */
@@ -381,6 +381,11 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
       tracks,
       tileMadThreshold,
       discontinuityForwardSec,
+      allowlist,
+      expandIdentityGroups,
+      allowlistMode,
+      allowlistBoost,
+      topK,
     } = request;
     const t0 = now();
     const { width, height } = bitmap;
@@ -421,6 +426,11 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
         ...(tracks !== undefined ? { tracks } : {}),
         ...(tileMadThreshold !== undefined ? { tileMadThreshold } : {}),
         ...(discontinuityForwardSec !== undefined ? { discontinuityForwardSec } : {}),
+        ...(allowlist !== undefined ? { allowlist } : {}),
+        ...(expandIdentityGroups !== undefined ? { expandIdentityGroups } : {}),
+        ...(allowlistMode !== undefined ? { allowlistMode } : {}),
+        ...(allowlistBoost !== undefined ? { allowlistBoost } : {}),
+        ...(topK !== undefined ? { topK } : {}),
       });
       lastAnalyzedRequestId = envelope.requestId;
       watch(analysis);
@@ -436,7 +446,21 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
   }
 
   async function hoverCached(request: Extract<WorkerRequest, { kind: "hover-cached" }>): Promise<void> {
-    const { videoTimeSec, envelope, focus, tilted, geometricScope, rotatedOutlines, ambientMode, tracks } = request;
+    const {
+      videoTimeSec,
+      envelope,
+      focus,
+      tilted,
+      geometricScope,
+      rotatedOutlines,
+      ambientMode,
+      tracks,
+      allowlist,
+      expandIdentityGroups,
+      allowlistMode,
+      allowlistBoost,
+      topK,
+    } = request;
     const t0 = now();
     const fail = (error: string): void => deps.post(frameResult(null, { envelope, error, videoTimeSec, width: 0, height: 0, t0 }));
     if (busy) {
@@ -455,6 +479,11 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
         ...(rotatedOutlines === true ? { rotatedOutlines } : {}),
         ...(ambientMode !== undefined ? { ambientMode } : {}),
         ...(tracks !== undefined ? { tracks } : {}),
+        ...(allowlist !== undefined ? { allowlist } : {}),
+        ...(expandIdentityGroups !== undefined ? { expandIdentityGroups } : {}),
+        ...(allowlistMode !== undefined ? { allowlistMode } : {}),
+        ...(allowlistBoost !== undefined ? { allowlistBoost } : {}),
+        ...(topK !== undefined ? { topK } : {}),
       });
       if (!analysis) {
         fail("no-cached-frame");

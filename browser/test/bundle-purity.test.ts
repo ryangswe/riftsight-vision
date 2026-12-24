@@ -10,7 +10,7 @@ import { describe, expect, it } from "vitest";
 
 const dist = (name: string): string => fileURLToPath(new URL(`../dist/${name}`, import.meta.url));
 const hostBundles = ["host-content.js", "host-compute.js", "host-settings.js"];
-const bundles = ["cardvision.js", "layout.js", "compute-session.js", "page-capture.js", ...hostBundles, "wasm/cardvision.js", "wasm/worker.js"];
+const bundles = ["cardvision.js", "core.js", "layout.js", "compute-session.js", "page-capture.js", ...hostBundles, "wasm/cardvision.js", "wasm/core.js", "wasm/worker.js"];
 const built = bundles.every((name) => existsSync(dist(name)));
 const required = process.env.CARDVISION_REQUIRE_BROWSER === "1";
 
@@ -91,7 +91,34 @@ describe("bundle purity", () => {
   for (const name of ["cardvision.js", "wasm/cardvision.js"]) {
     it(`${name} still exports the session API`, async () => {
       const api = (await import(dist(name))) as Record<string, unknown>;
-      for (const fn of ["createSession", "loadRelease", "analyzeFrame", "hoverAt"]) expect(typeof api[fn], fn).toBe("function");
+      for (const fn of ["createSession", "loadRelease", "analyzeFrame", "hoverAt", "CardAppearanceScanner", "scanVideo"]) expect(typeof api[fn], fn).toBe("function");
+    });
+  }
+
+  for (const name of ["core.js", "wasm/core.js"]) {
+    it(`${name} exports the standalone vision core without extension host, layout, or OpenCV plumbing`, async () => {
+      const text = readFileSync(dist(name), "utf-8");
+      for (const forbidden of ["opencv", "chrome.", "createCaptureControl", "startComputeFrame", "startHostContent", "startHostCompute"]) {
+        expect(text, forbidden).not.toContain(forbidden);
+      }
+      const api = (await import(dist(name))) as Record<string, unknown>;
+      for (const fn of [
+        "loadRelease",
+        "analyzeFrame",
+        "loadSpatial",
+        "Pipeline",
+        "EmbeddingRecognizer",
+        "CardAppearanceScanner",
+        "scanVideo",
+        "TileMadGate",
+        "CropDiffCache",
+        "configureOrt",
+        "hoverAt",
+      ]) {
+        expect(typeof api[fn], fn).toBe("function");
+      }
+      expect(api.createSession).toBeUndefined();
+      expect(api.LayoutRegistration).toBeUndefined();
     });
   }
 

@@ -63,6 +63,28 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="for video, the image format the frames are named for and --frames writes them in "
                              "(default jpg). png is lossless; the labeling tool can fingerprint PNG frames, so "
                              "that a manifest row made from one is found again by its content")
+    parser.add_argument("--allowlist", metavar="FILE",
+                        help="restrict or boost recognition to card IDs listed in FILE (JSON array of strings or "
+                             "one ID per line; blank lines and '#' comments ignored)")
+    parser.add_argument("--allowlist-mode", choices=("filter", "boost"), default="filter",
+                        help="how --allowlist is applied: 'filter' (default) masks other cards out, 'boost' adds "
+                             "--allowlist-boost to allowed cards before ranking")
+    parser.add_argument("--allowlist-boost", type=float, default=0.06, metavar="DELTA",
+                        help="additive score prior for --allowlist-mode boost (default 0.06)")
+    parser.add_argument("--no-expand-identities", action="store_true",
+                        help="match --allowlist IDs strictly by printing instead of expanding across identity groups")
+    parser.add_argument("--top-k", type=int, default=None, metavar="K",
+                        help="include up to K distinct-identity candidates in each face's 'topK' field")
+    parser.add_argument("--scan", action="store_true",
+                        help="emit debounced card-appearance records (CardAppearanceScanner) instead of per-frame JSON")
+    parser.add_argument("--exclude-rect", action="append", default=None, metavar="X,Y,W,H",
+                        help="normalized [0..1] overlay/facecam rectangle to ignore before recognition (repeatable)")
+    parser.add_argument("--confirm-frames", type=int, default=2, metavar="N",
+                        help="with --scan, sightings required within --confirm-window to confirm a card (default 2)")
+    parser.add_argument("--confirm-window", type=float, default=3.0, metavar="SECONDS",
+                        help="with --scan, time window for --confirm-frames (default 3.0)")
+    parser.add_argument("--disappear-after", type=float, default=4.0, metavar="SECONDS",
+                        help="with --scan, non-static absence seconds before ending an appearance (default 4.0)")
 
 
 def _note(message: str) -> None:
@@ -111,6 +133,41 @@ def _spread(counts: list[int]) -> str:
     return f"{min(counts)} / {statistics.median(counts):g} / {max(counts)}"
 
 
+def _load_allowlist(path: str | Path) -> list[str]:
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"{p}: no such allowlist file")
+    text = p.read_text(encoding="utf-8").strip()
+    if not text:
+        return []
+    if text.startswith("["):
+        raw = json.loads(text)
+        if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+            raise ValueError(f"{p}: JSON allowlist must be an array of card ID strings")
+        return [x.strip() for x in raw if x.strip()]
+    out: list[str] = []
+    for line in text.splitlines():
+        stripped = line.split("#", 1)[0].strip()
+        if stripped:
+            out.append(stripped)
+    return out
+
+
+def _parse_exclude_rects(raw: list[str] | None) -> list[tuple[float, float, float, float]]:
+    if not raw:
+        return []
+    rects: list[tuple[float, float, float, float]] = []
+    for item in raw:
+        parts = [p.strip() for p in item.split(",")]
+        if len(parts) != 4:
+            raise ValueError(f"--exclude-rect must be X,Y,W,H (normalized 0..1), got {item!r}")
+        x, y, w, h = (float(p) for p in parts)
+        if not all(math.isfinite(v) for v in (x, y, w, h)) or w <= 0 or h <= 0:
+            raise ValueError(f"--exclude-rect has invalid dimensions: {item!r}")
+        rects.append((x, y, w, h))
+    return rects
+
+
 def _run(args: argparse.Namespace) -> int:
     from cardvision.core.catalog import IDENTITY_NAME
     from cardvision.core.constants import DETECTOR_BACK_CLASS
@@ -144,6 +201,13 @@ def _run(args: argparse.Namespace) -> int:
     if page_rows < 1:
         raise ValueError("--contact-sheet-page-rows must be at least 1")
 
+    allowlist = _load_allowlist(args.allowlist) if args.allowlist else None
+    exclude_rects = _parse_exclude_rects(args.exclude_rect)
+    top_k = args.top_k
+    if top_k is not None and top_k < 1:
+        raise ValueError("--top-k must be at least 1")
+    expand_ids = not args.no_expand_identities
+
     configuration = open_configuration(spec)
     catalog, pipeline = configuration.catalog, configuration.pipeline
     stage = pipeline.recognizer.geometric
@@ -155,6 +219,36 @@ def _run(args: argparse.Namespace) -> int:
                   "not run on these inputs")
     # Where different cards can share a name, a drawn name is followed by the card id.
     with_ids = catalog.identity != IDENTITY_NAME
+
+    if args.scan:
+        from cardvision.infer.scanner import CardAppearanceScanner, ScannerOptions
+
+        scanner = CardAppearanceScanner(
+            pipeline,
+            ScannerOptions(
+                allowlist=allowlist,
+                expand_identity_groups=expand_ids,
+                allowlist_mode=args.allowlist_mode,
+                allowlist_boost=args.allowlist_boost,
+                top_k=top_k,
+                exclude_rects=tuple(exclude_rects),
+                confirm_frames=args.confirm_frames,
+                confirm_window_sec=args.confirm_window,
+                disappear_after_sec=args.disappear_after,
+            ),
+        )
+        scanned_frames = 0
+        static_skips = 0
+        for frame in read_frames(args.inputs, args.every, args.frame_format):
+            step = scanner.push(frame.rgb, frame.t, name=frame.name, source=frame.source)
+            scanned_frames += 1
+            if step.static_skipped:
+                static_skips += 1
+        appearances = scanner.finish()
+        for app in appearances:
+            print(json.dumps(app.to_json()), flush=True)
+        _note(f"scan: {scanned_frames} frame(s) ({static_skips} static-skipped), {len(appearances)} appearance(s)")
+        return 0
 
     rows: list[SheetRow] = []
     skipped_rows = 0
@@ -172,7 +266,15 @@ def _run(args: argparse.Namespace) -> int:
     empty = []
     try:
         for frame in read_frames(args.inputs, args.every, args.frame_format):
-            result = pipeline.analyze_frame(frame)
+            result = pipeline.analyze_frame(
+                frame,
+                allowlist=allowlist,
+                expand_identity_groups=expand_ids,
+                allowlist_mode=args.allowlist_mode,
+                allowlist_boost=args.allowlist_boost,
+                top_k=top_k,
+                exclude_rects=exclude_rects or None,
+            )
             print(json.dumps(result.to_json()), flush=True)
             frames += 1
             faces_per_frame.append(len(result.faces))

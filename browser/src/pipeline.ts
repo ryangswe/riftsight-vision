@@ -36,7 +36,7 @@ import {
 export { hoverAt, hoverCardsOf } from "./hover-at.js";
 import { type IdentityDisplay, type IdentityGroups, IdentityMap } from "./identity.js";
 import { focusGroup, keepAfterNms, nmsPreOrder, recognizeFrame, type Orientation, type ScoredFrame, type ScoredProposal, type TiltedEvidence } from "./recognition.js";
-import { type AcceptRule, DEFAULT_ACCEPT, EmbeddingRecognizer } from "./recognizer.js";
+import { type AcceptRule, type AllowlistMode, type AllowlistOptions, DEFAULT_ACCEPT, EmbeddingRecognizer, type TopKCandidate } from "./recognizer.js";
 import { type SceneContext, toLayerCards } from "./scene.js";
 import type { SpatialStage } from "./spatial/stage.js";
 import { CONFIRM_FRAMES, TemporalGate } from "./temporal-gate.js";
@@ -89,6 +89,8 @@ export interface FaceResult {
    *  card (or none: `scale` null) and the answer before it (Python: `TiltedOutcome.to_json`).
    *  When a rectangle named the card, the fields above are its look's. */
   tilted?: TiltedEvidence;
+  /** Optional top-K distinct-identity candidates when `AnalyzeOptions.topK` > 0. */
+  topK?: readonly TopKCandidate[];
 }
 
 /** One detected card of a frame. */
@@ -167,6 +169,24 @@ export interface AnalyzeOptions {
   /** Forward video-time jump (seconds) treated as a seek discontinuity. Defaults to the
    *  pipeline's `discontinuityForwardSec` (`DISCONTINUITY_FORWARD_SEC = 5`). */
   discontinuityForwardSec?: number;
+  /** Optional candidate-set restriction or soft prior (card IDs). */
+  allowlist?: ReadonlySet<string> | readonly string[];
+  /** Expand allowlist card IDs across all printings sharing an identity group. Default `true`. */
+  expandIdentityGroups?: boolean;
+  /** `"filter"` restricts scoring strictly to allowed rows; `"boost"` adds `allowlistBoost`. Default `"filter"`. */
+  allowlistMode?: AllowlistMode;
+  /** Additive score prior used when `allowlistMode === "boost"`. Default `0.06`. */
+  allowlistBoost?: number;
+  /** When > 0, populate `FaceResult.topK` with the top-K distinct-identity candidates per face. */
+  topK?: number;
+  /** Normalized `[0..1]` overlay/facecam exclusion rects: faces overlapping by `>= excludeOverlap`
+   *  are skipped before recognition to avoid self-detection loops and wasted embeddings. */
+  excludeRects?: ReadonlyArray<{ x: number; y: number; width: number; height: number }>;
+  /** Minimum fraction of a face box's area intersecting an `excludeRect` to exclude it. Default `0.5`. */
+  excludeOverlap?: number;
+  /** True reuses the 16x16 crop-diff cache across non-static frames to skip re-embedding unchanged
+   *  card boxes (used by `CardAppearanceScanner` for broadcast & VOD scanning). Default `false`. */
+  reuseCropDiff?: boolean;
 }
 
 export interface PipelineOptions {
@@ -222,6 +242,53 @@ function boxOf(b: AABB): [number, number, number, number] {
   return [b.x, b.y, b.width, b.height];
 }
 
+function allowlistOptionsOf(opts: AnalyzeOptions): AllowlistOptions | undefined {
+  if (opts.allowlist === undefined) return undefined;
+  return {
+    allowlist: opts.allowlist,
+    ...(opts.expandIdentityGroups !== undefined ? { expandIdentityGroups: opts.expandIdentityGroups } : {}),
+    ...(opts.allowlistMode !== undefined ? { allowlistMode: opts.allowlistMode } : {}),
+    ...(opts.allowlistBoost !== undefined ? { allowlistBoost: opts.allowlistBoost } : {}),
+  };
+}
+
+function scoringKeyOf(opts: AnalyzeOptions): string {
+  const topK = opts.topK !== undefined && opts.topK > 0 ? Math.floor(opts.topK) : 0;
+  if (opts.allowlist === undefined) return `none|k=${topK}`;
+  const ids = [...opts.allowlist].sort().join(",");
+  const mode = opts.allowlistMode ?? "filter";
+  const expand = opts.expandIdentityGroups !== false ? "1" : "0";
+  const boost = opts.allowlistBoost ?? "";
+  return `${mode}|${expand}|${boost}|k=${topK}|${ids}`;
+}
+
+function excludedByRects(
+  box: AABB,
+  frameWidth: number,
+  frameHeight: number,
+  rects: ReadonlyArray<{ x: number; y: number; width: number; height: number }> | undefined,
+  minOverlap = 0.5,
+): boolean {
+  if (!rects || rects.length === 0 || !(frameWidth > 0 && frameHeight > 0)) return false;
+  const area = box.width * box.height;
+  if (!(area > 0)) return false;
+  const bx0 = box.x / frameWidth;
+  const by0 = box.y / frameHeight;
+  const bx1 = (box.x + box.width) / frameWidth;
+  const by1 = (box.y + box.height) / frameHeight;
+  const normArea = (bx1 - bx0) * (by1 - by0);
+  if (!(normArea > 0)) return false;
+  for (const r of rects) {
+    const ix0 = Math.max(bx0, r.x);
+    const iy0 = Math.max(by0, r.y);
+    const ix1 = Math.min(bx1, r.x + r.width);
+    const iy1 = Math.min(by1, r.y + r.height);
+    if (ix1 <= ix0 || iy1 <= iy0) continue;
+    if (((ix1 - ix0) * (iy1 - iy0)) / normArea >= minOverlap) return true;
+  }
+  return false;
+}
+
 export class Pipeline {
   readonly hoverSelection: HoverSelection;
   private readonly detector: FrameDetector;
@@ -254,6 +321,7 @@ export class Pipeline {
   private readonly discontinuityForwardSec: number;
   private readonly cropDiff: CropDiffCache<ScoredProposal>;
   private tileGate: TileMadGate | null = null;
+  private lastScoringKey = "none|k=0";
   /** Cached latest analyzed frame & detector boxes for zero-detector `hoverCached()`,
    *  8x6 Tile-Max MAD static skips, and Phase-2 `stepAmbientIdle()`. */
   private cached: {
@@ -263,6 +331,7 @@ export class Pipeline {
     proposals: Map<number, ScoredProposal>;
     pendingAmbient: number[];
     options: AnalyzeOptions;
+    scoringKey: string;
   } | null = null;
 
   constructor(options: PipelineOptions) {
@@ -450,6 +519,17 @@ export class Pipeline {
     }
     if (videoTimeSec !== undefined) this.lastVideoTimeSec = videoTimeSec;
 
+    const scoringKey = scoringKeyOf(options);
+    if (scoringKey !== this.lastScoringKey) {
+      this.lastScoringKey = scoringKey;
+      this.lastRun = null;
+      this.cropDiff.reset();
+      if (this.cached !== null) {
+        this.cached.proposals.clear();
+        this.cached.scoringKey = scoringKey;
+      }
+    }
+
     // Optional 8x6 Tile-Max MAD static-frame skip: reuse cached detector boxes when no tile changed.
     let valid: Candidate[];
     let faces: Candidate[];
@@ -457,28 +537,49 @@ export class Pipeline {
     let staticSkipped = false;
     let reuseProposals: Map<number, ScoredProposal> | undefined;
     const tileThreshold = options.tileMadThreshold;
+    const excludeOverlap = options.excludeOverlap ?? 0.5;
+    const keepUnexcluded = (list: Candidate[]): Candidate[] =>
+      options.excludeRects && options.excludeRects.length > 0
+        ? list.filter((c) => !excludedByRects(c.aabb, frame.width, frame.height, options.excludeRects, excludeOverlap))
+        : list;
     if (tileThreshold !== undefined && tileThreshold > 0) {
       if (this.tileGate === null || this.tileGate.threshold !== tileThreshold) {
         this.tileGate = new TileMadGate(tileThreshold);
       }
-      const checked = this.tileGate.check(frame);
+      const checked = this.tileGate.check(frame, options.excludeRects);
       if (checked.staticFrame && this.cached !== null) {
         valid = this.cached.valid;
         faces = this.cached.faces;
-        reuseProposals = this.cached.proposals;
+        reuseProposals = this.cached.proposals.size > 0 ? this.cached.proposals : undefined;
         staticSkipped = true;
       } else {
         const proposed = await this.detector.propose(frame);
         detectorMs = this.now() - tStart;
-        valid = proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame));
+        valid = keepUnexcluded(proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame)));
         faces = splitByClass(valid, this.faceClass).faces;
         this.tileGate.commit(checked.signature, frame.width, frame.height);
       }
     } else {
       const proposed = await this.detector.propose(frame);
       detectorMs = this.now() - tStart;
-      valid = proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame));
+      valid = keepUnexcluded(proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame)));
       faces = splitByClass(valid, this.faceClass).faces;
+    }
+
+    let cropDiffSigs: Map<number, Uint8Array> | undefined;
+    if (!staticSkipped && options.reuseCropDiff === true && faces.length > 0) {
+      const cachedHits = new Map<number, ScoredProposal>();
+      cropDiffSigs = new Map<number, Uint8Array>();
+      for (let i = 0; i < faces.length; i++) {
+        const box = faces[i]!.aabb;
+        const sig = cropSignature16(frame, box);
+        cropDiffSigs.set(i, sig);
+        const hit = this.cropDiff.lookup(box, sig);
+        if (hit !== null) {
+          cachedHits.set(i, { ...hit, aabb: box, rect: faces[i]!.rect, detectorScore: faces[i]!.score });
+        }
+      }
+      if (cachedHits.size > 0) reuseProposals = cachedHits;
     }
 
     const tRecognize = this.now();
@@ -491,6 +592,9 @@ export class Pipeline {
     const ambientMode: AmbientMode = options.ambientMode ?? "off";
     const focusOnly = options.focusOnly === true || ambientMode === "recognized-idle";
     const onlyIndices = focusOnly ? focusGroup(faces.map((f) => f.aabb), options.focus ?? null) : undefined;
+    const allowlist = allowlistOptionsOf(options);
+    const topK = options.topK !== undefined && options.topK > 0 ? Math.floor(options.topK) : undefined;
+    const needsSubOpts = onlyIndices !== undefined || reuseProposals !== undefined || allowlist !== undefined || topK !== undefined;
     const scored = await recognizeFrame(
       frame,
       this.embedder,
@@ -501,7 +605,14 @@ export class Pipeline {
       tilted,
       options.rotatedOutlines === true,
       focusScope ? focus : undefined,
-      onlyIndices !== undefined || reuseProposals !== undefined ? { onlyIndices, cachedProposals: reuseProposals } : undefined,
+      needsSubOpts
+        ? {
+            ...(onlyIndices !== undefined ? { onlyIndices } : {}),
+            ...(reuseProposals !== undefined ? { cachedProposals: reuseProposals } : {}),
+            ...(allowlist !== undefined ? { allowlist } : {}),
+            ...(topK !== undefined ? { topK, names: this.names } : {}),
+          }
+        : undefined,
       this.spatial,
     );
     const recognizeMs = this.now() - tRecognize;
@@ -523,21 +634,22 @@ export class Pipeline {
     }
     if (scored.proposals.length !== faces.length) throw new Error("pipeline: a valid face box was not recognized");
 
-    // Populate per-frame cache & 16x16 crop-diff cache for lazy hoverCached() & Phase-2 stepAmbientIdle().
+    // Populate per-frame cache & 16x16 crop-diff cache for lazy hoverCached(), scanner reuse, & Phase-2 stepAmbientIdle().
     const proposalsMap = new Map<number, ScoredProposal>();
     const pendingAmbient: number[] = [];
     for (let i = 0; i < scored.proposals.length; i++) {
       const p = scored.proposals[i]!;
       if (!p.unverified) {
         proposalsMap.set(i, p);
-        if (ambientMode === "recognized-idle" && !staticSkipped) {
-          this.cropDiff.put(faces[i]!.aabb, cropSignature16(frame, faces[i]!.aabb), p);
+        if (!staticSkipped && (ambientMode === "recognized-idle" || options.reuseCropDiff === true)) {
+          const sig = cropDiffSigs?.get(i) ?? cropSignature16(frame, faces[i]!.aabb);
+          this.cropDiff.put(faces[i]!.aabb, sig, p);
         }
       } else if (ambientMode === "recognized-idle") {
         pendingAmbient.push(i);
       }
     }
-    this.cached = { frame, valid, faces, proposals: proposalsMap, pendingAmbient, options };
+    this.cached = { frame, valid, faces, proposals: proposalsMap, pendingAmbient, options, scoringKey };
 
     return this.assembleAnalysis(frame, valid, faces, scored, {
       tStart,
@@ -560,14 +672,18 @@ export class Pipeline {
     if (state === null) return null;
     const tStart = this.now();
     const opts: AnalyzeOptions = { ...state.options, ...overrides, focus };
+    const overrideKey = scoringKeyOf(opts);
+    const sameScoring = overrideKey === state.scoringKey;
     const fg = focusGroup(state.faces.map((f) => f.aabb), focus);
     const missing = new Set<number>();
     for (const i of fg) {
-      if (!state.proposals.has(i)) missing.add(i);
+      if (!sameScoring || !state.proposals.has(i)) missing.add(i);
     }
     const asked = opts.geometricScope === "focus";
     const focusScope = asked && this.geometric !== null;
     const tilted = this.tiltedRetry && opts.tilted !== false ? { settings: this.tiltedRetry, focus } : null;
+    const allowlist = allowlistOptionsOf(opts);
+    const topK = opts.topK !== undefined && opts.topK > 0 ? Math.floor(opts.topK) : undefined;
     const tRecognize = this.now();
     const scored = await recognizeFrame(
       state.frame,
@@ -579,20 +695,27 @@ export class Pipeline {
       tilted,
       opts.rotatedOutlines === true,
       focusScope ? focus : undefined,
-      { onlyIndices: missing, cachedProposals: state.proposals },
+      {
+        onlyIndices: missing,
+        cachedProposals: sameScoring ? state.proposals : undefined,
+        ...(allowlist !== undefined ? { allowlist } : {}),
+        ...(topK !== undefined ? { topK, names: this.names } : {}),
+      },
       this.spatial,
     );
     const recognizeMs = this.now() - tRecognize;
-    for (const i of missing) {
-      const p = scored.proposals[i]!;
-      if (!p.unverified) {
-        state.proposals.set(i, p);
-        if (opts.ambientMode === "recognized-idle") {
-          this.cropDiff.put(state.faces[i]!.aabb, cropSignature16(state.frame, state.faces[i]!.aabb), p);
+    if (sameScoring) {
+      for (const i of missing) {
+        const p = scored.proposals[i]!;
+        if (!p.unverified) {
+          state.proposals.set(i, p);
+          if (opts.ambientMode === "recognized-idle") {
+            this.cropDiff.put(state.faces[i]!.aabb, cropSignature16(state.frame, state.faces[i]!.aabb), p);
+          }
         }
       }
+      state.pendingAmbient = state.pendingAmbient.filter((i) => !state.proposals.has(i));
     }
-    state.pendingAmbient = state.pendingAmbient.filter((i) => !state.proposals.has(i));
     return this.assembleAnalysis(state.frame, state.valid, state.faces, scored, {
       tStart,
       detectorMs: 0,
@@ -633,6 +756,8 @@ export class Pipeline {
     const tRecognize = this.now();
     let scored: ScoredFrame;
     if (toEmbed.size > 0) {
+      const allowlist = allowlistOptionsOf(opts);
+      const topK = opts.topK !== undefined && opts.topK > 0 ? Math.floor(opts.topK) : undefined;
       scored = await recognizeFrame(
         state.frame,
         this.embedder,
@@ -643,7 +768,12 @@ export class Pipeline {
         null,
         opts.rotatedOutlines === true,
         undefined,
-        { onlyIndices: toEmbed, cachedProposals: state.proposals },
+        {
+          onlyIndices: toEmbed,
+          cachedProposals: state.proposals,
+          ...(allowlist !== undefined ? { allowlist } : {}),
+          ...(topK !== undefined ? { topK, names: this.names } : {}),
+        },
       );
       for (const i of toEmbed) {
         const p = scored.proposals[i]!;
@@ -766,6 +896,7 @@ export class Pipeline {
           ...(p.tiltedSkipped ? { tiltedSkipped: true as const } : {}),
           ...(p.geometric ? { geometric: p.geometric } : {}),
           ...(p.tilted ? { tilted: p.tilted } : {}),
+          ...(p.topK !== undefined ? { topK: p.topK } : {}),
         };
       }
       return { box: boxOf(c.aabb), score: c.score, cls: c.cls, className: this.classNames[c.cls] ?? String(c.cls), face };

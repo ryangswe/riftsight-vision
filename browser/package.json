@@ -5,6 +5,22 @@
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/cardvision.d.ts",
+      "import": "./dist/cardvision.js"
+    },
+    "./core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/core.js"
+    },
+    "./wasm/core": {
+      "types": "./dist/core.d.ts",
+      "import": "./dist/wasm/core.js"
+    },
+    "./worker": "./dist/worker.js",
+    "./wasm/worker": "./dist/wasm/worker.js"
+  },
   "engines": {
     "node": ">=22"
   },

@@ -26,6 +26,42 @@ export interface TileMadResult {
   staticFrame: boolean;
 }
 
+/** Normalized `[0..1]` rectangle on the video frame. */
+export interface NormalizedTileRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Build a 48-tile boolean mask marking tiles whose area overlaps `excludeRects` by `>= 0.5`. */
+export function excludedTileMask(excludeRects?: readonly NormalizedTileRect[]): Uint8Array | null {
+  if (!excludeRects || excludeRects.length === 0) return null;
+  const mask = new Uint8Array(TILE_COUNT);
+  const tileW = 1 / TILE_COLS;
+  const tileH = 1 / TILE_ROWS;
+  const tileArea = tileW * tileH;
+  for (let ty = 0; ty < TILE_ROWS; ty++) {
+    const y0 = ty * tileH;
+    const y1 = y0 + tileH;
+    for (let tx = 0; tx < TILE_COLS; tx++) {
+      const x0 = tx * tileW;
+      const x1 = x0 + tileW;
+      for (const r of excludeRects) {
+        const ix0 = Math.max(x0, r.x);
+        const iy0 = Math.max(y0, r.y);
+        const ix1 = Math.min(x1, r.x + r.width);
+        const iy1 = Math.min(y1, r.y + r.height);
+        if (ix1 > ix0 && iy1 > iy0 && ((ix1 - ix0) * (iy1 - iy0)) / tileArea >= 0.5) {
+          mask[ty * TILE_COLS + tx] = 1;
+          break;
+        }
+      }
+    }
+  }
+  return mask;
+}
+
 /** Sample 4x4 luma points per tile across an 8x6 grid into a flat Uint8Array of 768 bytes. */
 export function tileSignature(frame: Frame): Uint8Array {
   const { data, width, height } = frame;
@@ -51,11 +87,12 @@ export function tileSignature(frame: Frame): Uint8Array {
   return out;
 }
 
-/** Largest per-tile Mean Absolute Difference between two 8x6 signatures. */
-export function maxTileMadOf(a: Uint8Array, b: Uint8Array): number {
+/** Largest per-tile Mean Absolute Difference between two 8x6 signatures, skipping tiles marked in `excludeMask`. */
+export function maxTileMadOf(a: Uint8Array, b: Uint8Array, excludeMask?: Uint8Array | null): number {
   if (a.length !== TOTAL_SAMPLES || b.length !== TOTAL_SAMPLES) return Infinity;
   let maxMad = 0;
   for (let t = 0; t < TILE_COUNT; t++) {
+    if (excludeMask && excludeMask[t] === 1) continue;
     const base = t * SAMPLES_PER_TILE;
     let sum = 0;
     for (let i = 0; i < SAMPLES_PER_TILE; i++) {
@@ -78,12 +115,12 @@ export class TileMadGate {
 
   /** Compare `frame` against the last committed frame. Does NOT commit until `commit` is called
    *  (or `observe` is called, which commits automatically on non-static frames). */
-  check(frame: Frame): TileMadResult & { signature: Uint8Array } {
+  check(frame: Frame, excludeRects?: readonly NormalizedTileRect[]): TileMadResult & { signature: Uint8Array } {
     const signature = tileSignature(frame);
     if (this.lastSig === null || frame.width !== this.lastWidth || frame.height !== this.lastHeight) {
       return { maxTileMad: Infinity, staticFrame: false, signature };
     }
-    const maxTileMad = maxTileMadOf(this.lastSig, signature);
+    const maxTileMad = maxTileMadOf(this.lastSig, signature, excludedTileMask(excludeRects));
     return { maxTileMad, staticFrame: maxTileMad < this.threshold, signature };
   }
 
@@ -95,8 +132,8 @@ export class TileMadGate {
   }
 
   /** Check and automatically commit when the frame is not static. */
-  observe(frame: Frame): TileMadResult {
-    const res = this.check(frame);
+  observe(frame: Frame, excludeRects?: readonly NormalizedTileRect[]): TileMadResult {
+    const res = this.check(frame, excludeRects);
     if (!res.staticFrame) this.commit(res.signature, frame.width, frame.height);
     return { maxTileMad: res.maxTileMad, staticFrame: res.staticFrame };
   }
