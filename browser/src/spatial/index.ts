@@ -11,7 +11,7 @@ const Q2_LEVELS = new Float32Array([-3, -1, 1, 3]);
 
 export type SpatialBits = 1 | 2 | 8;
 
-export interface SpatialIndex {
+export interface SpatialHeader {
   readonly header: Readonly<Record<string, unknown>>;
   readonly cardIds: readonly string[];
   readonly gridH: number;
@@ -22,9 +22,53 @@ export interface SpatialIndex {
   readonly channelMedian: Float32Array | null;
   readonly stride: number;
   readonly payloadOffset: number;
-  readonly payload: Uint8Array;
+  readonly totalBytes: number;
   readonly bankSha256: string | null;
   readonly artVersions: ReadonlyMap<string, string>;
+}
+
+export interface SpatialIndex extends SpatialHeader {
+  readonly payload: Uint8Array;
+}
+
+/** Synchronous or lazy-async provider of per-card quantized spatial payloads. */
+export interface SpatialCardStore extends SpatialHeader {
+  /** Ensure the requested card positions are loaded locally (no-op for eager indices;
+   *  HTTP 206 Range fetch for `LazyRangeSpatialIndex`). */
+  ensurePositions?(positions: readonly number[]): Promise<void>;
+  /** Raw quantized card payload (`stride` bytes) for `position`, or null if not loaded. */
+  cardPayload(position: number): Uint8Array | null;
+}
+
+/** Wrap an eager `SpatialIndex` as a `SpatialCardStore` with zero payload copies. */
+export function eagerSpatialStore(index: SpatialIndex): SpatialCardStore {
+  return {
+    ...index,
+    cardPayload(position: number): Uint8Array | null {
+      if (!Number.isInteger(position) || position < 0 || position >= index.cardIds.length) return null;
+      const start = position * index.stride;
+      return index.payload.subarray(start, start + index.stride);
+    },
+  };
+}
+
+/** Whether a spatial index header matches the release's bank (`bankSha256` and card IDs).
+ *  Returns a human-readable mismatch reason, or null when compatible. */
+export function spatialBankMismatch(
+  header: Pick<SpatialHeader, "bankSha256" | "cardIds">,
+  bankSha256: string,
+  bankIds: readonly string[],
+): string | null {
+  if (header.bankSha256 !== null && header.bankSha256 !== bankSha256) {
+    return `spatial index bankSha256 ${header.bankSha256.slice(0, 12)} does not match bank ${bankSha256.slice(0, 12)}`;
+  }
+  const indexSet = new Set(header.cardIds);
+  let covered = 0;
+  for (const id of bankIds) if (indexSet.has(id)) covered += 1;
+  if (bankIds.length > 0 && covered === 0) {
+    return "spatial index shares no card ids with the release bank";
+  }
+  return null;
 }
 
 /** Whether `bytes` begins with the `CVSPAT\0` spatial-index magic. */
@@ -152,8 +196,9 @@ export function decodeSpatialCard(
   return out;
 }
 
-/** Parse and validate a `spatial.bin` binary buffer. */
-export function parseSpatialIndex(bytes: Uint8Array): SpatialIndex {
+/** Parse and validate only the prefix + UTF-8 JSON header of a `spatial.bin` buffer.
+ *  Allows HTTP 206 Range readers to inspect metadata and byte ranges without downloading payloads. */
+export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
   if (!isSpatialIndex(bytes)) throw new Error("not a spatial index: missing CVSPAT magic");
   if (bytes.byteLength < 12) throw new Error("spatial index truncated before header length");
   const version = bytes[SPATIAL_MAGIC_PREFIX.length]!;
@@ -210,11 +255,7 @@ export function parseSpatialIndex(bytes: Uint8Array): SpatialIndex {
     }
   }
   const stride = spatialBytesPerCard(gridH, gridW, channels, bits);
-  const payload = bytes.subarray(payloadOffset);
-  const expected = cardIds.length * stride;
-  if (payload.byteLength !== expected) {
-    throw new Error(`spatial index payload has ${payload.byteLength} bytes, expected ${expected}`);
-  }
+  const totalBytes = payloadOffset + cardIds.length * stride;
   const threshold = typeof header.threshold === "number" && Number.isFinite(header.threshold) ? header.threshold : DEFAULT_Q2_THRESHOLD;
   const bankSha256 = typeof header.bankSha256 === "string" ? header.bankSha256 : null;
   return {
@@ -228,8 +269,19 @@ export function parseSpatialIndex(bytes: Uint8Array): SpatialIndex {
     channelMedian,
     stride,
     payloadOffset,
-    payload,
+    totalBytes,
     bankSha256,
     artVersions,
   };
+}
+
+/** Parse and validate a complete `spatial.bin` binary buffer. */
+export function parseSpatialIndex(bytes: Uint8Array): SpatialIndex {
+  const meta = parseSpatialHeader(bytes);
+  const payload = bytes.subarray(meta.payloadOffset);
+  const expected = meta.cardIds.length * meta.stride;
+  if (payload.byteLength !== expected) {
+    throw new Error(`spatial index payload has ${payload.byteLength} bytes, expected ${expected}`);
+  }
+  return { ...meta, payload };
 }

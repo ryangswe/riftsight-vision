@@ -43,12 +43,12 @@ import type { AnalysisWidth } from "./capture.js";
 import { activeAnalyzeIntervalMs, analyzeIntervalMs, cadenceMs, type GeometricScope, MEASURED_PACING_WINDOW, MeasuredPacer, recentMedian, resolveGeometricScope, type MeasuredPacingOption, resolveMeasuredPacing, type SessionMode } from "./cadence.js";
 import { MAX_REST_MS } from "./capture-gate.js";
 import { ANALYSIS_WATCHDOG_MS, DRIVER_TICK_MS, FIRST_ANALYSIS_WATCHDOG_MS, FrameScheduler, HOVER_MAX_AGE_MS, rejectionAnswersInFlight, replyRejection, withinMaxAge } from "./frame-scheduler.js";
-import { ANALYSIS_FAILED, BUSY_ERROR, type FrameEnvelope, type FrameResult, type GeometricStatus, type ReleaseProgress, type ReleaseStatus, type TiltedStatus, type WorkerReply, type WorkerRequest } from "./messages.js";
+import { ANALYSIS_FAILED, BUSY_ERROR, type FrameEnvelope, type FrameResult, type GeometricStatus, type ReleaseProgress, type ReleaseStatus, type SpatialStatus, type TiltedStatus, type WorkerReply, type WorkerRequest } from "./messages.js";
 import { type FractionBox, MAX_OTHER_BOXES } from "./compute-messages.js";
 import { hoverAt } from "./hover-at.js";
 import { ACCEPTED_NMS_IOU, focusGroup } from "./recognition.js";
 import type { LayerCard } from "./hover-geometry.js";
-import type { FrameAnalysis } from "./pipeline.js";
+import type { AmbientMode, FrameAnalysis } from "./pipeline.js";
 import type { SessionStatus } from "./session.js";
 import { CONFIRM_FRAMES } from "./temporal-gate.js";
 
@@ -135,6 +135,8 @@ export interface SessionCoreDeps {
   onAnalysis?(analysis: FrameAnalysis): void;
   /** The geometric stage's state changed. */
   onGeometricStatus?(status: GeometricStatus): void;
+  /** The zero-OpenCV spatial stage's state changed. */
+  onSpatialStatus?(status: SpatialStatus): void;
   /** The tilted retry was turned off for the session. */
   onTiltedStatus?(status: TiltedStatus): void;
   /** Replaceable for tests; `hoverAt` by default. */
@@ -161,12 +163,23 @@ export interface SessionCoreOptions {
   maxOtherBoxes?: number;
   /** The geometric stage was asked for: its status starts as "loading" (null otherwise). */
   geometric?: boolean;
+  /** The zero-OpenCV spatial stage was asked for: its status starts as "loading" (null otherwise). */
+  spatial?: boolean;
   /** True: named cards follow their outline on every frame (`SessionOptions.rotatedOutlines`).
    *  Default false. */
   rotatedOutlines?: boolean;
   /** "focus": each frame asks the geometric stage to verify only the faces at the pointer
    *  (`SessionOptions.geometricScope`). Throws unless the mode is "pointer". Default "all". */
   geometricScope?: GeometricScope;
+  /** True runs recognition only on the faces at the pointer (`focusGroup`) for 8-16x fewer embeddings.
+   *  Requires pointer mode (ignored in always-on mode). Default false. */
+  focusOnly?: boolean;
+  /** Controls off-pointer ambient recognition (`"off"` | `"boxes"` | `"recognized-idle"`). */
+  ambientMode?: AmbientMode;
+  /** False skips the Tracker and TemporalGate on hover-only frames. Default true. */
+  tracks?: boolean;
+  /** Positive luma MAD threshold enabling 8x6 Tile-Max MAD static-frame detector skip. */
+  tileMadThreshold?: number;
   /** Pace analysis from the measured analysis time (`SessionOptions.measuredPacing`). Off when
    *  absent. */
   measuredPacing?: MeasuredPacingOption;
@@ -358,6 +371,10 @@ export class SessionCore {
   private readonly maxOtherBoxes: number;
   private readonly rotatedOutlines: boolean;
   private readonly focusScope: boolean;
+  private readonly focusOnly: boolean;
+  private readonly ambientMode: AmbientMode | undefined;
+  private readonly tracks: boolean | undefined;
+  private readonly tileMadThreshold: number | undefined;
   private readonly hitTest: typeof hoverAt;
   private readonly pacer: MeasuredPacer | null;
   /** `SessionCoreOptions.entryLook`; always false outside pointer mode. */
@@ -417,6 +434,10 @@ export class SessionCore {
     this.maxOtherBoxes = options.maxOtherBoxes ?? MAX_OTHER_BOXES;
     this.rotatedOutlines = options.rotatedOutlines === true;
     this.focusScope = resolveGeometricScope(options.geometricScope, this.mode) === "focus";
+    this.focusOnly = options.focusOnly === true && this.mode === "pointer";
+    this.ambientMode = options.ambientMode;
+    this.tracks = options.tracks;
+    this.tileMadThreshold = options.tileMadThreshold;
     this.hitTest = deps.hoverAt ?? hoverAt;
     const share = resolveMeasuredPacing(options.measuredPacing);
     this.pacer = share === null ? null : new MeasuredPacer(share);
@@ -426,6 +447,7 @@ export class SessionCore {
       state: "loading", error: null, release: null, backend: null, schedule: "idle", frames: 0,
       lastWorkerMs: null, lastRoundTripMs: null, lastFrameError: null,
       geometric: options.geometric ? { state: "loading", reason: null, bytes: null } : null,
+      ...(options.spatial ? { spatial: { state: "loading", reason: null, bytes: null, mode: null } } : {}),
       loading: null,
       tilted: null,
     };
@@ -613,11 +635,11 @@ export class SessionCore {
     // The pointer's own card comes first: when the pointer's group is not verified in the newest
     // result (a seek's look was asked for with the old pointer, and the pointer has moved since),
     // this repeat is a focus look at the pointer, and the full pass follows on the next repeat.
-    const yields = this.focusScope && still && focus !== null && this.result !== null && pointerGroupNeedsLook(this.result.analysis, focus.x, focus.y, this.stageReady());
-    const full = still && !yields;
-    const reuseOf = this.mode === "pointer" && !yields && this.lastLook !== null && this.lastLook.full && this.stillNeedsNothing(sent, mediaTime) ? this.lastLook.requestId : undefined;
+    const yields = (this.focusScope || this.focusOnly) && still && focus !== null && this.result !== null && pointerGroupNeedsLook(this.result.analysis, focus.x, focus.y, this.stageReady());
+    const full = still && !yields && !this.focusOnly;
+    const reuseOf = this.mode === "pointer" && !yields && this.lastLook !== null && (this.lastLook.full || this.focusOnly) && this.stillNeedsNothing(sent, mediaTime, focus) ? this.lastLook.requestId : undefined;
     // With no ready stage the worker analyzes every face whatever the scope: the look is full.
-    sent.full = !this.focusScope || full || !this.stageReady();
+    sent.full = !this.focusOnly && (!this.focusScope || full || !this.stageReady());
     try {
       this.deps.toWorker(
         {
@@ -629,11 +651,17 @@ export class SessionCore {
           // scope: the stage verifies every face, and the pointer only puts the faces holding it
           // first in the tilted retry's order, so that its cap (`maxFacesPerFrame`) does not leave
           // out the card at the pointer. Without a ready stage nothing is sent, as with the option off.
-          ...(this.focusScope && !full
-            ? { geometricScope: "focus" as const, focus }
-            : this.focusScope && focus !== null && this.stageReady()
-              ? { focus }
-              : {}),
+          ...(this.focusOnly
+            ? { focusOnly: true, focus }
+            : this.focusScope && !full
+              ? { geometricScope: "focus" as const, focus }
+              : this.focusScope && focus !== null && this.stageReady()
+                ? { focus }
+                : {}),
+          ...(this.focusOnly && this.focusScope ? { geometricScope: "focus" as const } : {}),
+          ...(this.ambientMode !== undefined ? { ambientMode: this.ambientMode } : {}),
+          ...(this.tracks !== undefined ? { tracks: this.tracks } : {}),
+          ...(this.tileMadThreshold !== undefined ? { tileMadThreshold: this.tileMadThreshold } : {}),
           ...(this.rotatedOutlines ? { rotatedOutlines: true } : {}),
           ...(reuseOf !== undefined ? { reuseOf } : {}),
         },
@@ -655,9 +683,12 @@ export class SessionCore {
     return sent.repeat && last !== null && last.generation === sent.generation && last.videoKey === sent.videoKey && Math.abs(last.mediaTime - mediaTime) < SAME_TIME_SEC;
   }
 
-  /** A still repeat with no unverified face in the newest result has nothing to add. */
-  private stillNeedsNothing(sent: InFlight, mediaTime: number): boolean {
+  /** A still repeat with no unverified face needed for the current pointer has nothing to add. */
+  private stillNeedsNothing(sent: InFlight, mediaTime: number, focus: { x: number; y: number } | null): boolean {
     if (!this.isStillRepeat(sent, mediaTime) || this.result === null) return false;
+    if (this.focusOnly && !this.focusScope) {
+      return focus === null || !pointerGroupUnverified(this.result.analysis, focus.x, focus.y);
+    }
     return !(this.result.analysis.boxes ?? []).some((b) => b.face?.unverified === true);
   }
 
@@ -683,6 +714,11 @@ export class SessionCore {
       case "geometric-status":
         this.st.geometric = { state: reply.state, reason: reply.reason, bytes: reply.bytes };
         this.deps.onGeometricStatus?.(reply);
+        this.publishStatus();
+        return;
+      case "spatial-status":
+        this.st.spatial = { state: reply.state, reason: reply.reason, bytes: reply.bytes, mode: reply.mode ?? null };
+        this.deps.onSpatialStatus?.(reply);
         this.publishStatus();
         return;
       case "tilted-status":
@@ -1000,6 +1036,11 @@ export class SessionCore {
         this.st.geometric = { state: off.state, reason: off.reason, bytes: off.bytes };
         this.deps.onGeometricStatus?.(off);
       }
+      if (this.st.spatial && this.st.spatial.state !== "off") {
+        const off: SpatialStatus = { kind: "spatial-status", state: "off", reason: "idle-unload", bytes: null, mode: null };
+        this.st.spatial = { state: off.state, reason: off.reason, bytes: off.bytes, mode: null };
+        this.deps.onSpatialStatus?.(off);
+      }
       this.st.state = "loading";
       this.analyzedSinceLoad = false;
       this.st.error = null;
@@ -1007,6 +1048,11 @@ export class SessionCore {
       const off: GeometricStatus = { kind: "geometric-status", state: "off", reason: "worker-restarted", bytes: null };
       if (this.st.geometric) this.st.geometric = { state: off.state, reason: off.reason, bytes: off.bytes };
       this.deps.onGeometricStatus?.(off);
+      if (this.st.spatial) {
+        const spOff: SpatialStatus = { kind: "spatial-status", state: "off", reason: "worker-restarted", bytes: null, mode: null };
+        this.st.spatial = { state: spOff.state, reason: spOff.reason, bytes: spOff.bytes, mode: null };
+        this.deps.onSpatialStatus?.(spOff);
+      }
       this.st.state = "loading";
       this.analyzedSinceLoad = false;
       this.st.error = null;
@@ -1025,9 +1071,14 @@ export class SessionCore {
   /** Another worker now loads a release in place of one that never loaded (a fallback): the
    *  geometric stage's status starts again ("loading" when this load asks for a stage, null
    *  otherwise), and the previous load's progress is dropped. Nothing else changes. */
-  reloading(next: { geometric: boolean }): void {
+  reloading(next: { geometric: boolean; spatial?: boolean }): void {
     if (this.st.state !== "loading") return;
     this.st.geometric = next.geometric ? { state: "loading", reason: null, bytes: null } : null;
+    if (next.spatial === true) {
+      this.st.spatial = { state: "loading", reason: null, bytes: null, mode: null };
+    } else if (next.spatial === false) {
+      delete this.st.spatial;
+    }
     this.st.loading = null;
     this.publishStatus();
   }
@@ -1046,13 +1097,13 @@ export class SessionCore {
    * must have started `HOVER_TRIGGER_MIN_GAP_MS` ago.
    */
   private relookForUnverified(): void {
-    if (!this.focusScope || this.st.state !== "ready" || !this.pointerAt || !this.result) return;
+    if ((!this.focusScope && !this.focusOnly) || this.st.state !== "ready" || !this.pointerAt || !this.result) return;
     const { analysis } = this.result;
     const { width, height } = analysis.frame;
     if (!(width > 0 && height > 0)) return;
     if (!pointerGroupNeedsLook(analysis, this.pointerAt.x * width, this.pointerAt.y * height, this.stageReady())) return;
     const now = this.deps.now();
-    const playingAt = this.stageReady() && this.entryEligible(now) ? this.videoTime() : undefined;
+    const playingAt = (this.stageReady() || this.focusOnly) && this.entryEligible(now) ? this.videoTime() : undefined;
     if (this.scheduler.relookDue(now, this.inFlight !== null, playingAt)) this.requestCapture("hover");
   }
 
@@ -1106,14 +1157,15 @@ export class SessionCore {
     const x = fx * width;
     const y = fy * height;
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    // Focus scope: a result is valid where its faces were verified, so nothing is named in a
+    // Focus scope or focusOnly: a result is valid where its faces were verified, so nothing is named in a
     // group that holds a face it did not verify (the card beneath could show through).
-    if (this.focusScope && pointerGroupUnverified(result.analysis, x, y)) return null;
+    const partialFaces = this.focusScope || this.focusOnly;
+    if (partialFaces && pointerGroupUnverified(result.analysis, x, y)) return null;
     const hit = this.hitTest(result.analysis, x, y);
     if (!hit.box || hit.cardId === null || hit.name === null) return null;
     const box = { x: hit.box.x / width, y: hit.box.y / height, width: hit.box.width / width, height: hit.box.height / height };
     const frameBox = { x: hit.box.x, y: hit.box.y, width: hit.box.width, height: hit.box.height };
-    return { cardId: hit.cardId, name: hit.name, box, frameBox, others: this.focusScope ? neighborFaceBoxes(result.analysis, box, this.maxOtherBoxes) : neighborBoxes(result.analysis, box, this.maxOtherBoxes), ...turnedOutline(hit.card) };
+    return { cardId: hit.cardId, name: hit.name, box, frameBox, others: partialFaces ? neighborFaceBoxes(result.analysis, box, this.maxOtherBoxes) : neighborBoxes(result.analysis, box, this.maxOtherBoxes), ...turnedOutline(hit.card) };
   }
 
   /** The card at the pointer in the newest result that may still be shown; null for nothing, or
@@ -1135,7 +1187,7 @@ export class SessionCore {
     const hold = this.hold;
     if (!hold) return fresh;
     if (hold.untilPointerLeaves) return this.readingHold(fresh);
-    if (!fresh && this.focusScope && this.pointerGroupHoldsUnverified()) {
+    if (!fresh && (this.focusScope || this.focusOnly) && this.pointerGroupHoldsUnverified()) {
       // The pointer is on a group the newest result did not fully verify: a held card ends too.
       this.held = null;
       return null;
@@ -1390,6 +1442,7 @@ export class SessionCore {
   private statusKey(): string {
     const s = this.status();
     const g = s.geometric;
+    const sp = s.spatial;
     const t = s.tilted;
     const l = s.loading;
     return [
@@ -1403,6 +1456,7 @@ export class SessionCore {
       s.lastRoundTripMs === null ? "" : String(s.lastRoundTripMs),
       s.lastFrameError ?? "",
       g ? `${g.state}:${g.reason ?? ""}:${g.bytes ?? ""}` : "",
+      sp ? `${sp.state}:${sp.reason ?? ""}:${sp.bytes ?? ""}:${sp.mode ?? ""}` : "",
       t ? `${t.state}:${t.reason ?? ""}` : "",
       l ? `${l.phase}:${l.bytes ?? ""}` : "",
     ].join("\0");

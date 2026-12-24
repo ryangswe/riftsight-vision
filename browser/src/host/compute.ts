@@ -26,7 +26,7 @@ export interface HostComputeEnv {
   createWorker(): WorkerLike;
   /** Called once, after the origin check passes; never for a page that gives null. */
   loadRequest: () => LoadRequest | Promise<LoadRequest>;
-  release?: Pick<ComputeFrameEnv, "chooseRelease" | "recordSkip" | "onDecision" | "onGeometricStatus">;
+  release?: Pick<ComputeFrameEnv, "chooseRelease" | "recordSkip" | "onDecision" | "onGeometricStatus" | "onSpatialStatus">;
   /** Read-only observers. `onShown` is called synchronously, before each shown card is posted, and
    *  receives the card that will be posted: it must not modify it. */
   observe?: Pick<ComputeFrameEnv, "onShown" | "onAnalysis">;
@@ -58,6 +58,10 @@ export async function startHostCompute(env: HostComputeEnv): Promise<HostCompute
     const field = Object.entries(loadRequest).find(([key, value]) => key.startsWith("geometric") && value !== undefined)?.[0];
     if (field !== undefined) throw new Error(`startHostCompute: the load request has ${field}, but this product has no geometric stage`);
   }
+  if (!config.capabilities.spatialStage) {
+    const field = Object.entries(loadRequest).find(([key, value]) => key.startsWith("spatial") && value !== undefined)?.[0];
+    if (field !== undefined) throw new Error(`startHostCompute: the load request has ${field}, but this product has no spatial stage`);
+  }
   const keepCard = await createSwitches(env.storage, NO_CHANGES).keepCard();
 
   const frame = startComputeFrame({
@@ -68,6 +72,8 @@ export async function startHostCompute(env: HostComputeEnv): Promise<HostCompute
     protocol: computeProtocol(config.tag),
     ...STANDARD_PRESET,
     ...(config.capabilities.geometricStage ? GEOMETRIC_OPTIONS : {}),
+    ...(config.capabilities.spatialStage ? SPATIAL_OPTIONS : {}),
+    ...(config.capabilities.focusOnly ? FOCUS_ONLY_OPTIONS : {}),
     hold: keepCard ? READING_HOLD : SHOWN_HOLD,
     idleUnloadMs: env.devIdleUnloadMs ?? STANDARD_PRESET.idleUnloadMs,
     // By name, so a stray field on either object can never replace an option set above.
@@ -76,6 +82,7 @@ export async function startHostCompute(env: HostComputeEnv): Promise<HostCompute
       recordSkip: env.release?.recordSkip,
       onDecision: env.release?.onDecision,
       onGeometricStatus: env.release?.onGeometricStatus,
+      onSpatialStatus: env.release?.onSpatialStatus,
       onShown: env.observe?.onShown,
       onAnalysis: env.observe?.onAnalysis,
     }),
@@ -118,4 +125,16 @@ export const STANDARD_PRESET: Readonly<{ mode: "pointer"; rotatedOutlines: true;
 export const GEOMETRIC_OPTIONS: Readonly<{ geometricScope: "focus"; geometricLoad: "pointer" }> = Object.freeze({
   geometricScope: "focus",
   geometricLoad: "pointer",
+});
+
+/** What `capabilities.spatialStage: true` adds to the preset: lazy load on earliest pointer. */
+export const SPATIAL_OPTIONS: Readonly<{ spatialLoad: "pointer" }> = Object.freeze({
+  spatialLoad: "pointer",
+});
+
+/** What `capabilities.focusOnly: true` adds to the preset: pointer-only recognition + Tile-MAD skip + no tracker. */
+export const FOCUS_ONLY_OPTIONS: Readonly<{ focusOnly: true; tracks: false; tileMadThreshold: 4 }> = Object.freeze({
+  focusOnly: true,
+  tracks: false,
+  tileMadThreshold: 4,
 });

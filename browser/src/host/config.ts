@@ -20,6 +20,12 @@ export interface ProductConfig {
     /** The product's releases can carry a geometric stage: focus scope, and the stage loads at
      *  the earliest pointer. False: a load request with geometric fields is refused at start. */
     geometricStage: boolean;
+    /** Optional: the product's releases can carry a zero-OpenCV spatial stage (`spatial.bin`),
+     *  loaded lazily at the earliest pointer. Absent/false refuses `spatial*` load fields. */
+    spatialStage?: boolean;
+    /** Optional: run recognition only on the pointer's focus group (`focusOnly: true`,
+     *  `tracks: false`, `tileMadThreshold: 4`) for 8-16x faster hover latency. */
+    focusOnly?: boolean;
   };
 }
 
@@ -90,5 +96,16 @@ export function productConfigError(raw: unknown): string | null {
     if (bad) return bad;
   }
 
-  return booleansError(raw.capabilities, ["geometricStage"], "capabilities");
+  return capabilitiesError(raw.capabilities);
+}
+
+function capabilitiesError(raw: unknown): string | null {
+  if (!isRecord(raw)) return "capabilities: must be an object";
+  const extra = unknownKeys(raw, ["geometricStage", "spatialStage", "focusOnly"], "capabilities");
+  if (extra) return extra;
+  if (typeof raw.geometricStage !== "boolean") return "capabilities.geometricStage: must be a boolean";
+  for (const k of ["spatialStage", "focusOnly"] as const) {
+    if (raw[k] !== undefined && typeof raw[k] !== "boolean") return `capabilities.${k}: must be a boolean`;
+  }
+  return null;
 }

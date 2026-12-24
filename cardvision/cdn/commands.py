@@ -96,6 +96,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                                         "(default: releases.legalDir)")
     parser.add_argument("--geometric", help="publish-release: the release's geometric settings file (index.path on this CDN)")
     parser.add_argument("--geo-manifest-sha256", help="publish-release: the SHA-256 of that index's manifest")
+    parser.add_argument("--spatial", help="publish-release: the release's spatial.json settings file (index.path: spatial.bin)")
+    parser.add_argument("--spatial-index", help="publish-release: optional path to spatial.bin (defaults to spatial.bin beside --spatial)")
     parser.add_argument("--set-pointer", action="store_true",
                         help="publish-release: write the pointer (and the data files' entries) into --config first")
     parser.add_argument("--verdict-r", help="publish-release: the update's VERDICT-R.json (cardvision refresh "

@@ -39,9 +39,9 @@ import {
   sourceSize,
 } from "./capture.js";
 import { type AnalysisState, DRIVER_TICK_MS } from "./frame-scheduler.js";
-import type { GeometricStatus, ReleaseStatus } from "./messages.js";
+import type { GeometricStatus, ReleaseStatus, SpatialStatus } from "./messages.js";
 import { type Grab, type GrabDeps, grabFrame, NO_CONTEXT, NO_PICTURE } from "./page-capture.js";
-import type { FrameAnalysis } from "./pipeline.js";
+import type { AmbientMode, FrameAnalysis } from "./pipeline.js";
 import type { ExecutionProvider } from "./providers.js";
 import type { LoadRequest } from "./remote/choose.js";
 import type { SessionCore, Shown as CoreShown } from "./session-core.js";
@@ -97,6 +97,23 @@ export interface SessionOptions {
    *  applies to and did not verify on that analysis is not named until one verifies it. It needs
    *  `mode: "pointer"` (any other mode throws) and does nothing without `geometricUrl`. */
   geometricScope?: GeometricScope;
+  /** URL of a zero-OpenCV `spatial.json` settings document or `spatial.bin` index. Optional and
+   *  off by default. Requires no WebGPU and no OpenCV.js; `status().spatial` reports its state. */
+  spatialUrl?: string | URL;
+  /** Expected SHA-256 of `spatial.bin` (verified on eager fetches and 200 OK Range fallbacks). */
+  spatialIndexSha256?: string;
+  /** True (default for HTTP URLs) uses HTTP 206 Range slicing; false fetches eagerly. */
+  spatialLazy?: boolean;
+  /** False turns the spatial stage watchdog off (default: on). */
+  spatialWatchdog?: boolean;
+  /** True runs recognition only on the faces at the pointer (`focusGroup`) for 8-16x faster hover. */
+  focusOnly?: boolean;
+  /** Controls off-pointer ambient recognition (`"off"` | `"boxes"` | `"recognized-idle"`). */
+  ambientMode?: AmbientMode;
+  /** False skips the Tracker and TemporalGate on hover-only sessions. */
+  tracks?: boolean;
+  /** Positive luma MAD threshold enabling 8x6 Tile-Max MAD static-frame detector skip. */
+  tileMadThreshold?: number;
   /** Called whenever the status or what would be shown may have changed. */
   onUpdate?: () => void;
 }
@@ -140,6 +157,8 @@ export interface SessionStatus {
   /** The geometric stage's state as the worker last reported it, or off with the reason
    *  `worker-restarted` after a restart; null when none was asked for. */
   geometric?: { state: GeometricStatus["state"]; reason: string | null; bytes: number | null } | null;
+  /** The zero-OpenCV spatial stage's state as the worker last reported it; null when none was asked for. */
+  spatial?: { state: SpatialStatus["state"]; reason: string | null; bytes: number | null; mode?: "range" | "eager" | null } | null;
   /** The tilted retry: on when the release turns it on, off with the worker's reason once it is
    *  turned off for the session; null when the release does not turn it on. */
   tilted?: { state: "on" | "off"; reason: string | null } | null;
@@ -288,6 +307,10 @@ export function createSession(source: FrameSource, options: SessionOptions): Ses
     ...(options.geometricUrl !== undefined ? { geometricUrl: new URL(options.geometricUrl, location.href).href } : {}),
     ...(options.geometricManifestSha256 !== undefined ? { geometricManifestSha256: options.geometricManifestSha256 } : {}),
     ...(options.geometricWatchdog === false ? { geometricWatchdog: false } : {}),
+    ...(options.spatialUrl !== undefined ? { spatialUrl: new URL(options.spatialUrl, location.href).href } : {}),
+    ...(options.spatialIndexSha256 !== undefined ? { spatialIndexSha256: options.spatialIndexSha256 } : {}),
+    ...(options.spatialLazy !== undefined ? { spatialLazy: options.spatialLazy } : {}),
+    ...(options.spatialWatchdog === false ? { spatialWatchdog: false } : {}),
   };
 
   // The video's events, before the worker session that `capture` and `mediaTimeNow` serve. Its
@@ -312,6 +335,10 @@ export function createSession(source: FrameSource, options: SessionOptions): Ses
     ...(options.measuredPacing ? { measuredPacing: options.measuredPacing } : {}),
     ...(options.rotatedOutlines ? { rotatedOutlines: true } : {}),
     ...(options.geometricScope === "focus" ? { geometricScope: "focus" as const } : {}),
+    ...(options.focusOnly !== undefined ? { focusOnly: options.focusOnly } : {}),
+    ...(options.ambientMode !== undefined ? { ambientMode: options.ambientMode } : {}),
+    ...(options.tracks !== undefined ? { tracks: options.tracks } : {}),
+    ...(options.tileMadThreshold !== undefined ? { tileMadThreshold: options.tileMadThreshold } : {}),
     capture,
     // The max-age rule, the staleness rule and a look's date read the video's time when they
     // run, as 0.5 did: a paused video reports no frame, and its time is still known.

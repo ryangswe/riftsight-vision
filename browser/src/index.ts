@@ -16,7 +16,18 @@
 //
 // The modules behind them are exported too, for callers that want one step on its own.
 
-export { analyzeFrame, type LoadedRelease, type LoadOptions, type LoadProgress, type LoadTimings, loadRelease, type ModelLoadTimings, ReleaseError } from "./load.js";
+export {
+  analyzeFrame,
+  type LoadedRelease,
+  type LoadOptions,
+  type LoadProgress,
+  type LoadTimings,
+  loadRelease,
+  loadSpatial,
+  type ModelLoadTimings,
+  ReleaseError,
+  type SpatialLoadOptions,
+} from "./load.js";
 export type { SessionSetup } from "./ort.js";
 export { type ClientBox, createSession, type Session, type SessionOptions, type SessionStatus, type Shown } from "./session.js";
 export { type AmbientMode, type AnalyzeOptions, type BoxResult, type FaceResult, type FrameAnalysis, hoverAt, hoverCardsOf, Pipeline, type PipelineOptions } from "./pipeline.js";
@@ -68,18 +79,25 @@ export { type BatchEmbedder, Embedder, type EmbedderSettings, SPATIAL_OUTPUT_NAM
 export {
   decodeSpatialCard,
   DEFAULT_Q2_THRESHOLD,
+  eagerSpatialStore,
   isSpatialIndex,
   normalizeSpatialChw,
+  parseSpatialHeader,
   parseSpatialIndex,
   SPATIAL_FORMAT_VERSION,
   SPATIAL_KIND,
   SPATIAL_MAGIC_PREFIX,
+  spatialBankMismatch,
   spatialBytesPerCard,
   spatialCardByteRange,
   type SpatialBits,
+  type SpatialCardStore,
+  type SpatialHeader,
   type SpatialIndex,
 } from "./spatial/index.js";
+export { LazyRangeSpatialIndex, type LazySpatialOptions } from "./spatial/range-index.js";
 export { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
+export type { SpatialStatus } from "./messages.js";
 export { type AnalysisState, FrameScheduler, HOVER_MAX_AGE_MS, replyRejection } from "./frame-scheduler.js";
 export { computeCardQuad, type LayerCard, type NormalizedBounds, pointInConvexQuad, resolveHoveredCard } from "./hover-geometry.js";
 export { HOVER_SELECTIONS, type HoverOutcome, type HoverSelection, hoverOrder, resolveHover, selectHoverLayer } from "./hover-layer.js";

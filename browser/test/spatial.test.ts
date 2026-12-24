@@ -2,15 +2,22 @@
 // Tests for `spatial.bin` binary parser, SpatialStage local-neighborhood MaxSim, and single-pass
 // Pipeline integration (src/spatial/index.ts, src/spatial/stage.ts, src/pipeline.ts).
 
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import { rectOf } from "../src/boxes.js";
 import type { FrameDetector } from "../src/detector/detector.js";
+import { FOCUS_ONLY_OPTIONS, SPATIAL_OPTIONS, startHostCompute } from "../src/host/compute.js";
+import { productConfigError, type ProductConfig } from "../src/host/config.js";
+import { loadSpatial, type LoadedRelease } from "../src/load.js";
+import type { WorkerReply, WorkerRequest } from "../src/messages.js";
 import { hoverAt, Pipeline } from "../src/pipeline.js";
+import { SessionCore } from "../src/session-core.js";
 import {
   decodeSpatialCard,
   isSpatialIndex,
   normalizeSpatialChw,
+  parseSpatialHeader,
   parseSpatialIndex,
   SPATIAL_FORMAT_VERSION,
   SPATIAL_KIND,
@@ -18,7 +25,10 @@ import {
   spatialCardByteRange,
   type SpatialBits,
 } from "../src/spatial/index.js";
+import { LazyRangeSpatialIndex } from "../src/spatial/range-index.js";
 import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, SpatialStage } from "../src/spatial/stage.js";
+import { createWorkerHost } from "../src/worker-host.js";
+import { createWorkerSession, plainLoad, type WorkerLike } from "../src/worker-session.js";
 import { solidFrame } from "./support.js";
 
 /** Build a valid `CVSPAT\0\x01` buffer from `[N, C, H, W]` features matching Python `encode_spatial`. */
@@ -238,5 +248,305 @@ describe("spatial.bin codec & SpatialStage", () => {
     expect(hoverAt(after, 40, 50)?.cardId).toBe("A");
     expect(after.boxes[0]!.face!.geometric?.before.accepted).toBe(false);
     expect(after.boxes[0]!.face!.accepted).toBe(true);
+    expect(after.timings.spatialMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+function sha256Hex(buf: ArrayBuffer | Uint8Array): string {
+  const view = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  return createHash("sha256").update(view).digest("hex");
+}
+
+function makeRangeFetch(files: Record<string, Uint8Array>, supportRange = true): {
+  fetchFn: typeof fetch;
+  calls: Array<{ url: string; range: string | null }>;
+} {
+  const calls: Array<{ url: string; range: string | null }> = [];
+  const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const headers = new Headers(init?.headers);
+    const range = headers.get("Range");
+    calls.push({ url, range });
+    const bytes = files[url];
+    if (!bytes) return new Response(null, { status: 404 });
+    if (supportRange && range) {
+      const m = /^bytes=(\d+)-(\d+)$/.exec(range);
+      if (m) {
+        const start = Number.parseInt(m[1]!, 10);
+        const end = Math.min(bytes.byteLength - 1, Number.parseInt(m[2]!, 10));
+        const slice = bytes.slice(start, end + 1);
+        return new Response(slice, {
+          status: 206,
+          headers: { "Content-Range": `bytes ${start}-${end}/${bytes.byteLength}` },
+        });
+      }
+    }
+    return new Response(bytes.slice(), { status: 200 });
+  }) as typeof fetch;
+  return { fetchFn, calls };
+}
+
+describe("LazyRangeSpatialIndex, loadSpatial, worker-host, and SessionCore/host-compute wiring", () => {
+  it("loads only header over HTTP 206 Range and matches eager SpatialStage bit-for-bit", async () => {
+    const channels = 16;
+    const ids = Array.from({ length: 40 }, (_, i) => `CARD-${String(i).padStart(3, "0")}`);
+    const feats = ids.map((_, i) => makeFeatureMap(1000 + i * 29, channels, 8, 8));
+    const bin = buildSpatialBin(ids, feats, 8, 8, channels, 2);
+    const bankSha = "a".repeat(64);
+    const meta = parseSpatialHeader(bin);
+    const hdrJson = new TextEncoder().encode(JSON.stringify({ ...meta.header, bankSha256: bankSha }));
+    const boundBin = new Uint8Array(12 + hdrJson.byteLength + ids.length * meta.stride);
+    boundBin.set(bin.subarray(0, 8), 0);
+    new DataView(boundBin.buffer).setUint32(8, hdrJson.byteLength, true);
+    boundBin.set(hdrJson, 12);
+    boundBin.set(bin.subarray(meta.payloadOffset), 12 + hdrJson.byteLength);
+
+    const url = "https://cdn.example/vision/releases/0123456789abcdef/spatial.bin";
+    const { fetchFn, calls } = makeRangeFetch({ [url]: boundBin }, true);
+    const lazy = await LazyRangeSpatialIndex.open(url, {
+      fetchFn,
+      sha256Hex: async (b) => sha256Hex(b),
+      expectedSha256: sha256Hex(boundBin),
+      bankSha256: bankSha,
+      bankIds: ids,
+      initialProbeBytes: 4096,
+    });
+    expect(lazy.mode).toBe("range");
+    expect(lazy.fetchedBytes).toBeLessThan(boundBin.byteLength);
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+
+    const eagerStage = new SpatialStage(parseSpatialIndex(boundBin));
+    const lazyStage = new SpatialStage(lazy);
+    const ranked = [
+      { cardId: "CARD-035", cosine: 0.58 },
+      { cardId: "CARD-036", cosine: 0.51 },
+      { cardId: "CARD-020", cosine: 0.49 },
+      { cardId: "CARD-025", cosine: 0.48 },
+      { cardId: "CARD-039", cosine: 0.47 },
+    ];
+    const eagerRes = eagerStage.verifyFeatures(feats[35]!, ranked);
+    const lazyRes = await lazyStage.verifyFeaturesAsync(feats[35]!, ranked);
+    expect(lazyRes.candidates).toEqual(eagerRes.candidates);
+    expect(lazy.fetchedBytes).toBeLessThan(boundBin.byteLength);
+
+    // Second call on cached cards triggers zero additional HTTP requests.
+    const reqsBefore = lazy.rangeRequests;
+    await lazyStage.verifyFeaturesAsync(feats[35]!, ranked);
+    expect(lazy.rangeRequests).toBe(reqsBefore);
+  });
+
+  it("falls back transparently to SHA-256-verified 200 OK and fails closed on SHA or shape mismatch", async () => {
+    const channels = 16;
+    const ids = ["C0", "C1", "C2"];
+    const feats = ids.map((_, i) => makeFeatureMap(200 + i * 17, channels, 8, 8));
+    const bin = buildSpatialBin(ids, feats, 8, 8, channels, 2);
+    const url = "https://cdn.example/vision/releases/0123456789abcdef/spatial.bin";
+    const settingsUrl = "https://cdn.example/vision/releases/0123456789abcdef/spatial.json";
+    const settingsBytes = new TextEncoder().encode(JSON.stringify({ index: { path: "spatial.bin", sha256: sha256Hex(bin) } }));
+
+    const { fetchFn } = makeRangeFetch({ [url]: bin, [settingsUrl]: settingsBytes }, false);
+    const opened = await loadSpatial(
+      { stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [16, 8, 8] } },
+      settingsUrl,
+      { fetchFn, sha256Hex: async (b) => sha256Hex(b) },
+    );
+    expect(opened.mode).toBe("eager");
+    expect(opened.bytes).toBe(bin.byteLength);
+
+    await expect(
+      loadSpatial(
+        { stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, identities: new Map(), spatialShape: null } },
+        settingsUrl,
+        { fetchFn, sha256Hex: async (b) => sha256Hex(b) },
+      ),
+    ).rejects.toThrow(/does not expose a spatial output/);
+
+    await expect(
+      loadSpatial(
+        { stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [48, 8, 8] } },
+        settingsUrl,
+        { fetchFn, sha256Hex: async (b) => sha256Hex(b) },
+      ),
+    ).rejects.toThrow(/shape/);
+
+    await expect(
+      LazyRangeSpatialIndex.open(url, {
+        fetchFn,
+        sha256Hex: async (b) => sha256Hex(b),
+        expectedSha256: "0".repeat(64),
+      }),
+    ).rejects.toThrow(/SHA-256 mismatch/);
+  });
+
+  it("loads spatial stage in worker-host via load-spatial and splits/strips it in worker-session & host-compute", async () => {
+    const channels = 16;
+    const ids = ["A", "B", "C"];
+    const feats = ids.map((_, i) => makeFeatureMap(300 + i * 11, channels, 8, 8));
+    const bin = buildSpatialBin(ids, feats, 8, 8, channels, 2);
+    const stage = new SpatialStage(parseSpatialIndex(bin));
+
+    const replies: WorkerReply[] = [];
+    let attached: SpatialStage | null = null;
+    const fakePipeline = {
+      get geometricStage() { return null; },
+      get spatialStage() { return attached; },
+      setGeometric() {},
+      setSpatial(s: SpatialStage | null) { attached = s; },
+      setTiltedRetry() {},
+      takeGeometricFailure: () => null,
+      takeSpatialFailure: () => null,
+      takeTiltedFailure: () => null,
+      analyze: async () => ({
+        frame: { width: 100, height: 100 },
+        boxes: [],
+        hover: { selection: "accepted-nms" as const, cards: [] },
+        tracks: { shown: false, cards: [] },
+        discontinuity: false,
+        retried: 0,
+        embeddings: 0,
+        timings: { detectorMs: 1, recognizeMs: 1, analyzeMs: 2 },
+      }),
+    };
+    const host = createWorkerHost({
+      post: (r) => replies.push(r),
+      loadRelease: async () => ({
+        release: {
+          id: "0123456789abcdef",
+          game: "toy",
+          locale: "en",
+          detector: { version: "d1", settings: { decode: { threshold: 0.3, nmsIou: 0.45, maxProposals: 80 }, minCropPx: 24 } },
+          recognizer: { version: "r1" },
+          bank: { cardCount: 3 },
+          catalog: { cardCount: 3 },
+          identity: { level: "name" },
+          accept: { tau: 0.62, delta: 0.05, rotationRetry: false },
+          hover: { selection: "accepted-nms", maxAgeMs: 2000 },
+          runtime: { analysisWidth: { min: 720, max: 1920 }, ortWeb: "1.29.0" },
+        } as unknown as LoadedRelease["release"],
+        pipeline: fakePipeline as unknown as Pipeline,
+        backend: { detector: "wasm", recognizer: "wasm" },
+        cards: [],
+        names: new Map(),
+        stageInputs: { bankSha256: "c".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [16, 8, 8] },
+        dispose: async () => {},
+      }),
+      wasmPaths: "/",
+      voteDevice: async () => null,
+      openStage: async () => { throw new Error("unused"); },
+      openSpatial: async () => ({ stage, bytes: bin.byteLength, mode: "range" as const }),
+      releaseDevice: () => {},
+      readBitmap: () => null,
+    });
+
+    await host.handle({ kind: "load", releaseUrl: "release.json" });
+    await host.handle({ kind: "load-spatial", spatialUrl: "https://cdn.example/spatial.json", spatialLazy: true });
+    expect(attached).toBe(stage);
+    expect(replies.filter((r) => r.kind === "spatial-status")).toEqual([
+      { kind: "spatial-status", state: "loading", reason: null, bytes: null },
+      { kind: "spatial-status", state: "ready", reason: null, bytes: bin.byteLength, mode: "range" },
+    ]);
+
+    const fullLoad = {
+      kind: "load" as const,
+      releaseUrl: "release.json",
+      spatialUrl: "https://cdn.example/spatial.json",
+      spatialIndexSha256: "d".repeat(64),
+      spatialLazy: true,
+    };
+    expect(plainLoad(fullLoad)).toEqual({ kind: "load", releaseUrl: "release.json" });
+
+    const sent: WorkerRequest[] = [];
+    let worker: WorkerLike | null = null;
+    const ws = createWorkerSession({
+      createWorker: () => {
+        worker = {
+          postMessage: (m) => sent.push(m),
+          terminate: () => {},
+          onmessage: null,
+          onerror: null,
+        };
+        return worker;
+      },
+      loadRequest: fullLoad,
+      now: () => 0,
+      spatialLoad: "pointer",
+      focusOnly: true,
+      tracks: false,
+      tileMadThreshold: 4,
+      capture: () => {},
+    });
+    expect(sent).toEqual([{ kind: "load", releaseUrl: "release.json" }]);
+    worker!.onmessage?.({
+      data: {
+        kind: "release-status",
+        ok: true,
+        error: null,
+        release: {
+          id: "0123456789abcdef",
+          game: "toy",
+          locale: "en",
+          detector: { version: "d1", ep: "wasm" },
+          recognizer: { version: "r1", ep: "wasm" },
+          bankCards: 3,
+          catalogCards: 3,
+          identityLevel: "name",
+          decode: { threshold: 0.3, nmsIou: 0.45, maxProposals: 80, minCropPx: 24 },
+          accept: { tau: 0.62, delta: 0.05, rotationRetry: false },
+          hoverSelection: "accepted-nms",
+          hoverMaxAgeMs: 2000,
+          analysisWidth: { min: 720, max: 1920 },
+          ortWeb: "1.29.0",
+        },
+        cards: [],
+      },
+    } as unknown as MessageEvent<WorkerReply>);
+    ws.pointed();
+    expect(sent[1]).toEqual({
+      kind: "load-spatial",
+      spatialUrl: "https://cdn.example/spatial.json",
+      spatialIndexSha256: "d".repeat(64),
+      spatialLazy: true,
+    });
+    ws.stop();
+
+    const baseCfg: ProductConfig = {
+      tag: "toy-tag",
+      name: "Toy",
+      sites: { youtube: true, twitch: false },
+      dev: false,
+      frames: { compute: "compute.html", view: "view.html" },
+      outline: { edgeColor: "#fff", glowColor: "#000" },
+      capabilities: { geometricStage: false },
+    };
+    expect(productConfigError(baseCfg)).toBeNull();
+    expect(productConfigError({ ...baseCfg, capabilities: { geometricStage: false, spatialStage: true, focusOnly: true } })).toBeNull();
+    expect(productConfigError({ ...baseCfg, capabilities: { geometricStage: false, spatialStage: "yes" } })).toMatch(/spatialStage/);
+
+    const coreSent: WorkerRequest[] = [];
+    const core = new SessionCore(
+      { now: () => 100, toWorker: (r) => coreSent.push(r), capture: () => {} },
+      { focusOnly: true, tracks: false, tileMadThreshold: 4, spatial: true },
+    );
+    expect(core.status().spatial).toEqual({ state: "loading", reason: null, bytes: null, mode: null });
+    core.fromWorker({ kind: "spatial-status", state: "ready", reason: null, bytes: 1024, mode: "range" });
+    expect(core.status().spatial).toEqual({ state: "ready", reason: null, bytes: 1024, mode: "range" });
+
+    const win = {
+      parent: { postMessage: () => {} },
+      location: { ancestorOrigins: ["https://www.youtube.com"] },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    await expect(
+      startHostCompute({
+        config: baseCfg,
+        win,
+        storage: { get: async () => ({}) },
+        createWorker: () => ({ postMessage: () => {}, terminate: () => {}, onmessage: null, onerror: null }),
+        loadRequest: () => fullLoad,
+      }),
+    ).rejects.toThrow(/no spatial stage/);
+    expect(SPATIAL_OPTIONS).toEqual({ spatialLoad: "pointer" });
+    expect(FOCUS_ONLY_OPTIONS).toEqual({ focusOnly: true, tracks: false, tileMadThreshold: 4 });
   });
 });

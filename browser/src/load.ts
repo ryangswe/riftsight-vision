@@ -8,6 +8,10 @@ import { Embedder } from "./embedder.js";
 import { configureOrt, ortWebVersion, type SessionSetup, takeSessionFailures } from "./ort.js";
 import type { Cv } from "./geometric/features.js";
 import { type GeometricStage, openGeometricStage, type StageIndex, type StageVoter, voteIdentities } from "./geometric/stage.js";
+import { isSpatialIndex, parseSpatialIndex, spatialBankMismatch, type SpatialCardStore } from "./spatial/index.js";
+import { LazyRangeSpatialIndex } from "./spatial/range-index.js";
+import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
+import { readResponseBytes } from "./response-bytes.js";
 import type { FrameAnalysis, Pipeline } from "./pipeline.js";
 import { RELEASE_FILES_BASE, releaseFileKey } from "./messages.js";
 import type { ExecutionProvider } from "./providers.js";
@@ -100,9 +104,14 @@ export interface LoadedRelease {
   /** The catalog's cards, and card id to name. */
   cards: CatalogCard[];
   names: Map<string, string>;
-  /** What a geometric stage must serve: the bank's SHA-256 and card ids, and card id to
-   *  identity key for the vote (the catalog's rule with the release's groups over it). */
-  stageInputs: { bankSha256: string; bankIds: string[]; identities: Map<string, string> };
+  /** What a geometric or spatial stage must serve: the bank's SHA-256 and card ids, card id to
+   *  identity key for the vote, and the recognizer's `[C, H, W]` spatial output shape (if any). */
+  stageInputs: {
+    bankSha256: string;
+    bankIds: string[];
+    identities: Map<string, string>;
+    spatialShape?: readonly [number, number, number] | null;
+  };
   /** Where the load's time went. Set by `loadRelease`; optional so that a stand-in made
    *  elsewhere need not state it. */
   timings?: LoadTimings;
@@ -209,6 +218,7 @@ export async function loadRelease(releaseUrl: string | URL, options: LoadOptions
       bankSha256: data.release.bank.sha256,
       bankIds: [...new Set(data.bank.ids)],
       identities: voteIdentities(data.cards, data.release.identity.level, data.identityGroups),
+      spatialShape: built.embedder instanceof Embedder ? built.embedder.spatialShape : null,
     },
     ...(noted.recognizer && noted.detector
       ? { timings: { startedAtMs: ms(started), filesMs: ms(filesMs), readMs: ms(readMs), recognizer: noted.recognizer, detector: noted.detector, totalMs: ms(performance.now() - started) } }
@@ -259,4 +269,133 @@ export async function loadGeometric(
       return response.text();
     });
   return openGeometricStage(url, { ...loaders, fetchText, ...loaded.stageInputs });
+}
+
+export interface SpatialLoadOptions {
+  /** Use HTTP 206 Range slicing for `spatial.bin` (default: true for HTTP(S) URLs, false when `files` is used). */
+  lazy?: boolean;
+  /** Expected SHA-256 of the `spatial.bin` file (verified on eager fetches and 200 OK Range fallbacks). */
+  indexSha256?: string;
+  /** Expected SHA-256 of the `spatial.json` settings document (when `spatialUrl` points to JSON). */
+  settingsSha256?: string;
+  /** Local files map (matching `LoadOptions.files`) for offline / bundled spatial loading. */
+  files?: Record<string, Blob>;
+  fetchFn?: typeof fetch;
+  sha256Hex?: (bytes: ArrayBuffer) => Promise<string>;
+}
+
+async function defaultLoadSha256Hex(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Open a zero-OpenCV `SpatialStage` from either a `spatial.json` settings document or a direct
+ * `spatial.bin` URL for a loaded release. Verifies bank binding (`bankSha256` and card IDs) and
+ * recognizer spatial output shape `[C, H, W]`, failing closed on any mismatch.
+ */
+export async function loadSpatial(
+  loaded: Pick<LoadedRelease, "stageInputs">,
+  spatialUrl: string | URL,
+  options: SpatialLoadOptions = {},
+): Promise<{ stage: SpatialStage; bytes: number; mode: "range" | "eager" }> {
+  const shape = loaded.stageInputs.spatialShape;
+  if (shape === null) {
+    throw new Error("recognizer model does not expose a spatial output tensor");
+  }
+  const base = options.files ? RELEASE_FILES_BASE : typeof location !== "undefined" ? location.href : undefined;
+  const url = new URL(spatialUrl, base).href;
+  const sha256Hex = options.sha256Hex ?? defaultLoadSha256Hex;
+  const fetchFn: typeof fetch =
+    options.fetchFn ??
+    (options.files
+      ? (async (input: RequestInfo | URL) => {
+          const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+          const res = await filesFetch(options.files!)(href);
+          const buf = await res.arrayBuffer();
+          return new Response(buf, { status: 200 });
+        }) as typeof fetch
+      : (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
+
+  let config: SpatialConfig = DEFAULT_SPATIAL_CONFIG;
+  let indexUrl = url;
+  let expectedIndexSha256 = options.indexSha256;
+  const looksBinary = /\.bin(?:[?#]|$)/i.test(url);
+
+  if (!looksBinary) {
+    const res = await fetchFn(url, { credentials: "omit", referrerPolicy: "no-referrer" });
+    if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+    const buf = await readResponseBytes(res);
+    const bytes = new Uint8Array(buf);
+    if (isSpatialIndex(bytes)) {
+      if (expectedIndexSha256 !== undefined) {
+        const actual = await sha256Hex(buf);
+        if (actual !== expectedIndexSha256) throw new Error("spatial index SHA-256 mismatch");
+      }
+      const parsed = parseSpatialIndex(bytes);
+      const mismatch = spatialBankMismatch(parsed, loaded.stageInputs.bankSha256, loaded.stageInputs.bankIds);
+      if (mismatch) throw new Error(mismatch);
+      if (shape && (shape[0] !== parsed.channels || shape[1] !== parsed.gridH || shape[2] !== parsed.gridW)) {
+        throw new Error(`spatial index shape [${parsed.channels}, ${parsed.gridH}, ${parsed.gridW}] != recognizer [${shape.join(", ")}]`);
+      }
+      return { stage: new SpatialStage(parsed, config), bytes: bytes.byteLength, mode: "eager" };
+    }
+    if (options.settingsSha256 !== undefined) {
+      const actual = await sha256Hex(buf);
+      if (actual !== options.settingsSha256) throw new Error("spatial settings SHA-256 mismatch");
+    }
+    const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    config = parseSpatialConfig(raw);
+    const indexBlock = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>).index : null;
+    if (typeof indexBlock !== "object" || indexBlock === null || Array.isArray(indexBlock) || typeof (indexBlock as Record<string, unknown>).path !== "string") {
+      throw new Error("spatial settings document has no index.path");
+    }
+    indexUrl = new URL((indexBlock as Record<string, unknown>).path as string, url).href;
+    if (expectedIndexSha256 === undefined && typeof (indexBlock as Record<string, unknown>).sha256 === "string") {
+      expectedIndexSha256 = (indexBlock as Record<string, unknown>).sha256 as string;
+    }
+  }
+
+  const useLazy = options.lazy ?? !options.files;
+  let store: SpatialCardStore;
+  let mode: "range" | "eager";
+  let bytes: number;
+  if (useLazy) {
+    const lazy = await LazyRangeSpatialIndex.open(indexUrl, {
+      fetchFn,
+      sha256Hex,
+      ...(expectedIndexSha256 !== undefined ? { expectedSha256: expectedIndexSha256 } : {}),
+      bankSha256: loaded.stageInputs.bankSha256,
+      bankIds: loaded.stageInputs.bankIds,
+    });
+    store = lazy;
+    mode = lazy.mode;
+    bytes = lazy.fetchedBytes;
+  } else {
+    const res = await fetchFn(indexUrl, { credentials: "omit", referrerPolicy: "no-referrer" });
+    if (!res.ok) throw new Error(`${indexUrl}: HTTP ${res.status}`);
+    const buf = await readResponseBytes(res);
+    if (expectedIndexSha256 !== undefined) {
+      const actual = await sha256Hex(buf);
+      if (actual !== expectedIndexSha256) throw new Error("spatial index SHA-256 mismatch");
+    }
+    const parsed = parseSpatialIndex(new Uint8Array(buf));
+    const mismatch = spatialBankMismatch(parsed, loaded.stageInputs.bankSha256, loaded.stageInputs.bankIds);
+    if (mismatch) throw new Error(mismatch);
+    store = {
+      ...parsed,
+      cardPayload(position: number): Uint8Array | null {
+        if (!Number.isInteger(position) || position < 0 || position >= parsed.cardIds.length) return null;
+        const start = position * parsed.stride;
+        return parsed.payload.subarray(start, start + parsed.stride);
+      },
+    };
+    mode = "eager";
+    bytes = buf.byteLength;
+  }
+
+  if (shape && (shape[0] !== store.channels || shape[1] !== store.gridH || shape[2] !== store.gridW)) {
+    throw new Error(`spatial index shape [${store.channels}, ${store.gridH}, ${store.gridW}] != recognizer [${shape.join(", ")}]`);
+  }
+  return { stage: new SpatialStage(store, config), bytes, mode };
 }

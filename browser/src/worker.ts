@@ -12,7 +12,7 @@ import { loadPackedIndex } from "./geometric/index.js";
 import { loadOpenCV } from "./geometric/opencv.js";
 import type { StageVoter } from "./geometric/stage.js";
 import { gpuVoter, voteDeviceLimits } from "./geometric/vote.js";
-import { loadGeometric, loadRelease } from "./load.js";
+import { loadGeometric, loadRelease, loadSpatial } from "./load.js";
 import type { WorkerReply, WorkerRequest } from "./messages.js";
 import { createWorkerHost, type FramePixels } from "./worker-host.js";
 
@@ -63,6 +63,7 @@ const host = createWorkerHost<GPUDevice>({
         return { knn2: (queries) => voter.knn2(queries), dispose: () => { voter.dispose(); device.destroy(); } };
       },
     }),
+  openSpatial: (loaded, spatialUrl, opts) => loadSpatial(loaded, spatialUrl, opts),
   releaseDevice: (device) => device.destroy(),
   readBitmap,
 });
