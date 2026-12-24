@@ -66,8 +66,8 @@ describe("bundle purity", () => {
       "NoncePortBinder",
       "attachVideoFrameCounter",
     ],
-    "host-content.js": ["startHostContent", "pagePolicy", "PushHoverController", "NoncePortBinder", "attachVideoFrameCounter"],
-    "host-compute.js": ["startHostCompute", "createSettingsCore", "PushHoverController", "NoncePortBinder", "attachVideoFrameCounter"],
+    "host-content.js": ["startHostContent", "startPushHostContent", "createPushPortClient", "randomNonce", "pagePolicy", "PushHoverController", "NoncePortBinder", "attachVideoFrameCounter"],
+    "host-compute.js": ["startHostCompute", "startPushHostCompute", "acceptPushPortHost", "createSettingsCore", "PushHoverController", "NoncePortBinder", "attachVideoFrameCounter"],
     "host-settings.js": ["createSettingsCore", "createSwitches", "compareVersions", "updateNotice", "allowedParentOrigin", "pagePolicy", "productConfigError"],
     "layout.js": ["LayoutRegistration", "fitFrame", "MismatchMonitor"],
   };

@@ -92,18 +92,27 @@ class NoKey(Exception):
     response = {"Error": {"Code": "404"}}
 
 
+class PreconditionFailed(Exception):
+    response = {"Error": {"Code": "PreconditionFailed"}, "ResponseMetadata": {"HTTPStatusCode": 412}}
+
+
+def _etag_of(body: bytes) -> str:
+    return f'"{hashlib.md5(body).hexdigest()}"'
+
+
 class FakeS3:
-    """A bucket in memory: key -> {Body, ContentType, CacheControl, Metadata}.
+    """A bucket in memory: key -> {Body, ContentType, CacheControl, Metadata, ETag}.
 
     `fail` keys (or key suffixes) raise on put; `corrupt` stores other bytes than were sent;
-    list_objects_v2 returns two keys a page, so that paging is exercised."""
+    list_objects_v2 returns two keys a page, so that paging is exercised; `IfMatch` on
+    `put_object` enforces conditional ETag writes like Cloudflare R2 / S3."""
 
     def __init__(self, objects: Optional[dict] = None, fail=(), corrupt: bool = False):
         self.objects: dict[str, dict] = {}
         for k, v in (objects or {}).items():
             body, meta, *rest = v
             self.objects[k] = {"Body": body, "Metadata": meta, "ContentType": (rest + [None, None])[0],
-                               "CacheControl": (rest + [None, None])[1]}
+                               "CacheControl": (rest + [None, None])[1], "ETag": _etag_of(body)}
         self.fail = set(fail)
         self.corrupt = corrupt
         self.puts: list[tuple] = []
@@ -112,24 +121,32 @@ class FakeS3:
     def _fails(self, key: str) -> bool:
         return any(key == f or key.endswith(f) for f in self.fail)
 
-    def put_object(self, *, Bucket, Key, Body, ContentType, CacheControl, Metadata=None):
+    def put_object(self, *, Bucket, Key, Body, ContentType, CacheControl, Metadata=None, IfMatch=None):
         if self._fails(Key):
             raise RuntimeError("boom")
+        if IfMatch is not None:
+            current = self.objects.get(Key)
+            if current is None or current.get("ETag") != IfMatch:
+                raise PreconditionFailed()
+        stored = Body + b"!" if self.corrupt else Body
+        etag = _etag_of(stored)
         self.puts.append((Key, ContentType, CacheControl, Body))
-        self.objects[Key] = {"Body": Body + b"!" if self.corrupt else Body, "ContentType": ContentType,
-                             "CacheControl": CacheControl, "Metadata": Metadata or {}}
+        self.objects[Key] = {"Body": stored, "ContentType": ContentType,
+                             "CacheControl": CacheControl, "Metadata": Metadata or {}, "ETag": etag}
+        return {"ETag": etag}
 
     def head_object(self, *, Bucket, Key):
         o = self.objects.get(Key)
         if o is None:
             raise NoKey()
         return {"ContentLength": len(o["Body"]), "Metadata": dict(o.get("Metadata") or {}),
-                "ContentType": o.get("ContentType"), "CacheControl": o.get("CacheControl")}
+                "ContentType": o.get("ContentType"), "CacheControl": o.get("CacheControl"),
+                "ETag": o.get("ETag")}
 
     def get_object(self, *, Bucket, Key):
         if Key not in self.objects:
             raise NoKey()
-        return {"Body": io.BytesIO(self.objects[Key]["Body"])}
+        return {"Body": io.BytesIO(self.objects[Key]["Body"]), "ETag": self.objects[Key].get("ETag")}
 
     def list_objects_v2(self, *, Bucket, Prefix, ContinuationToken=None):
         keys = sorted(k for k in self.objects if k.startswith(Prefix))
