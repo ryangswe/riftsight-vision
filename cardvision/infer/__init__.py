@@ -19,7 +19,22 @@ from cardvision.infer.frames import (
     read_frames,
     read_video,
 )
-from cardvision.infer.pipeline import Card, FrameResult, Pipeline, card_json, frame_box, reported_box
+from cardvision.infer.inspector import (
+    classify_card_reason,
+    inspect_frame_record,
+    reconstruct_model_input_rgb,
+    write_frame_inspection,
+)
+from cardvision.infer.pipeline import (
+    Card,
+    DroppedBox,
+    FrameResult,
+    Pipeline,
+    card_json,
+    dropped_box_json,
+    frame_box,
+    reported_box,
+)
 from cardvision.infer.prefill import prefill_box, prefill_flag, prefill_record, write_prefill
 from cardvision.infer.render import annotate, write_annotated, write_crops, write_frame
 from cardvision.infer.scanner import (
@@ -41,6 +56,7 @@ __all__ = [
     "Card",
     "CardAppearance",
     "CardAppearanceScanner",
+    "DroppedBox",
     "Frame",
     "FrameResult",
     "Pipeline",
@@ -52,15 +68,19 @@ __all__ = [
     "analysis_size",
     "annotate",
     "card_json",
+    "classify_card_reason",
     "contact_sheet",
+    "dropped_box_json",
     "expand_inputs",
     "frame_box",
+    "inspect_frame_record",
     "is_video",
     "prefill_box",
     "prefill_flag",
     "prefill_record",
     "read_frames",
     "read_video",
+    "reconstruct_model_input_rgb",
     "reported_box",
     "scan_video",
     "sheet_paths",
@@ -69,4 +89,5 @@ __all__ = [
     "write_contact_sheet",
     "write_crops",
     "write_frame",
+    "write_frame_inspection",
 ]

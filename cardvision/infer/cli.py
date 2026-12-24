@@ -76,6 +76,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="match --allowlist IDs strictly by printing instead of expanding across identity groups")
     parser.add_argument("--top-k", type=int, default=None, metavar="K",
                         help="include up to K distinct-identity candidates in each face's 'topK' field")
+    parser.add_argument("--inspect-out", metavar="DIR",
+                        help="write debug inspection JSONL (raw boxes, rejection reasons, Top-K with boost deltas, "
+                             "droppedBoxes) and exact ONNX model-input crop PNGs into DIR (outside the repo)")
     parser.add_argument("--scan", action="store_true",
                         help="emit debounced card-appearance records (CardAppearanceScanner) instead of per-frame JSON")
     parser.add_argument("--exclude-rect", action="append", default=None, metavar="X,Y,W,H",
@@ -186,6 +189,8 @@ def _run(args: argparse.Namespace) -> int:
     from cardvision.infer.prefill import prefill_record
     from cardvision.infer.render import write_annotated, write_crops, write_frame
 
+    if args.inspect_out and args.scan:
+        raise ValueError("--inspect-out cannot be combined with --scan")
     if not args.release:
         for label, value in (("detector", args.detector), ("recognizer", args.recognizer),
                              ("bank", args.bank), ("catalog", args.catalog), ("accept rule", args.accept)):
@@ -207,6 +212,8 @@ def _run(args: argparse.Namespace) -> int:
     top_k = args.top_k
     if top_k is not None and top_k < 1:
         raise ValueError("--top-k must be at least 1")
+    if args.inspect_out and top_k is None:
+        top_k = 5
     expand_ids = not args.no_expand_identities
 
     configuration = open_configuration(spec)
@@ -265,6 +272,12 @@ def _run(args: argparse.Namespace) -> int:
     faces_per_frame: list[int] = []
     backs_per_frame: list[int] = []
     empty = []
+    if args.inspect_out:
+        from cardvision.infer.inspector import write_frame_inspection
+
+        inspect_jsonl = Path(args.inspect_out) / "inspection.jsonl"
+        inspect_jsonl.parent.mkdir(parents=True, exist_ok=True)
+        inspect_jsonl.write_text("", encoding="utf-8")
     try:
         for frame in read_frames(args.inputs, args.every, args.frame_format):
             result = pipeline.analyze_frame(
@@ -275,8 +288,16 @@ def _run(args: argparse.Namespace) -> int:
                 allowlist_boost=args.allowlist_boost,
                 top_k=top_k,
                 exclude_rects=exclude_rects or None,
+                include_dropped_boxes=bool(args.inspect_out),
             )
             print(json.dumps(result.to_json()), flush=True)
+            if args.inspect_out:
+                write_frame_inspection(
+                    args.inspect_out,
+                    result,
+                    pipeline.recognizer.rule,
+                    pipeline.recognizer.preprocess,
+                )
             frames += 1
             faces_per_frame.append(len(result.faces))
             backs_per_frame.append(sum(1 for card in result.cards if card.cls == DETECTOR_BACK_CLASS))

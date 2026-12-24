@@ -58,6 +58,16 @@ export interface TopKCandidate {
   similarity: number;
   /** Similarity gap above the next-best distinct identity (0 when last or only candidate). */
   margin: number;
+  /** Pre-boost score (`similarity - boostDelta`) when `allowlistMode === "boost"` applied a non-zero prior. */
+  rawSimilarity?: number;
+  /** Additive score prior applied to this candidate when `allowlistMode === "boost"` boosted it. */
+  boostDelta?: number;
+}
+
+/** Boost mask and delta for decomposing boosted `TopKCandidate` scores. */
+export interface BoostContext {
+  readonly mask: Uint8Array;
+  readonly boost: number;
 }
 
 /** One look at an embedding. */
@@ -294,8 +304,22 @@ export class EmbeddingRecognizer {
     return sims;
   }
 
+  /** Resolve boost mask & delta when `allowlistMode === "boost"` applies a non-zero prior; else null. */
+  boostContextOf(opts?: AllowlistOptions): BoostContext | null {
+    const resolved = this.resolveAllowlist(opts);
+    if (resolved === null || resolved.mode !== "boost" || resolved.allowedCount === 0 || !(resolved.boost > 0)) {
+      return null;
+    }
+    return { mask: resolved.mask, boost: resolved.boost };
+  }
+
   /** Top-K distinct-identity candidates from a precomputed score row (skipping `-Infinity` masked rows). */
-  topKFromRow(row: Float64Array, k: number, names?: ReadonlyMap<string, string>): TopKCandidate[] {
+  topKFromRow(
+    row: Float64Array,
+    k: number,
+    names?: ReadonlyMap<string, string>,
+    boostContext?: BoostContext | null,
+  ): TopKCandidate[] {
     if (!Number.isFinite(k) || k <= 0) return [];
     const limit = Math.floor(k);
     const order: number[] = [];
@@ -319,11 +343,13 @@ export class EmbeddingRecognizer {
       const sim = row[r]!;
       const nextSim = i + 1 < picked.length ? row[picked[i + 1]!]! : null;
       const cardId = this.rowShown[r]!;
+      const boosted = boostContext !== undefined && boostContext !== null && boostContext.mask[r] === 1 && boostContext.boost > 0;
       out.push({
         cardId,
         name: names?.get(cardId) ?? names?.get(this.bank.ids[r]!) ?? null,
         similarity: sim,
         margin: nextSim !== null ? sim - nextSim : 0,
+        ...(boosted ? { rawSimilarity: sim - boostContext.boost, boostDelta: boostContext.boost } : {}),
       });
     }
     return out;
@@ -331,7 +357,8 @@ export class EmbeddingRecognizer {
 
   /** Top-K distinct-identity candidates for the embedding at `offset`, honoring optional `allowlist`. */
   topK(embs: Float32Array, offset: number, k: number, opts?: AllowlistOptions, names?: ReadonlyMap<string, string>): TopKCandidate[] {
-    return this.topKFromRow(this.scoreRow(embs, offset, opts), k, names);
+    const boostContext = this.boostContextOf(opts);
+    return this.topKFromRow(this.scoreRow(embs, offset, opts), k, names, boostContext);
   }
 
   /**

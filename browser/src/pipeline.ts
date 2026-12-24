@@ -106,12 +106,31 @@ export interface BoxResult {
   face: FaceResult | null;
 }
 
+/** Why a raw detector box was dropped before recognition. */
+export type DroppedBoxReason = "excluded_rect" | "too_small";
+
+/** One raw detector box dropped before recognition (only populated when `AnalyzeOptions.includeDroppedBoxes` is true). */
+export interface DroppedBoxResult {
+  /** `[x, y, width, height]` in pixels of the analyzed frame, clipped to the frame. */
+  box: [number, number, number, number];
+  /** The detector's score. */
+  score: number;
+  /** The detector's class index and its name. */
+  cls: number;
+  className: string;
+  /** Why this box did not enter recognition. */
+  reason: DroppedBoxReason;
+}
+
 /** Everything found in one analyzed frame. Plain data: it can be sent between threads. */
 export interface FrameAnalysis {
   /** Size of the analyzed frame, in pixels. */
   frame: StageSize;
   /** The valid detections, best detector score first. */
   boxes: BoxResult[];
+  /** Detector boxes dropped before recognition (`too_small` or `excluded_rect`); present only
+   *  when `AnalyzeOptions.includeDroppedBoxes` is true. */
+  droppedBoxes?: readonly DroppedBoxResult[];
   /** The hover layer under the release's selection, bottom of the stack first. */
   hover: { selection: HoverSelection; cards: LayerCard[] };
   /** The track layer. `cards` is empty while `shown` is false. */
@@ -187,6 +206,9 @@ export interface AnalyzeOptions {
   /** True reuses the 16x16 crop-diff cache across non-static frames to skip re-embedding unchanged
    *  card boxes (used by `CardAppearanceScanner` for broadcast & VOD scanning). Default `false`. */
   reuseCropDiff?: boolean;
+  /** When true, attach detector boxes dropped by `minCropPx` or `excludeRects` to
+   *  `FrameAnalysis.droppedBoxes` for debug inspection. Default `false`. */
+  includeDroppedBoxes?: boolean;
 }
 
 export interface PipelineOptions {
@@ -328,6 +350,7 @@ export class Pipeline {
     frame: Frame;
     valid: Candidate[];
     faces: Candidate[];
+    droppedBoxes?: readonly DroppedBoxResult[];
     proposals: Map<number, ScoredProposal>;
     pendingAmbient: number[];
     options: AnalyzeOptions;
@@ -533,36 +556,75 @@ export class Pipeline {
     // Optional 8x6 Tile-Max MAD static-frame skip: reuse cached detector boxes when no tile changed.
     let valid: Candidate[];
     let faces: Candidate[];
+    let droppedBoxes: DroppedBoxResult[] | undefined;
     let detectorMs = 0;
     let staticSkipped = false;
     let reuseProposals: Map<number, ScoredProposal> | undefined;
     const tileThreshold = options.tileMadThreshold;
     const excludeOverlap = options.excludeOverlap ?? 0.5;
-    const keepUnexcluded = (list: Candidate[]): Candidate[] =>
-      options.excludeRects && options.excludeRects.length > 0
-        ? list.filter((c) => !excludedByRects(c.aabb, frame.width, frame.height, options.excludeRects, excludeOverlap))
-        : list;
+    const wantDropped = options.includeDroppedBoxes === true;
+    const partitionProposed = (proposed: readonly Candidate[]): { valid: Candidate[]; dropped?: DroppedBoxResult[] } => {
+      const hasExcludes = options.excludeRects !== undefined && options.excludeRects.length > 0;
+      if (!wantDropped) {
+        const clipped = proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame));
+        const kept = hasExcludes ? clipped.filter((c) => !excludedByRects(c.aabb, frame.width, frame.height, options.excludeRects, excludeOverlap)) : clipped;
+        return { valid: kept };
+      }
+      const kept: Candidate[] = [];
+      const dropped: DroppedBoxResult[] = [];
+      for (const raw of proposed) {
+        if (!validBox(raw.aabb, frame.width, frame.height, this.minCropPx)) {
+          const c = clipToFrame(raw, frame);
+          dropped.push({
+            box: boxOf(c.aabb),
+            score: c.score,
+            cls: c.cls,
+            className: this.classNames[c.cls] ?? String(c.cls),
+            reason: "too_small",
+          });
+          continue;
+        }
+        const c = clipToFrame(raw, frame);
+        if (hasExcludes && excludedByRects(c.aabb, frame.width, frame.height, options.excludeRects, excludeOverlap)) {
+          dropped.push({
+            box: boxOf(c.aabb),
+            score: c.score,
+            cls: c.cls,
+            className: this.classNames[c.cls] ?? String(c.cls),
+            reason: "excluded_rect",
+          });
+          continue;
+        }
+        kept.push(c);
+      }
+      return { valid: kept, dropped };
+    };
     if (tileThreshold !== undefined && tileThreshold > 0) {
       if (this.tileGate === null || this.tileGate.threshold !== tileThreshold) {
         this.tileGate = new TileMadGate(tileThreshold);
       }
       const checked = this.tileGate.check(frame, options.excludeRects);
-      if (checked.staticFrame && this.cached !== null) {
+      if (checked.staticFrame && this.cached !== null && (!wantDropped || this.cached.droppedBoxes !== undefined)) {
         valid = this.cached.valid;
         faces = this.cached.faces;
+        if (wantDropped && this.cached.droppedBoxes !== undefined) droppedBoxes = [...this.cached.droppedBoxes];
         reuseProposals = this.cached.proposals.size > 0 ? this.cached.proposals : undefined;
         staticSkipped = true;
       } else {
         const proposed = await this.detector.propose(frame);
         detectorMs = this.now() - tStart;
-        valid = keepUnexcluded(proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame)));
+        const partitioned = partitionProposed(proposed);
+        valid = partitioned.valid;
+        droppedBoxes = partitioned.dropped;
         faces = splitByClass(valid, this.faceClass).faces;
         this.tileGate.commit(checked.signature, frame.width, frame.height);
       }
     } else {
       const proposed = await this.detector.propose(frame);
       detectorMs = this.now() - tStart;
-      valid = keepUnexcluded(proposed.filter((c) => validBox(c.aabb, frame.width, frame.height, this.minCropPx)).map((c) => clipToFrame(c, frame)));
+      const partitioned = partitionProposed(proposed);
+      valid = partitioned.valid;
+      droppedBoxes = partitioned.dropped;
       faces = splitByClass(valid, this.faceClass).faces;
     }
 
@@ -649,7 +711,16 @@ export class Pipeline {
         pendingAmbient.push(i);
       }
     }
-    this.cached = { frame, valid, faces, proposals: proposalsMap, pendingAmbient, options, scoringKey };
+    this.cached = {
+      frame,
+      valid,
+      faces,
+      ...(droppedBoxes !== undefined ? { droppedBoxes } : {}),
+      proposals: proposalsMap,
+      pendingAmbient,
+      options,
+      scoringKey,
+    };
 
     return this.assembleAnalysis(frame, valid, faces, scored, {
       tStart,
@@ -659,6 +730,7 @@ export class Pipeline {
       tracksEnabled: options.tracks !== false,
       staticSkipped,
       pendingAmbient: pendingAmbient.length,
+      ...(droppedBoxes !== undefined ? { droppedBoxes } : {}),
     });
   }
 
@@ -724,6 +796,7 @@ export class Pipeline {
       tracksEnabled: opts.tracks !== false,
       staticSkipped: true,
       pendingAmbient: state.pendingAmbient.length,
+      ...(opts.includeDroppedBoxes === true && state.droppedBoxes !== undefined ? { droppedBoxes: state.droppedBoxes } : {}),
     });
   }
 
@@ -808,6 +881,7 @@ export class Pipeline {
       tracksEnabled: opts.tracks !== false,
       staticSkipped: true,
       pendingAmbient: state.pendingAmbient.length,
+      ...(opts.includeDroppedBoxes === true && state.droppedBoxes !== undefined ? { droppedBoxes: state.droppedBoxes } : {}),
     });
   }
 
@@ -824,6 +898,7 @@ export class Pipeline {
       tracksEnabled: boolean;
       staticSkipped: boolean;
       pendingAmbient: number;
+      droppedBoxes?: readonly DroppedBoxResult[];
     },
   ): FrameAnalysis {
     const ctx: SceneContext = { frameWidth: frame.width, frameHeight: frame.height, names: this.names };
@@ -849,6 +924,7 @@ export class Pipeline {
     const analysis: FrameAnalysis = {
       frame: { width: frame.width, height: frame.height },
       boxes: this.boxResults(valid, faces, scored),
+      ...(meta.droppedBoxes !== undefined ? { droppedBoxes: meta.droppedBoxes } : {}),
       hover: { selection: this.hoverSelection, cards: hoverCards },
       tracks,
       discontinuity: meta.discontinuity,

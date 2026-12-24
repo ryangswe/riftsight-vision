@@ -191,6 +191,12 @@ export type WorkerRequest =
       allowlistBoost?: number;
       /** When > 0, populate `FaceResult.topK` with top-K distinct-identity candidates. */
       topK?: number;
+      /** Normalized `[0..1]` overlay/facecam exclusion rects filtered before recognition. */
+      excludeRects?: ReadonlyArray<{ x: number; y: number; width: number; height: number }>;
+      /** Minimum fraction of a face box's area intersecting an `excludeRect` to exclude it. */
+      excludeOverlap?: number;
+      /** When true, attach detector boxes dropped by `minCropPx` or `excludeRects` to `FrameAnalysis.droppedBoxes`. */
+      includeDroppedBoxes?: boolean;
     }
   /** Zero-detector lazy hover query against the worker's latest cached frame and detector boxes. */
   | {
@@ -208,6 +214,7 @@ export type WorkerRequest =
       allowlistMode?: AllowlistMode;
       allowlistBoost?: number;
       topK?: number;
+      includeDroppedBoxes?: boolean;
     }
   /** Phase-2 incremental ambient recognition slice (`ambientMode: "recognized-idle"`). */
   | {

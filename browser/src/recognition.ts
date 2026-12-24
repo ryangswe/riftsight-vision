@@ -650,7 +650,7 @@ export async function recognizeFrame(
         if (tiltedLook?.match && tiltedLook.embs && tiltedLook.off !== undefined) {
           topK = recognizer.topK(tiltedLook.embs, tiltedLook.off, topKCount, allowlistOpts, namesMap);
         } else if (fusedLook) {
-          topK = recognizer.topKFromRow(fusedLook.row, topKCount, namesMap);
+          topK = recognizer.topKFromRow(fusedLook.row, topKCount, namesMap, recognizer.boostContextOf(allowlistOpts));
         } else {
           const { embs: source, off } = chosenAt(i);
           topK = recognizer.topK(source, off, topKCount, allowlistOpts, namesMap);

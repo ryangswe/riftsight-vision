@@ -25,6 +25,8 @@ export {
   type BoxResult,
   DISCONTINUITY_BACK_SEC,
   DISCONTINUITY_FORWARD_SEC,
+  type DroppedBoxReason,
+  type DroppedBoxResult,
   type FaceResult,
   type FrameAnalysis,
   hoverAt,

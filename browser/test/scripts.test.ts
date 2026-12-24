@@ -60,9 +60,11 @@ describe("the local server", () => {
       });
       const port = Number(/^demo: http:\/\/127\.0\.0\.1:(\d+)\/$/m.exec(said)?.[1]);
       expect(port).toBeGreaterThan(0);
+      expect(said).toContain(`inspector: http://127.0.0.1:${port}/inspect.html`);
       expect(said).toContain(`scoring page: http://127.0.0.1:${port}/score.html`);
       const config = await (await fetch(`http://127.0.0.1:${port}/config.json`)).json();
       expect(config).toEqual({ release: false, images: false });
+      expect((await fetch(`http://127.0.0.1:${port}/inspect.html`)).status).toBe(200);
       expect((await fetch(`http://127.0.0.1:${port}/score.html`)).status).toBe(200);
     } finally {
       server.kill();
@@ -183,7 +185,7 @@ describe("the local server", () => {
         server.on("exit", () => reject(new Error(`the server stopped: ${text}`)));
       });
       const origin = /^demo: (http:\/\/127\.0\.0\.1:\d+)\/$/m.exec(said)?.[1];
-      expect(said.trimEnd().split("\n").slice(2)).toEqual([
+      expect(said.trimEnd().split("\n").slice(3)).toEqual([
         `release folder: ${resolve(made.release)} (served at /release/)`,
         `image folder: ${resolve(made.images)} (served at /images/; the demo page shows card images from it)`,
         `file: ${resolve(made.picture)} (served at /file/my%20table.png)`,
@@ -302,7 +304,7 @@ describe("the hosted demo's build and preview", () => {
       expect(html).toContain(`<meta name="cardvision-release" content="${releaseOrigin}/release.json">`);
       const worker = await fetch(`${pageOrigin}/lib/worker.js`);
       expect(Buffer.from(await worker.arrayBuffer()).equals(readFileSync(join(out, "lib", "worker.js")))).toBe(true);
-      for (const path of ["/score.html", "/config.json", "/release/release.json", "/../release/release.json"]) expect([(await fetch(`${pageOrigin}${path}`)).status, path]).toEqual([404, path]);
+      for (const path of ["/score.html", "/inspect.html", "/config.json", "/release/release.json", "/../release/release.json"]) expect([(await fetch(`${pageOrigin}${path}`)).status, path]).toEqual([404, path]);
       // The release, from another origin, with the header a model host sends.
       const document = await fetch(`${releaseOrigin}/release.json`);
       expect([document.status, document.headers.get("access-control-allow-origin"), await document.text()]).toEqual([200, "*", '{"made":"up"}']);
