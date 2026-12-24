@@ -93,6 +93,24 @@ export {
   type TileMadResult,
   tileSignature,
 } from "./tile-mad.js";
+export {
+  BoardGraph,
+  boardTrackHintsFromStep,
+  boxCoverFrac,
+  boxIou,
+  DEFAULT_BOARD_GRAPH_CONFIG,
+  observationsFromAnalysis,
+  solveAssignment,
+  trackSnapshotToJson,
+  type BoardCandidate,
+  type BoardGraphConfig,
+  type BoardObservation,
+  type BoardStepResult,
+  type BoardTrackInspectorHint,
+  type BoardTrackState,
+  type PixelBox,
+  type TrackSnapshot,
+} from "./board-graph.js";
 export { type AABB, type Candidate, iou, nonMaxSuppression, type Rect } from "./boxes.js";
 export { type EmbeddingBank, parseBank } from "./bank.js";
 export { analysisSize, captureFrame, type FrameSource, MAX_ANALYSIS_WIDTH, MIN_ANALYSIS_WIDTH } from "./capture.js";

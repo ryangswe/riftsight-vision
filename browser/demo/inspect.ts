@@ -8,6 +8,7 @@
 // bundles.
 
 import { analysisSize } from "../src/capture.js";
+import { BoardGraph, type BoardStepResult, boardTrackHintsFromStep, observationsFromAnalysis } from "../src/board-graph.js";
 import type { Frame } from "../src/detector/detector.js";
 import { loadRelease, loadSpatial, type LoadedRelease, ReleaseError } from "../src/load.js";
 import type { AnalyzeOptions, FrameAnalysis } from "../src/pipeline.js";
@@ -59,6 +60,7 @@ const showRawToggle = byId<HTMLInputElement>("show-raw");
 const showDroppedToggle = byId<HTMLInputElement>("show-dropped");
 const showExcludesToggle = byId<HTMLInputElement>("show-excludes");
 const rotatedOutlinesToggle = byId<HTMLInputElement>("rotated-outlines");
+const boardGraphToggle = byId<HTMLInputElement>("board-graph-enabled");
 
 const stateEl = byId<HTMLSpanElement>("state");
 const stateMark = byId<HTMLSpanElement>("state-mark");
@@ -144,6 +146,8 @@ let lastFrame: Frame | null = null;
 let lastFrameTimeSec = 0;
 let lastAnalysis: FrameAnalysis | null = null;
 let lastInspection: FrameInspection | null = null;
+let lastBoardStep: BoardStepResult | null = null;
+const boardGraph = new BoardGraph();
 let lastExcludeRects: NormalizedRect[] = [];
 let selectedIndex: number | null = null;
 let activeFilter: FilterKind = "all";
@@ -365,6 +369,7 @@ async function runAnalysisOnFrame(frame: Frame, tSec: number): Promise<void> {
     lastFrameTimeSec = tSec;
     lastAnalysis = analysis;
     lastExcludeRects = built.excludeRects;
+    lastBoardStep = boardGraphToggle.checked ? boardGraph.step(tSec, observationsFromAnalysis(analysis), frame) : null;
     rebuildInspectionAndRender();
   } catch (error) {
     setError(error instanceof Error ? error.message : String(error));
@@ -385,14 +390,17 @@ async function reanalyzeFrozenFrame(): Promise<void> {
     return;
   }
   loaded?.pipeline.reset();
+  boardGraph.reset();
   await runAnalysisOnFrame(lastFrame, lastFrameTimeSec);
 }
 
 function rebuildInspectionAndRender(): void {
   if (!lastAnalysis) return;
   const accept = currentAcceptRule();
+  const boardTracks = boardGraphToggle.checked && lastBoardStep ? boardTrackHintsFromStep(lastBoardStep) : undefined;
   lastInspection = buildFrameInspection(lastAnalysis, accept, {
     tracksEnabled: tracksEnabledToggle.checked,
+    ...(boardTracks ? { boardTracks } : {}),
   });
   if (selectedIndex !== null && selectedIndex >= lastInspection.boxes.length) {
     selectedIndex = lastInspection.boxes.length > 0 ? 0 : null;
@@ -843,6 +851,8 @@ function openMediaBlob(blob: Blob, name: string): void {
   lastFrame = null;
   lastAnalysis = null;
   lastInspection = null;
+  lastBoardStep = null;
+  boardGraph.reset();
   selectedIndex = null;
 
   stageEl.dataset.holds = "file";
@@ -1014,6 +1024,11 @@ for (const toggle of [showRawToggle, showDroppedToggle, showExcludesToggle]) {
   toggle.addEventListener("change", renderOverlay);
 }
 rotatedOutlinesToggle.addEventListener("change", () => void reanalyzeFrozenFrame());
+boardGraphToggle.addEventListener("change", () => {
+  boardGraph.reset();
+  lastBoardStep = null;
+  void reanalyzeFrozenFrame();
+});
 
 for (const input of [tauInput, deltaInput]) {
   input.addEventListener("input", rebuildInspectionAndRender);
