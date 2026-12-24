@@ -1,64 +1,155 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# The tests, in the environment requirements-lock.txt pins, on the oldest supported Python
-# and a newer one. In this environment the tests that need PyTorch are skipped; the job "Training
-# tests" runs them, in the environment requirements-lock-train.txt pins, with the CPU builds of
-# PyTorch and torchvision of the same versions (the default builds for Linux bring gigabytes of
-# GPU libraries that these tests do not use). The check that
-# the Python package and the browser runtime agree is skipped here too, because npm ci is not
-# run in browser/; browser.yml runs that check and requires it. Some tests need the ffmpeg
-# program: one test of tests/test_data_extract.py, and the tests of
-# tests/test_data_frame_times.py that read a recording of variable frame rate. This workflow
-# installs ffmpeg and ffprobe so that they run; on a machine that has none they are skipped.
-# They come from a static build of ffmpeg 7.0.2, published as fixed GitHub release assets and
-# each checked against its SHA-256, not from Ubuntu's package servers, so that an outage there
-# does not stop the tests. The install stops after 5 minutes,
-# so that a download that cannot finish fails the job quickly. The tests run
-# on every core of the runner (pytest-xdist), one test file per worker at a time, so that the
-# setup a file shares between its tests runs once.
-# The 20 slowest test phases are listed at the end, so that their times on the runner can be seen.
-#
-# Each Python version runs in three parts, on three runners at the same time: `--shard 1/3`,
-# `--shard 2/3` and `--shard 3/3` (tests/shards.py). The parts split the test files between
-# them, so that together they run every test once. Each part runs its longest files first, so
-# that its last files are short and the workers finish together; --no-loadscope-reorder keeps
-# that order, which pytest-xdist would otherwise change to the number of tests per file. The
-# job named after the version, "Python 3.11" and so on, passes only when all of its parts
-# passed; those are the names the checks of a pull request go by. The steps are written once, under the
-# first version, and the other versions repeat them (`steps: *steps`).
-#
-# Each part keeps its JUnit report for a week. On a push to main, a last job compares the
-# parts' times, the median over that run and the four before it on main, with
-# tests/shard_seconds.json and opens, updates or closes the issue "Test parts are out of
-# balance" (tests/shards.py says when); it is the only job that may write issues.
-#
-# After the tests, the first part of each version also runs the lint, with ruff at the version requirements-lint.txt pins
-# and the bug-finding rules in pyproject.toml.
+# Python tests and lint. On a pull request, a fast `scope` job reads the changed paths so
+# unrelated suites are skipped:
+# - `Lint` (ruff at the pinned requirements-lint.txt version) runs once, immediately (~15 s),
+#   whenever Python or packaging files change, instead of waiting for a 3-minute test shard.
+# - `Tests` on a normal pull request runs Python 3.12 in three shards (`--shard K/3`,
+#   tests/shards.py), with pip and static ffmpeg cached. Pull requests that touch packaging,
+#   lock files or this workflow — plus every push to main and a weekly schedule — run all four
+#   supported Python versions (3.11 to 3.14).
+# - Docs-only, browser-only or data-only pull requests run a fast `Repository checks` job
+#   (SPDX headers, doc links, hover-map anchors) instead of the full Python suite.
+# - `Training tests` (CPU PyTorch + torchvision + YOLOX) runs on pushes to main, weekly, and
+#   on pull requests that touch training, augmentation, export, core/recognition code or locks.
+# - One final gate job, `Tests` (`if: always()`), aggregates every job above so the repository
+#   ruleset requires one stable check name even when scoped jobs are skipped.
+# - On a push to main, `Test parts balance` compares the JUnit medians against
+#   tests/shard_seconds.json and opens, updates or closes the balance issue (the only job that
+#   may write issues).
 name: Tests
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  tests-3-11:
+  scope:
+    name: Scope
+    runs-on: ubuntu-latest
+    outputs:
+      lint: ${{ steps.scope.outputs.lint }}
+      python: ${{ steps.scope.outputs.python }}
+      training: ${{ steps.scope.outputs.training }}
+      all_versions: ${{ steps.scope.outputs.all_versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide which Python checks this change needs
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          lint=true
+          python=true
+          training=true
+          all_versions=true
+          if [ "$EVENT" = pull_request ] && git rev-parse --verify -q HEAD^1 > /dev/null; then
+            files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+            if [ -n "$files" ]; then
+              lint=false
+              python=false
+              training=false
+              all_versions=false
+              if grep -qE '(\.py$|^pyproject\.toml$|^requirements-lint\.txt$|^\.github/workflows/tests\.yml$)' <<<"$files"; then
+                lint=true
+              fi
+              if grep -qE '^(cardvision/|labeler/|tests/|pyproject\.toml$|requirements-lock.*\.txt$|MANIFEST\.in$|\.github/workflows/)' <<<"$files"; then
+                python=true
+              fi
+              if grep -qE '^(cardvision/(train_detector|train_recognizer|augment|composites|export|core|data|bank|recognize|detect|spatial)/|cardvision/cli\.py$|pyproject\.toml$|requirements-lock.*\.txt$|tests/(test_train_|test_export_torch\.py|support_|toy_|conftest\.py|test_repository\.py)|\.github/workflows/tests\.yml$)' <<<"$files"; then
+                training=true
+              fi
+              if grep -qE '^(pyproject\.toml$|requirements-lock.*\.txt$|\.github/workflows/tests\.yml$)' <<<"$files"; then
+                all_versions=true
+              fi
+            fi
+          fi
+          {
+            echo "lint=$lint"
+            echo "python=$python"
+            echo "training=$training"
+            echo "all_versions=$all_versions"
+          } >> "$GITHUB_OUTPUT"
+          echo "scope: lint=$lint python=$python training=$training all_versions=$all_versions"
+
+  lint:
+    name: Lint
+    needs: scope
+    if: needs.scope.outputs.lint == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-lint.txt
+      - name: Install the pinned lint
+        run: python -m pip install --require-hashes -r requirements-lint.txt
+      - name: Lint for bug patterns
+        run: python -m ruff check .
+
+  repo-checks:
+    name: Repository checks
+    needs: scope
+    if: needs.scope.outputs.python != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - name: Install the base lock
+        run: |
+          python -m pip install --require-hashes -r requirements-lock.txt
+          python -m pip install --no-deps -e .
+      - name: Run repository, documentation and hover-map checks
+        run: python -m pytest -q tests/test_repository.py tests/test_agent_docs.py tests/test_hover_map.py
+
+  tests-3-12:
     name: Python ${{ matrix.python }}, part ${{ matrix.part }} of 3
+    needs: scope
+    if: needs.scope.outputs.python == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.11"]
+        python: ["3.12"]
         part: [1, 2, 3]
     steps: &steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements-lock.txt
+      - name: Restore cached ffmpeg
+        id: ffmpeg-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg
+          key: ffmpeg-static-b6.1.1-linux-x64-bfe8a8fc-25d9b6cc
+      - name: Use cached ffmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit == 'true'
+        run: echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
       - name: Install ffmpeg
+        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
         env:
           FFMPEG_RELEASE: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1
@@ -86,30 +177,29 @@ jobs:
       - name: Run the tests
         run: python -m pytest -n auto --dist loadfile --no-loadscope-reorder --durations=20 --junitxml=junit.xml --shard ${{ matrix.part }}/3
       - name: Keep the test times for the balance check
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: junit-${{ matrix.python }}-part-${{ matrix.part }}
           path: junit.xml
           retention-days: 7
-      - name: Install the pinned lint
-        if: matrix.part == 1
-        run: python -m pip install --require-hashes -r requirements-lint.txt
-      - name: Lint for bug patterns
-        if: matrix.part == 1
-        run: python -m ruff check .
 
-  tests-3-12:
+  tests-3-11:
     name: Python ${{ matrix.python }}, part ${{ matrix.part }} of 3
+    needs: scope
+    if: needs.scope.outputs.all_versions == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12"]
+        python: ["3.11"]
         part: [1, 2, 3]
     steps: *steps
 
   tests-3-13:
     name: Python ${{ matrix.python }}, part ${{ matrix.part }} of 3
+    needs: scope
+    if: needs.scope.outputs.all_versions == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -120,6 +210,8 @@ jobs:
 
   tests-3-14:
     name: Python ${{ matrix.python }}, part ${{ matrix.part }} of 3
+    needs: scope
+    if: needs.scope.outputs.all_versions == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -128,52 +220,10 @@ jobs:
         part: [1, 2, 3]
     steps: *steps
 
-  python-3-11:
-    name: Python 3.11
-    needs: tests-3-11
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every part passed
-        env:
-          PARTS: ${{ needs.tests-3-11.result }}
-        run: test "$PARTS" = success
-
-  python-3-12:
-    name: Python 3.12
-    needs: tests-3-12
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every part passed
-        env:
-          PARTS: ${{ needs.tests-3-12.result }}
-        run: test "$PARTS" = success
-
-  python-3-13:
-    name: Python 3.13
-    needs: tests-3-13
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every part passed
-        env:
-          PARTS: ${{ needs.tests-3-13.result }}
-        run: test "$PARTS" = success
-
-  python-3-14:
-    name: Python 3.14
-    needs: tests-3-14
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - name: Every part passed
-        env:
-          PARTS: ${{ needs.tests-3-14.result }}
-        run: test "$PARTS" = success
-
   training:
     name: Training tests
+    needs: scope
+    if: needs.scope.outputs.training == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -181,6 +231,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-lock-train.txt
       - name: Install the training lock
         run: |
           torch=$(sed -n 's/^torch==//p' requirements-lock-train.txt)
@@ -200,6 +252,38 @@ jobs:
         run: |
           files=$(grep -lE 'importorskip\(\s*"(torch|torchvision|yolox)\b' tests/test_*.py)
           python -m pytest -n auto --dist loadfile --durations=20 $files
+
+  gate:
+    name: Tests
+    needs: [scope, lint, repo-checks, tests-3-12, tests-3-11, tests-3-13, tests-3-14, training]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every selected check passed
+        env:
+          RESULTS: >-
+            scope=${{ needs.scope.result }}
+            lint=${{ needs.lint.result }}
+            repo-checks=${{ needs.repo-checks.result }}
+            tests-3-12=${{ needs.tests-3-12.result }}
+            tests-3-11=${{ needs.tests-3-11.result }}
+            tests-3-13=${{ needs.tests-3-13.result }}
+            tests-3-14=${{ needs.tests-3-14.result }}
+            training=${{ needs.training.result }}
+        run: |
+          set -eu
+          failed=0
+          for entry in $RESULTS; do
+            name="${entry%%=*}"
+            result="${entry#*=}"
+            echo "$name: $result"
+            if [ "$name" = scope ] && [ "$result" != success ]; then
+              failed=1
+            elif [ "$result" != success ] && [ "$result" != skipped ]; then
+              failed=1
+            fi
+          done
+          test "$failed" -eq 0
 
   balance:
     name: Test parts balance

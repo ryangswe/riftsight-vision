@@ -97,9 +97,11 @@ def test_a_shard_that_names_no_part_stops_the_run_before_any_test():
 
 
 @pytest.mark.maintainer
-def test_the_tests_workflow_runs_every_part_of_every_version_and_names_each_check_after_its_version():
-    """Each version's parts are one job, so that the job named after the version can wait for
-    its own parts only. The checks of a pull request go by those names."""
+def test_the_tests_workflow_runs_every_part_of_every_version_and_gates_on_one_check():
+    """Each version's parts are one job: Python 3.12 runs on Python PRs, and all four versions
+    run on pushes to main, weekly schedules, and packaging/lockfile PRs. One final `Tests` gate
+    job waits on every job with `if: always()` so skipped scoped jobs never block a merge while
+    any failed or cancelled job fails the check."""
     text = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
     counts = re.findall(r"--shard \$\{\{ matrix\.part \}\}/(\d+)\n", text)
     assert len(counts) == 1
@@ -110,15 +112,15 @@ def test_the_tests_workflow_runs_every_part_of_every_version_and_names_each_chec
     listed = ", ".join(str(part) for part in range(1, parts + 1))
     for version in VERSIONS:
         job = "tests-" + version.replace(".", "-")
+        cond = "needs.scope.outputs.python == 'true'" if version == "3.12" else "needs.scope.outputs.all_versions == 'true'"
         assert (f"  {job}:\n    name: Python ${{{{ matrix.python }}}}, part ${{{{ matrix.part }}}} of {parts}\n"
+                f"    needs: scope\n    if: {cond}\n"
                 f"    runs-on: ubuntu-latest\n    strategy:\n      fail-fast: false\n      matrix:\n"
                 f"        python: [\"{version}\"]\n        part: [{listed}]\n    steps: ") in text
-        # always(): a version whose parts failed or were cancelled fails here rather than being
-        # skipped, since a skipped check would not stop a merge.
-        assert (f"  python-{version.replace('.', '-')}:\n    name: Python {version}\n    needs: {job}\n"
-                f"    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - name: Every part passed\n"
-                f"        env:\n          PARTS: ${{{{ needs.{job}.result }}}}\n"
-                f"        run: test \"$PARTS\" = success\n") in text
+    # Single gate job with if: always() aggregates every test, lint and training job.
+    assert ("  gate:\n    name: Tests\n"
+            "    needs: [scope, lint, repo-checks, tests-3-12, tests-3-11, tests-3-13, tests-3-14, training]\n"
+            "    if: always()\n") in text
     # The steps are written once and repeated for every other version.
     assert text.count("    steps: &steps\n") == 1 and text.count("    steps: *steps\n") == len(VERSIONS) - 1
     assert len(re.findall(r'^        python: \["[\d.]+"\]$', text, flags=re.MULTILINE)) == len(VERSIONS)
