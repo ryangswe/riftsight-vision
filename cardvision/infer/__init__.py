@@ -22,15 +22,30 @@ from cardvision.infer.frames import (
 from cardvision.infer.pipeline import Card, FrameResult, Pipeline, card_json, frame_box, reported_box
 from cardvision.infer.prefill import prefill_box, prefill_flag, prefill_record, write_prefill
 from cardvision.infer.render import annotate, write_annotated, write_crops, write_frame
+from cardvision.infer.scanner import (
+    AppearanceBox,
+    AppearanceEvent,
+    CardAppearance,
+    CardAppearanceScanner,
+    ScannerOptions,
+    ScanStep,
+    scan_video,
+)
 
 __all__ = [
     "MAX_ANALYSIS_WIDTH",
     "MIN_ANALYSIS_WIDTH",
+    "AppearanceBox",
+    "AppearanceEvent",
     "ArtLibrary",
     "Card",
+    "CardAppearance",
+    "CardAppearanceScanner",
     "Frame",
     "FrameResult",
     "Pipeline",
+    "ScanStep",
+    "ScannerOptions",
     "SheetRow",
     "VideoSupportMissing",
     "analysis_frame",
@@ -47,6 +62,7 @@ __all__ = [
     "read_frames",
     "read_video",
     "reported_box",
+    "scan_video",
     "sheet_paths",
     "sheet_rows",
     "write_annotated",

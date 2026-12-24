@@ -10,7 +10,7 @@ import type { BatchEmbedder, SpatialBatchResult } from "./embedder.js";
 import { rotateTensor90, toContractTensor } from "./preprocess.js";
 import { evidenceToJson, fuseRow, type GeometricEvidence } from "./geometric/fusion.js";
 import type { GeometricStage, VerifyItem } from "./geometric/stage.js";
-import type { AcceptRule, EmbeddingRecognizer, ScoredMatch } from "./recognizer.js";
+import type { AcceptRule, AllowlistOptions, EmbeddingRecognizer, ScoredMatch, TopKCandidate } from "./recognizer.js";
 import type { SpatialStage } from "./spatial/stage.js";
 import { outlineRect, tiltedRects, type TiltedRetrySettings } from "./tilt.js";
 
@@ -137,6 +137,8 @@ export interface ScoredProposal {
   /** With the tilted retry, on a face it would have tried but its cap (`maxFacesPerFrame`) left
    *  out on this frame: true. The face is answered by its upright look. Absent otherwise. */
   tiltedSkipped?: true;
+  /** Optional top-K distinct-identity candidates when `topK` > 0 was requested. */
+  topK?: readonly TopKCandidate[];
 }
 
 /** What the tilted retry did with one face (Python: `TiltedOutcome.to_json`). */
@@ -260,7 +262,7 @@ export function keepAfterNms(
  * With `rotatedOutlines`, every proposal whose score reaches tau carries its card's `outline`,
  * from the same crop; nothing else changes.
  */
-/** Optional subset / cache controls for focus-only and incremental ambient recognition. */
+/** Optional subset, cache, allowlist, and top-K controls for `recognizeFrame`. */
 export interface RecognizeSubsetOptions {
   /** When set, only face indices (in `faces`, after minCropPx filtering) in this set are
    *  embedded; others reuse `cachedProposals` or stay lightweight unverified placeholders. */
@@ -268,6 +270,12 @@ export interface RecognizeSubsetOptions {
   /** Already-recognized proposals keyed by face index (e.g., from an earlier focus pass or
    *  16x16 crop-diff cache) to merge without re-embedding. */
   cachedProposals?: ReadonlyMap<number, ScoredProposal>;
+  /** Optional candidate-set restriction or soft prior applied during bank scoring. */
+  allowlist?: AllowlistOptions;
+  /** When > 0, populate `proposal.topK` with the top-K distinct-identity candidates. */
+  topK?: number;
+  /** Optional card-id -> name map used to populate `TopKCandidate.name`. */
+  names?: ReadonlyMap<string, string>;
 }
 
 /** Check cropped integer width/height without allocating RGBA pixels. */
@@ -325,6 +333,18 @@ export async function recognizeFrame(
     return { proposals: [], kept: [], retried: 0, embeddings: 0, ...(stage ? { geometricMs: 0 } : {}), ...(tilted ? { tiltedMs: 0 } : {}) };
   }
 
+  const allowlistOpts = subset?.allowlist;
+  const topKCount = subset?.topK !== undefined && subset.topK > 0 ? Math.floor(subset.topK) : 0;
+  const namesMap = subset?.names;
+  const scoringSub: RecognizeSubsetOptions | undefined =
+    allowlistOpts !== undefined || topKCount > 0
+      ? {
+          ...(allowlistOpts !== undefined ? { allowlist: allowlistOpts } : {}),
+          ...(topKCount > 0 ? { topK: topKCount } : {}),
+          ...(namesMap !== undefined ? { names: namesMap } : {}),
+        }
+      : undefined;
+
   // Subset fast path: embed only faces in `onlyIndices` that are not already in `cachedProposals`,
   // then merge with cached proposals and lightweight unverified placeholders so `proposals.length === allKept.length`.
   if (subset && (subset.onlyIndices !== undefined || (subset.cachedProposals && subset.cachedProposals.size > 0))) {
@@ -339,7 +359,7 @@ export async function recognizeFrame(
     const activeFaces = activeIndices.map((i) => allKept[i]!);
     const activeScored =
       activeFaces.length > 0
-        ? await recognizeFrame(frame, embedder, recognizer, activeFaces, minCropPx, stage, tilted, rotatedOutlines, geometricFocus, undefined, spatial)
+        ? await recognizeFrame(frame, embedder, recognizer, activeFaces, minCropPx, stage, tilted, rotatedOutlines, geometricFocus, scoringSub, spatial)
         : { proposals: [], kept: [], retried: 0, embeddings: 0, ...(stage ? { geometricMs: 0 } : {}), ...(tilted ? { tiltedMs: 0 } : {}) };
     const activeMap = new Map<number, ScoredProposal>();
     activeIndices.forEach((origIdx, pos) => activeMap.set(origIdx, activeScored.proposals[pos]!));
@@ -395,7 +415,7 @@ export async function recognizeFrame(
     embs = await embedder.embedBatch(batch, kept.length);
   }
 
-  const uprights = kept.map((_, i) => recognizer.matchScored(embs, i * dim));
+  const uprights = kept.map((_, i) => recognizer.matchScored(embs, i * dim, allowlistOpts));
   // The turned looks are wanted exactly for the proposals whose upright look is not accepted:
   // embed them all in one batch before choosing.
   const retry: number[] = [];
@@ -428,7 +448,7 @@ export async function recognizeFrame(
   const choices = kept.map((_, i) =>
     chooseLook(
       uprights[i]!,
-      () => [1, 2, 3].map((k) => recognizer.matchScored(turnedEmbs!, turnedOffset(i, k))) as [ScoredMatch, ScoredMatch, ScoredMatch],
+      () => [1, 2, 3].map((k) => recognizer.matchScored(turnedEmbs!, turnedOffset(i, k), allowlistOpts)) as [ScoredMatch, ScoredMatch, ScoredMatch],
       rule,
     ),
   );
@@ -437,7 +457,7 @@ export async function recognizeFrame(
     choices[i]!.orientation === 0 ? { embs, off: i * dim } : { embs: turnedEmbs!, off: turnedOffset(i, choices[i]!.orientation) };
 
   // The geometric stage, on every crop it applies to, in one batch.
-  const fusedLooks = new Map<number, { match: ScoredMatch; geometric: GeometricEvidence }>();
+  const fusedLooks = new Map<number, { match: ScoredMatch; geometric: GeometricEvidence; row: Float64Array }>();
   let geometricMs: number | undefined;
   let geometricError: unknown;
   let failed = false;
@@ -459,7 +479,7 @@ export async function recognizeFrame(
           continue;
         }
         const { embs: source, off } = chosenAt(i);
-        const row = recognizer.scoreRow(source, off);
+        const row = recognizer.scoreRow(source, off, allowlistOpts);
         which.push(i);
         rows.push(row);
         items.push({ ...crops[i]!, ranked: recognizer.rankCards(row) });
@@ -476,6 +496,7 @@ export async function recognizeFrame(
           fusedLooks.set(i, {
             match,
             geometric: evidenceToJson({ topId: before.topId, similarity: before.similarity, margin: before.margin, accepted: lookAccepted(before, rule) }, result),
+            row: fused,
           });
         });
       }
@@ -500,7 +521,7 @@ export async function recognizeFrame(
         const before = choices[i]!.match;
         if (!spatial.applies(null, lookAccepted(before, rule))) continue;
         const { embs: source, off } = chosenAt(i);
-        const row = recognizer.scoreRow(source, off);
+        const row = recognizer.scoreRow(source, off, allowlistOpts);
         const ori = choices[i]!.orientation;
         let spBuf: Float32Array;
         let spOff: number;
@@ -519,6 +540,7 @@ export async function recognizeFrame(
         fusedLooks.set(i, {
           match,
           geometric: evidenceToJson({ topId: before.topId, similarity: before.similarity, margin: before.margin, accepted: lookAccepted(before, rule) }, result),
+          row: fused,
         });
       }
       spatialMs = performance.now() - t0;
@@ -531,7 +553,7 @@ export async function recognizeFrame(
   }
 
   // The tilted retry, on the faces still not accepted, in one batch.
-  const tiltedLooks = new Map<number, { match: ScoredMatch | null; evidence: TiltedEvidence }>();
+  const tiltedLooks = new Map<number, { match: ScoredMatch | null; evidence: TiltedEvidence; embs?: Float32Array; off?: number }>();
   let tiltedMs: number | undefined;
   let tiltedError: unknown;
   let tiltedFailed = false;
@@ -568,13 +590,15 @@ export async function recognizeFrame(
         const rectEmbs = await embedder.embedBatch(batch, tiltedEmbeddings);
         which.forEach((i, j) => {
           const before = current(i);
-          let best: { q: number; match: ScoredMatch } | null = null;
+          let best: { q: number; match: ScoredMatch; off: number } | null = null;
           for (let q = 0; q < scales.length; q++) {
-            const match = recognizer.matchScored(rectEmbs, (j * scales.length + q) * dim);
-            if (lookAccepted(match, rule) && (best === null || match.similarity > best.match.similarity)) best = { q, match };
+            const off = (j * scales.length + q) * dim;
+            const match = recognizer.matchScored(rectEmbs, off, allowlistOpts);
+            if (lookAccepted(match, rule) && (best === null || match.similarity > best.match.similarity)) best = { q, match, off };
           }
           tiltedLooks.set(i, {
             match: best ? best.match : null,
+            ...(best ? { embs: rectEmbs, off: best.off } : {}),
             evidence: { tilt: tilts[j]!, scale: best ? scales[best.q]! : null, before: { topId: before.topId, similarity: before.similarity, margin: before.margin } },
           });
         });
@@ -621,6 +645,17 @@ export async function recognizeFrame(
         const { embs: source, off } = chosenAt(i);
         embedding = source.slice(off, off + dim);
       }
+      let topK: TopKCandidate[] | undefined;
+      if (fused && topKCount > 0 && !skipped) {
+        if (tiltedLook?.match && tiltedLook.embs && tiltedLook.off !== undefined) {
+          topK = recognizer.topK(tiltedLook.embs, tiltedLook.off, topKCount, allowlistOpts, namesMap);
+        } else if (fusedLook) {
+          topK = recognizer.topKFromRow(fusedLook.row, topKCount, namesMap);
+        } else {
+          const { embs: source, off } = chosenAt(i);
+          topK = recognizer.topK(source, off, topKCount, allowlistOpts, namesMap);
+        }
+      }
       scored.push({
         aabb: kept[i]!.aabb,
         rect: kept[i]!.rect,
@@ -640,6 +675,7 @@ export async function recognizeFrame(
         ...(tiltedLook ? { tilted: tiltedLook.evidence } : {}),
         ...(fused && capped.has(i) && !tiltedLook ? { tiltedSkipped: true as const } : {}),
         ...(rotatedOutlines && tauPassed ? { outline: outlineOf(i) } : {}),
+        ...(topK !== undefined ? { topK } : {}),
       });
     }
     return scored;

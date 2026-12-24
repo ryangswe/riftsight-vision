@@ -58,6 +58,7 @@ mkdirSync(join(dist, "demo"), { recursive: true });
 
 const shared = { bundle: true, format: "esm", platform: "browser", target: "es2022", minify: true, sourcemap: false, logLevel: "warning", legalComments: "linked" };
 await build({ ...shared, entryPoints: { cardvision: join(root, "src/index.ts"), worker: join(root, "src/worker.ts") }, outdir: dist });
+await build({ ...shared, entryPoints: { core: join(root, "src/core-entry.ts") }, outdir: dist });
 await build({ ...shared, entryPoints: { "remote-release": join(root, "src/remote/index.ts") }, outdir: dist });
 await build({ ...shared, entryPoints: { layout: join(root, "src/layout-entry.ts") }, outdir: dist });
 await build({
@@ -113,6 +114,7 @@ for (const name of wasm) copyFileSync(join(ortDist, name), join(dist, name));
 // change (scripts/runtime-hashes.mjs). The ONNX Runtime files the default worker loads must not be among them.
 const wasmDist = join(dist, "wasm");
 await build({ ...shared, entryPoints: { cardvision: join(root, "src/index.ts"), worker: join(root, "src/worker.ts") }, outdir: wasmDist, plugins: pluginsFor("wasm") });
+await build({ ...shared, entryPoints: { core: join(root, "src/core-entry.ts") }, outdir: wasmDist, plugins: pluginsFor("wasm") });
 const wasmOrt = ortNamed(wasmDist);
 const overlap = wasmOrt.filter((name) => wasm.includes(name));
 if (wasmOrt.length === 0 || overlap.length > 0) throw new Error(`dist/wasm/worker.js should name its own ONNX Runtime file, but names ${wasmOrt.join(", ") || "none"}`);
@@ -155,6 +157,7 @@ if (opencvMissing.length === 0) for (const name of opencvFiles) copyFileSync(joi
   }
   const shims = {
     cardvision: "index",
+    core: "core-entry",
     layout: "layout-entry",
     "compute-session": "compute-session",
     "page-capture": "page-capture-entry",

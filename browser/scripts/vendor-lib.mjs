@@ -53,6 +53,10 @@ export const TYPE_SHIMS = ["cardvision.d.ts", "compute-session.d.ts", "page-capt
 /** The shared hover host's files: one per realm, self-contained (the LEGAL files exist only when the bundle had license comments). */
 export const HOST_FILES = ["host-content.js", "host-compute.js", "host-settings.js", "host-content.js.LEGAL.txt", "host-compute.js.LEGAL.txt", "host-settings.js.LEGAL.txt"];
 export const HOST_SHIMS = ["host-content.d.ts", "host-compute.d.ts", "host-settings.d.ts"];
+/** Standalone game-agnostic vision core (`@cardvision/core`, decoupled from extension host/store plumbing). */
+export const CORE_FILES = ["core.js", "core.js.LEGAL.txt"];
+export const CORE_SHIMS = ["core.d.ts"];
+export const CORE_REQUIRED = ["core.js", ...CORE_SHIMS];
 /** Where the harness sources are in a checkout, and where they go in the vendored folder. */
 export const HARNESS_SOURCE = ["browser", "harness"];
 export const HARNESS_DIR = "harness/";
@@ -156,7 +160,7 @@ function lockSummary(lock) {
  * Returns { files: [[folder-relative name, source path or null for the checker]], ort, lock }.
  */
 export function planFiles({ root, dist, options }) {
-  const { opencv, ortWasm, nodeTools, host = false, harness = false, runtime = "all" } = options;
+  const { opencv, ortWasm, nodeTools, host = false, core = false, harness = false, runtime = "all" } = options;
   if (!Object.hasOwn(RUNTIME_DIRS, runtime)) throw new Error(`runtime must be one of ${Object.keys(RUNTIME_DIRS).join(", ")}, not "${runtime}"`);
   const runtimeDist = join(dist, RUNTIME_DIRS[runtime]);
   if (!existsSync(join(runtimeDist, "worker.js"))) throw new Error(`${join(runtimeDist, "worker.js")} is missing (build the toolkit first: npm run build in browser/)`);
@@ -188,6 +192,14 @@ export function planFiles({ root, dist, options }) {
     }
     for (const name of HOST_SHIMS) need(name, join(dist, name));
   }
+  if (core) {
+    for (const name of CORE_FILES) {
+      const source = join(runtimeDist, name);
+      if (name.endsWith(".LEGAL.txt") && !existsSync(source)) continue;
+      need(name, source);
+    }
+    for (const name of CORE_SHIMS) need(name, join(dist, name));
+  }
   if (harness) {
     const dir = join(root, ...HARNESS_SOURCE);
     const names = existsSync(dir) ? readdirSync(dir).filter((n) => /\.(mjs|d\.mts)$/.test(n) && statSync(join(dir, n)).isFile()).sort() : [];
@@ -197,7 +209,8 @@ export function planFiles({ root, dist, options }) {
   const types = walk(join(dist, "types"));
   if (types.length === 0) throw new Error(`${join(dist, "types")} has no declarations (build the toolkit first: npm run build in browser/)`);
   for (const name of types) need(`types/${name}`, join(dist, "types", name));
-  for (const name of host ? [...TYPE_SHIMS, ...HOST_SHIMS] : TYPE_SHIMS) {
+  const checkedShims = [...TYPE_SHIMS, ...(host ? HOST_SHIMS : []), ...(core ? CORE_SHIMS : [])];
+  for (const name of checkedShims) {
     const target = /from "\.\/types\/([^"]+)\.js"/.exec(readFileSync(join(dist, name), "utf-8"))?.[1];
     if (!target || !types.includes(`${target}.d.ts`)) throw new Error(`${name} points at types/${target ?? "(nothing)"}.js, but dist/types has no ${target ?? "?"}.d.ts (fix the shim target in scripts/build.mjs)`);
   }
@@ -275,7 +288,7 @@ const legacy = (name, planned) =>
  *   warn       called with a message for what went wrong but did not stop the run
  *   hooks      test seams: { beforeSwap(stage), betweenRenames() }
  */
-export function vendorInto({ root, dist, into, commit, opencv = true, ortWasm = true, nodeTools = false, host = false, harness = false, runtime = "all", unmanaged = DEFAULT_UNMANAGED, adopt = false, warn = () => {}, hooks = {} }) {
+export function vendorInto({ root, dist, into, commit, opencv = true, ortWasm = true, nodeTools = false, host = false, core = false, harness = false, runtime = "all", unmanaged = DEFAULT_UNMANAGED, adopt = false, warn = () => {}, hooks = {} }) {
   if (!HEX40.test(commit)) throw new Error(`commit must be a full 40-character SHA, not "${commit}"`);
   const bad = unmanagedProblems(unmanaged);
   if (bad.length > 0) throw new Error(bad.join("; "));
@@ -285,7 +298,7 @@ export function vendorInto({ root, dist, into, commit, opencv = true, ortWasm = 
   if ((!inside.startsWith("..") && !isAbsolute(inside)) || (!around.startsWith("..") && !isAbsolute(around))) throw new Error(`${into} is inside the toolkit checkout (or holds it): vendor into a product's folder`);
   recover(into, warn);
 
-  const options = { opencv, ortWasm, nodeTools, host, harness, runtime };
+  const options = { opencv, ortWasm, nodeTools, host, ...(core ? { core } : {}), harness, runtime };
   const plan = planFiles({ root, dist, options });
   const names = new Set(plan.files.map(([n]) => n));
   const clash = [...names].filter((n) => isUnmanaged(n, unmanaged));
@@ -447,8 +460,8 @@ export function checkVendor(dir, toolkit) {
   // The options, and the ONNX Runtime pin the product must ship.
   const o = m.options;
   if (!o || typeof o.opencv !== "boolean" || typeof o.ortWasm !== "boolean" || typeof o.nodeTools !== "boolean") problems.push(`${MANIFEST} has no options (opencv, ortWasm, nodeTools)`);
-  // host and harness came later: a manifest without them reads as false, but one that has them must say true or false.
-  for (const key of ["host", "harness"]) if (o && key in o && typeof o[key] !== "boolean") problems.push(`${MANIFEST} option ${key} is not true or false`);
+  // host, core and harness came later: a manifest without them reads as false, but one that has them must say true or false.
+  for (const key of ["host", "core", "harness"]) if (o && key in o && typeof o[key] !== "boolean") problems.push(`${MANIFEST} option ${key} is not true or false`);
   // runtime came later still: a manifest without it reads as "all".
   if (o && "runtime" in o && !Object.hasOwn(RUNTIME_DIRS, o.runtime)) problems.push(`${MANIFEST} option runtime is not one of ${Object.keys(RUNTIME_DIRS).join(", ")}`);
 
@@ -457,6 +470,10 @@ export function checkVendor(dir, toolkit) {
   if (o?.host === true) {
     for (const n of HOST_REQUIRED) if (!listed.includes(n)) problems.push(`${n} is not listed in ${MANIFEST} (its options say the hover host is vendored)`);
   } else if (hostListed.length > 0 || HOST_SHIMS.some((n) => listed.includes(n))) problems.push(`host files are listed but ${MANIFEST} options say the hover host is left out`);
+  const coreListed = CORE_FILES.filter((n) => listed.includes(n));
+  if (o?.core === true) {
+    for (const n of CORE_REQUIRED) if (!listed.includes(n)) problems.push(`${n} is not listed in ${MANIFEST} (its options say the standalone core is vendored)`);
+  } else if (coreListed.length > 0 || CORE_SHIMS.some((n) => listed.includes(n))) problems.push(`core files are listed but ${MANIFEST} options say the standalone core is left out`);
   const harnessListed = listed.filter((n) => n.startsWith(HARNESS_DIR));
   if (o?.harness === true) {
     if (!harnessListed.some((n) => n.endsWith(".mjs"))) problems.push(`no ${HARNESS_DIR}*.mjs file is listed in ${MANIFEST} (its options say the harness is vendored)`);

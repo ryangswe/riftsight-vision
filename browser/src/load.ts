@@ -12,7 +12,7 @@ import { isSpatialIndex, parseSpatialIndex, spatialBankMismatch, type SpatialCar
 import { LazyRangeSpatialIndex } from "./spatial/range-index.js";
 import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
 import { readResponseBytes } from "./response-bytes.js";
-import type { FrameAnalysis, Pipeline } from "./pipeline.js";
+import type { AnalyzeOptions, FrameAnalysis, Pipeline } from "./pipeline.js";
 import { RELEASE_FILES_BASE, releaseFileKey } from "./messages.js";
 import type { ExecutionProvider } from "./providers.js";
 import {
@@ -34,9 +34,10 @@ export class ReleaseError extends Error {
 }
 
 export interface LoadOptions {
-  /** URL of the folder that holds ONNX Runtime's `.wasm` files. Needed in a browser unless
-   *  they sit beside the script; leave it out under Node. */
-  wasmPaths?: string;
+  /** URL of the folder that holds ONNX Runtime's `.wasm` files, or an explicit `{ mjs, wasm }`
+   *  URL map (letting hosts with per-file size caps serve the `.mjs` glue same-origin and load
+   *  the `.wasm` binary from object storage / R2). Leave out under Node. */
+  wasmPaths?: string | { mjs?: string; wasm?: string };
   /** The execution providers to try, in order, in place of the release's own list. */
   providers?: readonly ExecutionProvider[];
   /** How bytes are fetched and hashed, in place of `fetch` and the Web Crypto API. */
@@ -236,8 +237,8 @@ export async function loadRelease(releaseUrl: string | URL, options: LoadOptions
  * one video are expected in order, one call at a time; pass `videoTimeSec` so that a seek
  * resets what is carried between frames.
  */
-export function analyzeFrame(loaded: LoadedRelease, frame: Frame, videoTimeSec?: number): Promise<FrameAnalysis> {
-  return loaded.pipeline.analyze(frame, videoTimeSec);
+export function analyzeFrame(loaded: LoadedRelease, frame: Frame, videoTimeSec?: number, options?: AnalyzeOptions): Promise<FrameAnalysis> {
+  return loaded.pipeline.analyze(frame, videoTimeSec, options);
 }
 
 /** The loaders of a geometric stage's three parts. */

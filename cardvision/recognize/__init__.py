@@ -34,7 +34,7 @@ from cardvision.recognize.looks import (
     similarities,
     top_and_other,
 )
-from cardvision.recognize.recognizer import Candidate, Recognition, Recognizer, declared_contract
+from cardvision.recognize.recognizer import DEFAULT_ALLOWLIST_BOOST, Candidate, Recognition, Recognizer, declared_contract
 from cardvision.recognize.tilt import (
     TILTED_RETRY_KEYS,
     TiltedOutcome,
@@ -50,6 +50,7 @@ from cardvision.recognize.tilt import (
 
 __all__ = [
     "ACCEPT_KEYS",
+    "DEFAULT_ALLOWLIST_BOOST",
     "DEFAULT_DELTA",
     "DEFAULT_TAU",
     "NAMED",

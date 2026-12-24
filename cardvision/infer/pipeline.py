@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,7 @@ from cardvision.core.onnx import DEFAULT_PROVIDERS
 from cardvision.detect import Detection, Detector, class_name
 from cardvision.infer.frames import MAX_ANALYSIS_WIDTH, MIN_ANALYSIS_WIDTH, Frame, analysis_frame
 from cardvision.recognize import AcceptRule, Look, Recognition, Recognizer, crop_truncated, large_enough
+from cardvision.recognize.recognizer import DEFAULT_ALLOWLIST_BOOST
 
 Box = tuple[float, float, float, float]  # x, y, width, height
 
@@ -142,6 +143,16 @@ def card_json(card: Card) -> dict[str, Any]:
             out["geometric"] = found.geometric.to_json()
         if found.tilted is not None:
             out["tilted"] = found.tilted.to_json()
+        if found.top_k is not None:
+            out["topK"] = [
+                {
+                    "cardId": cand.card_id,
+                    "name": cand.name,
+                    "similarity": round(cand.similarity, 6),
+                    "margin": round(0.0 if cand.margin is None else cand.margin, 6),
+                }
+                for cand in found.top_k
+            ]
     return out
 
 
@@ -252,6 +263,32 @@ class FrameLooks:
         return dataclasses.replace(self.frame, cards=cards)
 
 
+def _excluded_by_rects(
+    box: Box,
+    frame_width: int,
+    frame_height: int,
+    exclude_rects: Sequence[tuple[float, float, float, float]] | None,
+    min_overlap: float = 0.5,
+) -> bool:
+    if not exclude_rects or frame_width <= 0 or frame_height <= 0:
+        return False
+    bx0 = box[0] / frame_width
+    by0 = box[1] / frame_height
+    bx1 = (box[0] + box[2]) / frame_width
+    by1 = (box[1] + box[3]) / frame_height
+    norm_area = (bx1 - bx0) * (by1 - by0)
+    if norm_area <= 0:
+        return False
+    for rx, ry, rw, rh in exclude_rects:
+        ix0 = max(bx0, rx)
+        iy0 = max(by0, ry)
+        ix1 = min(bx1, rx + rw)
+        iy1 = min(by1, ry + rh)
+        if ix1 > ix0 and iy1 > iy0 and ((ix1 - ix0) * (iy1 - iy0)) / norm_area >= min_overlap:
+            return True
+    return False
+
+
 class Pipeline:
     """A detector and a recognizer, applied to frames."""
 
@@ -316,12 +353,23 @@ class Pipeline:
                  for detection in self.valid_detections(analyzed)]
         return found, analyzed
 
-    def _cut(self, rgb: np.ndarray) -> _Cut:
+    def _cut(
+        self,
+        rgb: np.ndarray,
+        *,
+        exclude_rects: Sequence[tuple[float, float, float, float]] | None = None,
+        exclude_overlap: float = 0.5,
+    ) -> _Cut:
         """Steps 1 to 4 for one frame: the valid detections, and each face's crop."""
         frame_height, frame_width = rgb.shape[:2]
         analyzed = analysis_frame(rgb, self.min_width, self.max_width)
         analysis_height, analysis_width = analyzed.shape[:2]
         detections, too_small, best_score = self.scan(analyzed)
+        if exclude_rects:
+            detections = [
+                d for d in detections
+                if not _excluded_by_rects(d.box, analysis_width, analysis_height, exclude_rects, exclude_overlap)
+            ]
 
         # A face is cut from its box in the analysis frame, clipped to that frame and not rounded.
         crops: dict[int, np.ndarray] = {}
@@ -333,8 +381,23 @@ class Pipeline:
         return _Cut(frame_width, frame_height, analysis_width, analysis_height, detections, crops, too_small, best_score,
                     analyzed, boxes)
 
-    def analyze(self, rgb: np.ndarray, name: str = "", source: str = "", t: float = 0.0,
-                source_type: str | None = None, *, tilted: bool = True) -> FrameResult:
+    def analyze(
+        self,
+        rgb: np.ndarray,
+        name: str = "",
+        source: str = "",
+        t: float = 0.0,
+        source_type: str | None = None,
+        *,
+        tilted: bool = True,
+        allowlist: Collection[str] | None = None,
+        expand_identity_groups: bool = True,
+        allowlist_mode: str = "filter",
+        allowlist_boost: float = DEFAULT_ALLOWLIST_BOOST,
+        top_k: int | None = None,
+        exclude_rects: Sequence[tuple[float, float, float, float]] | None = None,
+        exclude_overlap: float = 0.5,
+    ) -> FrameResult:
         """Detect and recognize the cards in one ``(H, W, 3)`` uint8 RGB frame.
 
         ``source_type`` is the kind of footage (a manifest's ``source_type``), when known; only a
@@ -342,11 +405,20 @@ class Pipeline:
         tilted retry is given the analysis frame and each crop's box, and ``tilted`` false skips
         the retry for this frame."""
         started = time.perf_counter()
-        cut = self._cut(rgb)
+        cut = self._cut(rgb, exclude_rects=exclude_rects, exclude_overlap=exclude_overlap)
         crops = list(cut.crops.values())
-        context = {} if source_type is None else {"source_type": source_type}
+        context: dict[str, Any] = {} if source_type is None else {"source_type": source_type}
         if self.recognizer.tilted is not None:
             context.update(frame=cut.analyzed, boxes=list(cut.boxes.values()), tilted=tilted)
+        if allowlist is not None:
+            context.update(
+                allowlist=allowlist,
+                expand_identity_groups=expand_identity_groups,
+                allowlist_mode=allowlist_mode,
+                allowlist_boost=allowlist_boost,
+            )
+        if top_k is not None:
+            context["top_k"] = top_k
         found = self.recognizer.recognize(crops, **context)
         recognitions = dict(zip(cut.crops, found))
         return cut.result(recognitions, cut.crops, name, source, t, started)
@@ -364,6 +436,29 @@ class Pipeline:
         looks = dict(zip(cut.crops, self.recognizer.looks(list(cut.crops.values()))))
         return FrameLooks(cut.result({}, {}, name, source, t, started), looks, self.recognizer)
 
-    def analyze_frame(self, frame: Frame) -> FrameResult:
+    def analyze_frame(
+        self,
+        frame: Frame,
+        *,
+        allowlist: Collection[str] | None = None,
+        expand_identity_groups: bool = True,
+        allowlist_mode: str = "filter",
+        allowlist_boost: float = DEFAULT_ALLOWLIST_BOOST,
+        top_k: int | None = None,
+        exclude_rects: Sequence[tuple[float, float, float, float]] | None = None,
+        exclude_overlap: float = 0.5,
+    ) -> FrameResult:
         """``analyze`` for a ``Frame`` read by ``cardvision.infer.frames``."""
-        return self.analyze(frame.rgb, name=frame.name, source=frame.source, t=frame.t)
+        return self.analyze(
+            frame.rgb,
+            name=frame.name,
+            source=frame.source,
+            t=frame.t,
+            allowlist=allowlist,
+            expand_identity_groups=expand_identity_groups,
+            allowlist_mode=allowlist_mode,
+            allowlist_boost=allowlist_boost,
+            top_k=top_k,
+            exclude_rects=exclude_rects,
+            exclude_overlap=exclude_overlap,
+        )

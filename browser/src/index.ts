@@ -32,6 +32,17 @@ export type { SessionSetup } from "./ort.js";
 export { type ClientBox, createSession, type Session, type SessionOptions, type SessionStatus, type Shown } from "./session.js";
 export { type AmbientMode, type AnalyzeOptions, type BoxResult, type FaceResult, type FrameAnalysis, hoverAt, hoverCardsOf, Pipeline, type PipelineOptions } from "./pipeline.js";
 export {
+  type AppearanceBox,
+  type AppearanceEvent,
+  type AppearanceEventKind,
+  type CardAppearance,
+  CardAppearanceScanner,
+  type NormalizedRect,
+  type ScannerOptions,
+  type ScanStepResult,
+  scanVideo,
+} from "./scanner.js";
+export {
   CROP_SIG_LEN,
   CROP_SIG_SIDE,
   CropDiffCache,
@@ -42,7 +53,9 @@ export {
 } from "./crop-diff.js";
 export {
   DEFAULT_TILE_MAD_THRESHOLD,
+  excludedTileMask,
   maxTileMadOf,
+  type NormalizedTileRect,
   TILE_COLS,
   TILE_ROWS,
   TileMadGate,
@@ -181,7 +194,18 @@ export {
   tiltedRects,
   type TiltedRetrySettings,
 } from "./tilt.js";
-export { type AcceptRule, DEFAULT_ACCEPT, EmbeddingRecognizer, type ScoredMatch } from "./recognizer.js";
+export {
+  type AcceptRule,
+  type AllowlistMode,
+  type AllowlistOptions,
+  DEFAULT_ACCEPT,
+  DEFAULT_ALLOWLIST_BOOST,
+  EmbeddingRecognizer,
+  NO_OTHER_IDENTITY,
+  type PooledMatch,
+  type ScoredMatch,
+  type TopKCandidate,
+} from "./recognizer.js";
 export { type CatalogCard, loadReleaseData, parseRelease, type ReleaseData, type VisionRelease } from "./release.js";
 export { resizeBilinearRgb } from "./resize.js";
 export { TemporalGate } from "./temporal-gate.js";

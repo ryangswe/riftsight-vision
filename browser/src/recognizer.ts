@@ -32,6 +32,34 @@ export const DEFAULT_ACCEPT: Readonly<AcceptRule> = { tau: 0.62, delta: 0.05, ro
  *  any cosine, so the margin is then large and never the reason a look is refused. */
 export const NO_OTHER_IDENTITY = -2;
 
+/** How `allowlist` restricts or prioritizes candidate cards during scoring. */
+export type AllowlistMode = "filter" | "boost";
+
+/** Default additive score prior when `allowlistMode === "boost"`. */
+export const DEFAULT_ALLOWLIST_BOOST = 0.06;
+
+/** Candidate-set restriction / prior options for bank scoring (game-agnostic). */
+export interface AllowlistOptions {
+  /** Allowed canonical card IDs (expanded via IdentityMap/identityGroups by default). */
+  allowlist?: ReadonlySet<string> | readonly string[];
+  /** Expand allowlist IDs across all printings sharing an identity group. Default `true`. */
+  expandIdentityGroups?: boolean;
+  /** `"filter"` restricts scoring strictly to allowed rows (fail-closed if empty/unmatched);
+   *  `"boost"` adds `allowlistBoost` to allowed rows before ranking/margin. Default `"filter"`. */
+  allowlistMode?: AllowlistMode;
+  /** Additive score prior used when `allowlistMode === "boost"`. Default `0.06`. */
+  allowlistBoost?: number;
+}
+
+/** One distinct-identity candidate from `topK` scoring. */
+export interface TopKCandidate {
+  cardId: string;
+  name: string | null;
+  similarity: number;
+  /** Similarity gap above the next-best distinct identity (0 when last or only candidate). */
+  margin: number;
+}
+
 /** One look at an embedding. */
 export interface ScoredMatch {
   /** The best row's card id when the score reaches tau, else null. The margin plays no part. */
@@ -107,17 +135,97 @@ export class EmbeddingRecognizer {
     return this.contract;
   }
 
+  /** Resolve `AllowlistOptions` into a row mask (or null when unrestricted). */
+  private resolveAllowlist(opts?: AllowlistOptions): { mode: AllowlistMode; boost: number; mask: Uint8Array; allowedCount: number } | null {
+    if (!opts || opts.allowlist === undefined) return null;
+    const mode: AllowlistMode = opts.allowlistMode ?? "filter";
+    if (mode !== "filter" && mode !== "boost") {
+      throw new RangeError(`allowlistMode must be "filter" or "boost", got ${String(mode)}`);
+    }
+    const boost = opts.allowlistBoost ?? DEFAULT_ALLOWLIST_BOOST;
+    if (typeof boost !== "number" || !Number.isFinite(boost) || boost < 0) {
+      throw new RangeError(`allowlistBoost must be a finite number >= 0, got ${String(boost)}`);
+    }
+    const allowedSet = opts.allowlist instanceof Set ? opts.allowlist : new Set(opts.allowlist);
+    const expand = opts.expandIdentityGroups !== false;
+    const ids = this.bank.ids;
+    const mask = new Uint8Array(ids.length);
+    if (allowedSet.size === 0) return { mode, boost, mask, allowedCount: 0 };
+
+    if (!expand) {
+      let allowedCount = 0;
+      for (let r = 0; r < ids.length; r++) {
+        if (allowedSet.has(ids[r]!)) {
+          mask[r] = 1;
+          allowedCount += 1;
+        }
+      }
+      return { mode, boost, mask, allowedCount };
+    }
+
+    const allowedIdents = new Set<number>();
+    for (let r = 0; r < ids.length; r++) {
+      const identIdx = this.rowIdent[r]!;
+      if (allowedSet.has(ids[r]!) || allowedSet.has(this.rowShown[r]!) || allowedSet.has(this.identRep[identIdx]!)) {
+        allowedIdents.add(identIdx);
+      }
+    }
+    let allowedCount = 0;
+    if (allowedIdents.size > 0) {
+      for (let r = 0; r < ids.length; r++) {
+        if (allowedIdents.has(this.rowIdent[r]!)) {
+          mask[r] = 1;
+          allowedCount += 1;
+        }
+      }
+    }
+    return { mode, boost, mask, allowedCount };
+  }
+
   /** Score every row for the vector at `offset`: the best row, its score, and the best score of
    *  a row of a different identity. */
-  private topAndOther(vec: Float32Array, offset: number): { bestRow: number; best: number; other: number } {
+  private topAndOther(vec: Float32Array, offset: number, opts?: AllowlistOptions): { bestRow: number; best: number; other: number } {
     const { matrix, dim, ids } = this.bank;
     const sims = this.scratch;
+    const resolved = this.resolveAllowlist(opts);
+    if (resolved !== null && resolved.mode === "filter") {
+      if (resolved.allowedCount === 0) {
+        return { bestRow: -1, best: NO_OTHER_IDENTITY, other: NO_OTHER_IDENTITY };
+      }
+      const { mask } = resolved;
+      let best = -Infinity;
+      let bestRow = -1;
+      for (let r = 0; r < ids.length; r++) {
+        if (mask[r] === 0) {
+          sims[r] = -Infinity;
+          continue;
+        }
+        let dot = 0;
+        const rowBase = r * dim;
+        for (let k = 0; k < dim; k++) dot += matrix[rowBase + k]! * vec[offset + k]!;
+        sims[r] = dot;
+        if (dot > best) {
+          best = dot;
+          bestRow = r;
+        }
+      }
+      let other = NO_OTHER_IDENTITY;
+      const topIdent = bestRow >= 0 ? this.rowIdent[bestRow]! : -1;
+      for (let r = 0; r < ids.length; r++) {
+        if (mask[r] === 1 && this.rowIdent[r] !== topIdent && sims[r]! > other) other = sims[r]!;
+      }
+      return { bestRow, best, other };
+    }
+
+    const boost = resolved !== null && resolved.allowedCount > 0 ? resolved.boost : 0;
+    const mask = resolved !== null && boost > 0 ? resolved.mask : null;
     let best = NO_OTHER_IDENTITY;
     let bestRow = -1;
     for (let r = 0; r < ids.length; r++) {
       let dot = 0;
       const rowBase = r * dim;
       for (let k = 0; k < dim; k++) dot += matrix[rowBase + k]! * vec[offset + k]!;
+      if (mask !== null && mask[r] === 1) dot += boost;
       sims[r] = dot;
       if (dot > best) {
         best = dot;
@@ -133,8 +241,11 @@ export class EmbeddingRecognizer {
   }
 
   /** One look at the embedding stored at `offset` in `embs`. */
-  matchScored(embs: Float32Array, offset: number): ScoredMatch {
-    const { bestRow, best, other } = this.topAndOther(embs, offset);
+  matchScored(embs: Float32Array, offset: number, opts?: AllowlistOptions): ScoredMatch {
+    const { bestRow, best, other } = this.topAndOther(embs, offset, opts);
+    if (bestRow < 0) {
+      return { cardId: null, similarity: NO_OTHER_IDENTITY, topId: "", identity: "", displayId: "", margin: 0 };
+    }
     const topId = this.bank.ids[bestRow]!;
     return {
       cardId: best >= this.rule.tau ? topId : null,
@@ -148,28 +259,92 @@ export class EmbeddingRecognizer {
 
   // ----------------------------------------------------------- the geometric stage's seams
 
-  /** The similarity of the embedding at `offset` to every bank row, a new array. The values
-   *  are those `matchScored` compares, computed the same way. */
-  scoreRow(embs: Float32Array, offset: number): Float64Array {
+  /** The similarity of the embedding at `offset` to every bank row, a new array. Disallowed rows
+   *  under `allowlistMode: "filter"` are `-Infinity`; allowed rows under `"boost"` receive `+boost`. */
+  scoreRow(embs: Float32Array, offset: number, opts?: AllowlistOptions): Float64Array {
     const { matrix, dim, ids } = this.bank;
     const sims = new Float64Array(ids.length);
+    const resolved = this.resolveAllowlist(opts);
+    if (resolved !== null && resolved.mode === "filter") {
+      if (resolved.allowedCount === 0) {
+        sims.fill(-Infinity);
+        return sims;
+      }
+      const { mask } = resolved;
+      for (let r = 0; r < ids.length; r++) {
+        if (mask[r] === 0) {
+          sims[r] = -Infinity;
+          continue;
+        }
+        let dot = 0;
+        const rowBase = r * dim;
+        for (let k = 0; k < dim; k++) dot += matrix[rowBase + k]! * embs[offset + k]!;
+        sims[r] = dot;
+      }
+      return sims;
+    }
+    const boost = resolved !== null && resolved.allowedCount > 0 ? resolved.boost : 0;
+    const mask = resolved !== null && boost > 0 ? resolved.mask : null;
     for (let r = 0; r < ids.length; r++) {
       let dot = 0;
       const rowBase = r * dim;
       for (let k = 0; k < dim; k++) dot += matrix[rowBase + k]! * embs[offset + k]!;
-      sims[r] = dot;
+      sims[r] = mask !== null && mask[r] === 1 ? dot + boost : dot;
     }
     return sims;
+  }
+
+  /** Top-K distinct-identity candidates from a precomputed score row (skipping `-Infinity` masked rows). */
+  topKFromRow(row: Float64Array, k: number, names?: ReadonlyMap<string, string>): TopKCandidate[] {
+    if (!Number.isFinite(k) || k <= 0) return [];
+    const limit = Math.floor(k);
+    const order: number[] = [];
+    for (let r = 0; r < row.length; r++) {
+      if (Number.isFinite(row[r]!)) order.push(r);
+    }
+    order.sort((a, b) => row[b]! - row[a]! || a - b);
+    const picked: number[] = [];
+    const seenIdent = new Set<number>();
+    for (const r of order) {
+      const ident = this.rowIdent[r]!;
+      if (seenIdent.has(ident)) continue;
+      seenIdent.add(ident);
+      picked.push(r);
+      if (picked.length > limit) break;
+    }
+    const count = Math.min(limit, picked.length);
+    const out: TopKCandidate[] = [];
+    for (let i = 0; i < count; i++) {
+      const r = picked[i]!;
+      const sim = row[r]!;
+      const nextSim = i + 1 < picked.length ? row[picked[i + 1]!]! : null;
+      const cardId = this.rowShown[r]!;
+      out.push({
+        cardId,
+        name: names?.get(cardId) ?? names?.get(this.bank.ids[r]!) ?? null,
+        similarity: sim,
+        margin: nextSim !== null ? sim - nextSim : 0,
+      });
+    }
+    return out;
+  }
+
+  /** Top-K distinct-identity candidates for the embedding at `offset`, honoring optional `allowlist`. */
+  topK(embs: Float32Array, offset: number, k: number, opts?: AllowlistOptions, names?: ReadonlyMap<string, string>): TopKCandidate[] {
+    return this.topKFromRow(this.scoreRow(embs, offset, opts), k, names);
   }
 
   /**
    * The cards of a row of similarities, best first, each once with its best row's similarity
    * (Python: `_geometric_recognition`'s ranking: a stable argsort of the row, best first, each
-   * card id kept at its first row).
+   * card id kept at its first row). Non-finite (`-Infinity`) masked rows are excluded.
    */
   rankCards(row: Float64Array): Array<{ cardId: string; cosine: number }> {
-    const order = Array.from({ length: row.length }, (_, i) => i);
-    order.sort((a, b) => row[b]! - row[a]!);
+    const order: number[] = [];
+    for (let i = 0; i < row.length; i++) {
+      if (Number.isFinite(row[i]!)) order.push(i);
+    }
+    order.sort((a, b) => row[b]! - row[a]! || a - b);
     const seen = new Set<string>();
     const ranked: Array<{ cardId: string; cosine: number }> = [];
     for (const r of order) {
@@ -220,41 +395,59 @@ export class EmbeddingRecognizer {
   }
 
   /**
-   * One look from a full row of scores (Python: `score_look`): the first row with the highest
-   * score, and the margin over the best row of a different identity (`NO_OTHER_IDENTITY` when
-   * there is none). `row` in the result is the best row.
+   * One look from a full row of scores (Python: `score_look`): the first finite row with the highest
+   * score, and the margin over the best finite row of a different identity (`NO_OTHER_IDENTITY` when
+   * there is none). `row` in the result is the best row (-1 when no finite row exists).
    */
   lookOf(row: Float64Array): ScoredMatch & { row: number } {
-    let top = 0;
-    for (let r = 1; r < row.length; r++) if (row[r]! > row[top]!) top = r;
+    let top = -1;
+    let best = -Infinity;
+    for (let r = 0; r < row.length; r++) {
+      const v = row[r]!;
+      if (Number.isFinite(v) && v > best) {
+        best = v;
+        top = r;
+      }
+    }
+    if (top < 0) {
+      return { cardId: null, similarity: NO_OTHER_IDENTITY, topId: "", identity: "", displayId: "", margin: 0, row: -1 };
+    }
     const ident = this.rowIdent[top]!;
     let other = NO_OTHER_IDENTITY;
     let any = false;
     for (let r = 0; r < row.length; r++) {
-      if (this.rowIdent[r] === ident) continue;
+      if (this.rowIdent[r] === ident || !Number.isFinite(row[r]!)) continue;
       if (!any || row[r]! > other) other = row[r]!;
       any = true;
     }
-    return this.scored(top, row[top]!, other);
+    return this.scored(top, best, other);
   }
 
   /**
    * The accept booster's look (Python: `_geometric_recognition` without `fusion.reorder`): the
-   * identity of bank row `keep` stays the answer, named by that identity's first highest row,
-   * and the margin is taken over the best row of any other identity.
+   * identity of bank row `keep` stays the answer, named by that identity's first highest finite row,
+   * and the margin is taken over the best finite row of any other identity.
    */
   lookWithin(row: Float64Array, keep: number): ScoredMatch & { row: number } {
+    if (keep < 0 || keep >= row.length) {
+      return { cardId: null, similarity: NO_OTHER_IDENTITY, topId: "", identity: "", displayId: "", margin: 0, row: -1 };
+    }
     const ident = this.rowIdent[keep]!;
     let top = -1;
     let other = NO_OTHER_IDENTITY;
     let any = false;
     for (let r = 0; r < row.length; r++) {
+      const v = row[r]!;
+      if (!Number.isFinite(v)) continue;
       if (this.rowIdent[r] === ident) {
-        if (top < 0 || row[r]! > row[top]!) top = r;
+        if (top < 0 || v > row[top]!) top = r;
       } else {
-        if (!any || row[r]! > other) other = row[r]!;
+        if (!any || v > other) other = v;
         any = true;
       }
+    }
+    if (top < 0) {
+      return { cardId: null, similarity: NO_OTHER_IDENTITY, topId: "", identity: "", displayId: "", margin: 0, row: -1 };
     }
     return this.scored(top, row[top]!, other);
   }
