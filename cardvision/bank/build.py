@@ -116,9 +116,12 @@ from cardvision.core.bank import (
     ART_VERSION_KEY,
     IdentityGroups,
     art_version,
+    decode_bank,
     encode_bank,
+    encode_vector,
     fp16_roundtrip,
     l2_normalize,
+    representative_key,
     stored_art_versions,
     stored_vectors,
 )
@@ -134,6 +137,8 @@ GROUPS_SCHEMA_VERSION = 1
 GROUPS_KIND = "identity-groups"
 VECTOR_DTYPE_NAME = "fp16"
 AGGREGATION = "mean"
+DEFAULT_DEDUPE_SIM = 0.94
+DEDUPE_KEY = "dedupe"
 
 # Preprocessing contracts as data, by id: what a bank and a release write down so that any
 # runtime can tell whether it implements the contract the rows were made with.
@@ -294,6 +299,179 @@ class BankBuild:
     placeholders: list[tuple[str, str]] = field(default_factory=list)
     no_art: list[str] = field(default_factory=list)
     no_art_kept: list[str] = field(default_factory=list)
+    deduped: dict[str, list[str]] = field(default_factory=dict)
+    deduped_dropped: list[str] = field(default_factory=list)
+
+
+def _validate_dedupe_sim(dedupe_sim: float) -> float:
+    if isinstance(dedupe_sim, bool) or not isinstance(dedupe_sim, (int, float)) or not np.isfinite(dedupe_sim) or not (0.0 < float(dedupe_sim) <= 1.0):
+        raise BankBuildError(f"dedupe_sim must be a finite number in (0, 1], got {dedupe_sim!r}")
+    return float(dedupe_sim)
+
+
+def _prior_merged_map(base: Mapping[str, Any] | None) -> dict[str, list[str]]:
+    """Read an existing ``dedupe.merged`` map from a base bank document, if present."""
+    if not isinstance(base, Mapping):
+        return {}
+    block = base.get(DEDUPE_KEY)
+    if not isinstance(block, Mapping):
+        return {}
+    raw = block.get("merged")
+    if not isinstance(raw, Mapping):
+        return {}
+    out: dict[str, list[str]] = {}
+    for rep_id, members in raw.items():
+        if isinstance(rep_id, str) and isinstance(members, list) and all(isinstance(m, str) for m in members):
+            out[rep_id] = list(members)
+    return out
+
+
+def _dedupe_cluster_entries(
+    entries: list[dict[str, Any]],
+    rows: np.ndarray,
+    catalog: Catalog,
+    sim_threshold: float,
+) -> tuple[list[dict[str, Any]], dict[str, list[str]], list[str]]:
+    """Collapse identical-artwork printings sharing the same catalog identity into one prototype.
+
+    Distinct alternate-art printings of the same identity (whose embedding cosine is below
+    ``sim_threshold`` and whose ``artV`` differs) stay as separate bank rows.
+    """
+    n = len(entries)
+    if n <= 1:
+        return list(entries), {}, []
+
+    identities = catalog.identities()
+    anchors = catalog.identity_anchors()
+
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    by_identity: dict[str, list[int]] = {}
+    for idx, entry in enumerate(entries):
+        by_identity.setdefault(identities[entry["cardId"]], []).append(idx)
+
+    # Compare ONLY cards sharing the same catalog identity — different gameplay cards never merge.
+    cos_eps = 1e-6 if sim_threshold >= 1.0 else 0.0
+    for idxs in by_identity.values():
+        if len(idxs) < 2:
+            continue
+        sub = rows[idxs].astype(np.float64)
+        sims = sub @ sub.T
+        for a in range(len(idxs)):
+            ia = idxs[a]
+            art_a = entries[ia].get(ART_VERSION_KEY)
+            for b in range(a + 1, len(idxs)):
+                ib = idxs[b]
+                art_b = entries[ib].get(ART_VERSION_KEY)
+                same_art_hash = art_a is not None and art_b is not None and art_a == art_b
+                if same_art_hash or float(sims[a, b]) >= sim_threshold - cos_eps:
+                    union(ia, ib)
+
+    clusters: dict[int, list[int]] = {}
+    for idx in range(n):
+        clusters.setdefault(find(idx), []).append(idx)
+
+    def _priority(idx: int) -> tuple[bool, tuple[Any, ...], int]:
+        cid = entries[idx]["cardId"]
+        return (cid not in anchors, representative_key(cid), idx)
+
+    ordered_clusters: list[tuple[int, list[int]]] = []
+    for members in clusters.values():
+        ranked = sorted(members, key=_priority)
+        ordered_clusters.append((ranked[0], ranked))
+    # Preserve catalog order by sorting clusters by their representative's row index.
+    ordered_clusters.sort(key=lambda item: item[0])
+
+    out_entries: list[dict[str, Any]] = []
+    merged: dict[str, list[str]] = {}
+    dropped: list[str] = []
+    for rep_idx, ranked in ordered_clusters:
+        rep_entry = entries[rep_idx]
+        if len(ranked) == 1:
+            out_entries.append(dict(rep_entry))
+            continue
+        rep_id = rep_entry["cardId"]
+        mean_vec = fp16_roundtrip(l2_normalize(rows[ranked].astype(np.float32).mean(axis=0)))
+        merged_entry: dict[str, Any] = {"cardId": rep_id, "vec": encode_vector(mean_vec)}
+        if ART_VERSION_KEY in rep_entry:
+            merged_entry[ART_VERSION_KEY] = rep_entry[ART_VERSION_KEY]
+        out_entries.append(merged_entry)
+        variant_ids = [entries[idx]["cardId"] for idx in ranked]
+        merged[rep_id] = variant_ids
+        dropped.extend(variant_ids[1:])
+    return out_entries, merged, dropped
+
+
+def _dedupe_incremental_entries(
+    base_entries: list[dict[str, Any]],
+    base_rows: np.ndarray,
+    new_entries: list[dict[str, Any]],
+    new_rows: np.ndarray,
+    prior_merged: Mapping[str, list[str]],
+    catalog: Catalog,
+    sim_threshold: float,
+) -> tuple[list[dict[str, Any]], dict[str, list[str]], list[str]]:
+    """Additive canonical dedupe when extending a ``base`` bank.
+
+    Existing base entries keep their exact order and vectors byte-for-byte so ``check-refresh``
+    passes; new identical-artwork reprints of a base card are absorbed into ``dedupe.merged``
+    without mutating the base row, and remaining genuinely new artworks are clustered among
+    themselves and appended.
+    """
+    identities = catalog.identities()
+    merged: dict[str, list[str]] = {rep: list(members) for rep, members in prior_merged.items()}
+    dropped: list[str] = []
+
+    base_by_ident: dict[str, list[int]] = {}
+    for idx, entry in enumerate(base_entries):
+        base_by_ident.setdefault(identities[entry["cardId"]], []).append(idx)
+
+    cos_eps = 1e-6 if sim_threshold >= 1.0 else 0.0
+    unmatched_entries: list[dict[str, Any]] = []
+    unmatched_indices: list[int] = []
+    for j, entry in enumerate(new_entries):
+        cid = entry["cardId"]
+        cands = base_by_ident.get(identities[cid], ())
+        matched_base_id: str | None = None
+        best_sim = -2.0
+        art_new = entry.get(ART_VERSION_KEY)
+        vec_new = new_rows[j].astype(np.float64)
+        for bi in cands:
+            art_base = base_entries[bi].get(ART_VERSION_KEY)
+            sim = float(vec_new @ base_rows[bi].astype(np.float64))
+            same_hash = art_new is not None and art_base is not None and art_new == art_base
+            if (same_hash or sim >= sim_threshold - cos_eps) and sim > best_sim:
+                best_sim = sim
+                matched_base_id = base_entries[bi]["cardId"]
+        if matched_base_id is not None:
+            variants = merged.setdefault(matched_base_id, [matched_base_id])
+            if cid not in variants:
+                variants.append(cid)
+            dropped.append(cid)
+        else:
+            unmatched_entries.append(entry)
+            unmatched_indices.append(j)
+
+    if unmatched_entries:
+        sub_rows = new_rows[unmatched_indices]
+        appended, new_merged, new_dropped = _dedupe_cluster_entries(unmatched_entries, sub_rows, catalog, sim_threshold)
+        merged.update(new_merged)
+        dropped.extend(new_dropped)
+    else:
+        appended = []
+
+    return [*base_entries, *appended], dict(sorted(merged.items())), dropped
 
 
 def _read_card_art(card_id: str, location: str) -> bytes | None:
@@ -320,6 +498,8 @@ def build_bank(
     contract: str = FULL128,
     skip_missing_art: bool = False,
     reembed_unrecorded: bool = False,
+    dedupe_canonical: bool = False,
+    dedupe_sim: float = DEFAULT_DEDUPE_SIM,
     progress: Progress | None = None,
 ) -> BankBuild:
     """Embed the catalog's cards into a bank document.
@@ -370,8 +550,12 @@ def build_bank(
         )
     if tau is not None and (isinstance(tau, bool) or not isinstance(tau, (int, float)) or not 0 < tau <= 1):
         raise BankBuildError(f"tau must be a number above 0 and at most 1, got {tau!r}")
+    if dedupe_canonical:
+        dedupe_sim = _validate_dedupe_sim(dedupe_sim)
 
-    in_base = set(base_ids)
+    prior_merged = _prior_merged_map(base) if dedupe_canonical else {}
+    prior_absorbed = {cid for members in prior_merged.values() for cid in members}
+    in_base = set(base_ids) | prior_absorbed
     # A card without art has no image to embed: it gets no row (a base row for one is kept, below,
     # and listed as no_art_kept).
     no_art = [card_id for card_id in catalog.ids_without_art() if card_id not in in_base]
@@ -465,12 +649,35 @@ def build_bank(
         made_entries = dict(zip(made, encode_bank(made, rows, art_versions=made_versions)["entries"]))
 
     entries: list[dict[str, Any]] = []
+    base_entries_out: list[dict[str, Any]] = []
     for entry in (base["entries"] if base is not None else []):
         again = made_entries.get(entry["cardId"])
         # A row embedded again keeps its position and any other key of its entry.
-        entries.append(dict(entry) if again is None else
-                       {**entry, "vec": again["vec"], ART_VERSION_KEY: again[ART_VERSION_KEY]})
-    entries += [made_entries[card_id] for card_id in embedded]
+        base_entries_out.append(dict(entry) if again is None else
+                                {**entry, "vec": again["vec"], ART_VERSION_KEY: again[ART_VERSION_KEY]})
+    new_entries_out = [made_entries[card_id] for card_id in embedded]
+
+    deduped_map: dict[str, list[str]] = {}
+    deduped_dropped: list[str] = []
+    if dedupe_canonical:
+        if base is None:
+            _, all_rows = decode_bank({"entries": new_entries_out})
+            entries, deduped_map, deduped_dropped = _dedupe_cluster_entries(
+                new_entries_out, all_rows, catalog, dedupe_sim
+            )
+        else:
+            _, base_rows = decode_bank({"entries": base_entries_out})
+            new_rows = (
+                decode_bank({"entries": new_entries_out})[1]
+                if new_entries_out
+                else np.zeros((0, dim), dtype=np.float32)
+            )
+            entries, deduped_map, deduped_dropped = _dedupe_incremental_entries(
+                base_entries_out, base_rows, new_entries_out, new_rows, prior_merged, catalog, dedupe_sim
+            )
+    else:
+        entries = [*base_entries_out, *new_entries_out]
+
     header: dict[str, Any] = {
         "schemaVersion": BANK_SCHEMA_VERSION,
         "kind": BANK_KIND,
@@ -487,10 +694,17 @@ def build_bank(
         header["tau"] = tau
     header.update({"views": views, "aggregation": AGGREGATION,
                    "cardCount": len({entry["cardId"] for entry in entries}), "entryCount": len(entries)})
+    if dedupe_canonical:
+        header[DEDUPE_KEY] = {
+            "mode": "canonical",
+            "simThreshold": dedupe_sim,
+            "mergedCount": sum(max(0, len(members) - 1) for members in deduped_map.values()),
+            "merged": deduped_map,
+        }
     return BankBuild(bank={**header, "entries": entries}, embedded=embedded, reused=reused,
                      reembedded=reembedded, art_versions=art_versions, unrecorded=unrecorded,
                      art_missing=art_missing, skipped=skipped, placeholders=placeholders, no_art=no_art,
-                     no_art_kept=no_art_kept)
+                     no_art_kept=no_art_kept, deduped=deduped_map, deduped_dropped=deduped_dropped)
 
 
 def identity_groups_document(bank: Mapping[str, Any], bank_sha256: str, catalog: Catalog,

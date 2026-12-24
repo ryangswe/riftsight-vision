@@ -11,6 +11,13 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **Canonical artwork deduplication in `cardvision build-bank` (`--dedupe-canonical`, `--dedupe-sim`):**
+  - Collapses identical-artwork printings sharing the same catalog identity (matching `artV` or
+    prototype cosine `>= --dedupe-sim`, default `0.94`) into one unit-normalized canonical
+    prototype while preserving genuinely distinct alternate-art printings as separate rows.
+  - Records collapsed variant IDs in top-level `bank["dedupe"]` metadata (preserving `bank.bin`
+    binary round-trip, `verify-release`, `identity-groups`, and additive `--base` `check-refresh`
+    guarantees byte-for-byte).
 - **Vision Admin/Debug Inspector (opt-in local dev workstation & Python trace export):**
   - **Browser Debug Inspector (`browser/demo/inspect.html`, `browser/demo/inspect.ts`,
     `browser/demo/inspector-core.ts`, `browser/demo/inspect.css`):** Built strictly into

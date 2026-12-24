@@ -48,6 +48,13 @@ def _build_bank_arguments(parser: argparse.ArgumentParser) -> None:
                         help="record this accept threshold in the bank, for runtimes that read it there")
     parser.add_argument("--skip-missing-art", action="store_true",
                         help="leave out cards whose image is not found, instead of stopping")
+    parser.add_argument("--dedupe-canonical", action="store_true",
+                        help="merge identical-artwork reprints sharing the same catalog identity (cosine >= "
+                             "--dedupe-sim or matching artV) into one canonical prototype while keeping distinct "
+                             "alternate arts separate")
+    parser.add_argument("--dedupe-sim", type=float, default=None, metavar="COS",
+                        help="with --dedupe-canonical: cosine similarity threshold in (0, 1] for merging "
+                             "identical-artwork printings within an identity group (default: 0.94)")
     parser.add_argument("--overwrite", action="store_true", help="replace existing output files")
 
 
@@ -66,7 +73,7 @@ def _base_rule(base: Path) -> object:
 
 
 def _build_bank(args: argparse.Namespace) -> int:
-    from cardvision.bank.build import BankBuildError, build_bank, write_bank
+    from cardvision.bank.build import DEFAULT_DEDUPE_SIM, BankBuildError, build_bank, write_bank
     from cardvision.bank.documents import DocumentExistsError
     from cardvision.bank.refresh import check_refresh
     from cardvision.bank.suspect import Suspects, bank_suspects, suspect_lines
@@ -80,6 +87,8 @@ def _build_bank(args: argparse.Namespace) -> int:
 
     if args.reembed_unrecorded and not args.base:
         return _fail("build-bank", "--reembed-unrecorded needs --base: it is about the rows of a base bank")
+    if args.dedupe_sim is not None and not args.dedupe_canonical:
+        return _fail("build-bank", "--dedupe-sim needs --dedupe-canonical")
     try:
         catalog = load_catalog(args.catalog)
         base = read_bank_file(args.base) if args.base else None
@@ -87,7 +96,10 @@ def _build_bank(args: argparse.Namespace) -> int:
         session = create_session(args.recognizer)
         build = build_bank(catalog, args.art, session, model=model, version=args.version, base=base,
                            tau=args.tau, skip_missing_art=args.skip_missing_art,
-                           reembed_unrecorded=args.reembed_unrecorded, progress=progress)
+                           reembed_unrecorded=args.reembed_unrecorded,
+                           dedupe_canonical=args.dedupe_canonical,
+                           dedupe_sim=DEFAULT_DEDUPE_SIM if args.dedupe_sim is None else args.dedupe_sim,
+                           progress=progress)
         # Rows embedded again: because their image changed, or (asked for) because none was recorded.
         changed = [card_id for card_id in build.reembedded if build.art_versions[card_id][0] is not None]
         asked = [card_id for card_id in build.reembedded if build.art_versions[card_id][0] is None]
@@ -125,6 +137,10 @@ def _build_bank(args: argparse.Namespace) -> int:
     if build.no_art_kept:
         print(f"{len(build.no_art_kept)} row(s) kept for cards the catalog now lists without art: "
               f"{_some_ids(build.no_art_kept)}; build without --base to drop them (not an additive refresh)")
+    if build.deduped_dropped:
+        sim_used = build.bank.get("dedupe", {}).get("simThreshold", DEFAULT_DEDUPE_SIM)
+        print(f"deduped: collapsed {len(build.deduped_dropped)} identical-artwork variant(s) across "
+              f"{len(build.deduped)} canonical card(s) (sim >= {sim_used:g}): {_some_ids(build.deduped_dropped)}")
     print(f"identity groups: {groups_path}")
     if base_rule is not None and base_rule != catalog.identity:
         print(f'the base bank\'s identity groups were made by the "{base_rule}" rule and this catalog states the '
