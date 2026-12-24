@@ -73,6 +73,14 @@ const step = await scanner.push(frame, videoTimeSec);
 // scanner.suppress(cardId) / scanner.resetCard(cardId) / scanner.finish()
 ```
 
+### Choosing `allowlistMode`: `"boost"` vs `"filter"`
+
+- **Prefer `allowlistMode: "boost"` (default `allowlistBoost: 0.06`) for decklists and match priors.**
+  Soft boost adds a small cosine prior to expected cards — lifting recall under glare and partial
+  occlusion while still recognizing unexpected, sideboard, token, or mis-entered off-list cards.
+- **Reserve `allowlistMode: "filter"` for strictly closed sets** where off-list cards cannot appear
+  (hard filtering masks every unlisted card out and fails closed if the list is empty or unmatched).
+
 ### WASM-only entry
 
 ```ts
