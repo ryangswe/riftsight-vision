@@ -9,6 +9,29 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Added
+
+- **Vision Admin/Debug Inspector (opt-in local dev workstation & Python trace export):**
+  - **Browser Debug Inspector (`browser/demo/inspect.html`, `browser/demo/inspect.ts`,
+    `browser/demo/inspector-core.ts`, `browser/demo/inspect.css`):** Built strictly into
+    `browser/dist/demo/` (excluded from `@cardvision/core`, extension bundles, and hosted
+    GitHub Pages builds). Visualizes raw detector boxes, dropped `excluded_rect` / `too_small`
+    boxes, rotated outlines, exact side-by-side raw vs. preprocessed ONNX model-input crop
+    reconstruction, Top-5 bank matches with pre-boost cosine & boost delta, spatial/geometric
+    stage evidence, track states, and explicit rejection reasons, with live tuning controls for
+    allowlists, boost priors, `excludeRects`, and threshold previews.
+  - **Opt-in trace hooks (TypeScript & Python):**
+    - `TopKCandidate.rawSimilarity` / `TopKCandidate.boostDelta` (and Python
+      `Candidate.raw_similarity` / `Candidate.boost_delta`, serialized as `rawSimilarity` /
+      `boostDelta`) populated only when `topK` is requested and `allowlistMode: "boost"` boosts a
+      candidate.
+    - `AnalyzeOptions.includeDroppedBoxes` / `Pipeline.analyze(..., include_dropped_boxes=True)`
+      attaching `droppedBoxes` (`excluded_rect` / `too_small`) without altering `boxes` or
+      default hot-path payloads.
+  - **Python inspector (`cardvision/infer/inspector.py`, `cardvision infer --inspect-out DIR`):**
+    Writes schema-aligned per-frame `inspection.jsonl` and exact raw + preprocessed ONNX
+    model-input crop PNG thumbnails into an external work folder outside the repository.
+
 ## [0.18.1] - 2026-12-24
 
 Standalone `@cardvision/core` npm packaging (`browser/scripts/pack-core.mjs`, `npm run pack:core`,

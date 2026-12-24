@@ -156,6 +156,7 @@ server.on("error", (error) => {
 server.listen(port, "127.0.0.1", () => {
   const { port: listening } = server.address();
   console.log(`demo: http://127.0.0.1:${listening}/`);
+  console.log(`inspector: http://127.0.0.1:${listening}/inspect.html`);
   console.log(`scoring page: http://127.0.0.1:${listening}/score.html`);
   console.log(release ? `release folder: ${resolve(release)} (served at /release/)` : "no --release folder: the demo page asks for the address of a release document");
   if (images) console.log(`image folder: ${resolve(images)} (served at /images/; the demo page shows card images from it)`);

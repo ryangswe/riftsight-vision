@@ -85,6 +85,7 @@ describe("the page as the hosted site serves it", () => {
     const head = hosted.slice(0, hosted.indexOf("<title>"));
     expect(head.endsWith(`${VIEWPORT}<meta http-equiv="Content-Security-Policy" content="${contentSecurityPolicy(releaseAddress(HF).release)}">\n<meta name="${RELEASE_META}" content="${HF}">\n`)).toBe(true);
     expect(hosted).not.toContain("score.html");
+    expect(hosted).not.toContain("inspect.html");
     expect(hosted).toContain(`<span class="page-links"><a class="quiet" href="${REPOSITORY_URL}">Source code and documentation</a>`
       + `<a class="quiet" href="THIRD-PARTY-NOTICES.txt">Third-party notices</a></span>`);
     // Nothing else of the page changes.

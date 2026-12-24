@@ -386,6 +386,9 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
       allowlistMode,
       allowlistBoost,
       topK,
+      excludeRects,
+      excludeOverlap,
+      includeDroppedBoxes,
     } = request;
     const t0 = now();
     const { width, height } = bitmap;
@@ -431,6 +434,9 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
         ...(allowlistMode !== undefined ? { allowlistMode } : {}),
         ...(allowlistBoost !== undefined ? { allowlistBoost } : {}),
         ...(topK !== undefined ? { topK } : {}),
+        ...(excludeRects !== undefined ? { excludeRects } : {}),
+        ...(excludeOverlap !== undefined ? { excludeOverlap } : {}),
+        ...(includeDroppedBoxes === true ? { includeDroppedBoxes } : {}),
       });
       lastAnalyzedRequestId = envelope.requestId;
       watch(analysis);
@@ -460,6 +466,7 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
       allowlistMode,
       allowlistBoost,
       topK,
+      includeDroppedBoxes,
     } = request;
     const t0 = now();
     const fail = (error: string): void => deps.post(frameResult(null, { envelope, error, videoTimeSec, width: 0, height: 0, t0 }));
@@ -484,6 +491,7 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
         ...(allowlistMode !== undefined ? { allowlistMode } : {}),
         ...(allowlistBoost !== undefined ? { allowlistBoost } : {}),
         ...(topK !== undefined ? { topK } : {}),
+        ...(includeDroppedBoxes === true ? { includeDroppedBoxes } : {}),
       });
       if (!analysis) {
         fail("no-cached-frame");

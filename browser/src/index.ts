@@ -30,7 +30,19 @@ export {
 } from "./load.js";
 export type { SessionSetup } from "./ort.js";
 export { type ClientBox, createSession, type Session, type SessionOptions, type SessionStatus, type Shown } from "./session.js";
-export { type AmbientMode, type AnalyzeOptions, type BoxResult, type FaceResult, type FrameAnalysis, hoverAt, hoverCardsOf, Pipeline, type PipelineOptions } from "./pipeline.js";
+export {
+  type AmbientMode,
+  type AnalyzeOptions,
+  type BoxResult,
+  type DroppedBoxReason,
+  type DroppedBoxResult,
+  type FaceResult,
+  type FrameAnalysis,
+  hoverAt,
+  hoverCardsOf,
+  Pipeline,
+  type PipelineOptions,
+} from "./pipeline.js";
 export {
   type AppearanceBox,
   type AppearanceEvent,

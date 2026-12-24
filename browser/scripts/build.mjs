@@ -97,8 +97,8 @@ await build({
   external: ["onnxruntime-web", "onnxruntime-web/*"],
   logLevel: "warning",
 });
-await build({ ...shared, entryPoints: { demo: join(root, "demo/demo.ts"), score: join(root, "demo/score.ts") }, outdir: join(dist, "demo") });
-for (const name of ["index.html", "score.html", "theme.css", "demo.css"]) copyFileSync(join(root, "demo", name), join(dist, "demo", name));
+await build({ ...shared, entryPoints: { demo: join(root, "demo/demo.ts"), score: join(root, "demo/score.ts"), inspect: join(root, "demo/inspect.ts") }, outdir: join(dist, "demo") });
+for (const name of ["index.html", "score.html", "theme.css", "demo.css", "inspect.html", "inspect.css"]) copyFileSync(join(root, "demo", name), join(dist, "demo", name));
 writeFileSync(join(dist, NOTICES_NAME), noticesFor(root));
 
 // The package's entry point sits in its dist folder, beside the WebAssembly files.
@@ -176,7 +176,7 @@ const buildInfo = buildInfoOf(root);
 writeFileSync(join(dist, "build-info.json"), `${JSON.stringify(buildInfo)}\n`);
 
 const size = (name) => `${(statSync(join(dist, name)).size / 1024).toFixed(0)} KB`;
-console.log(`dist/cardvision.js ${size("cardvision.js")}, dist/worker.js ${size("worker.js")}, dist/remote-release.js ${size("remote-release.js")}, dist/demo/demo.js ${size("demo/demo.js")}, dist/demo/score.js ${size("demo/score.js")}, ${wasm.length} ONNX Runtime files copied`);
+console.log(`dist/cardvision.js ${size("cardvision.js")}, dist/worker.js ${size("worker.js")}, dist/remote-release.js ${size("remote-release.js")}, dist/demo/demo.js ${size("demo/demo.js")}, dist/demo/score.js ${size("demo/score.js")}, dist/demo/inspect.js ${size("demo/inspect.js")}, ${wasm.length} ONNX Runtime files copied`);
 console.log(`dist/wasm/: cardvision.js ${size("wasm/cardvision.js")}, worker.js ${size("wasm/worker.js")}, ${wasmOrt.map((name) => `${name} ${size(`wasm/${name}`)}`).join(", ")}`);
 if (opencvMissing.length === 0) console.log(`OpenCV.js copied: dist/opencv.mjs, dist/opencv_js.wasm ${size("opencv_js.wasm")}, dist/opencv.mjs.LEGAL.txt`);
 else {

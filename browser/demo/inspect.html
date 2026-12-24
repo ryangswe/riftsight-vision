@@ -1,0 +1,245 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Vision Debug Inspector — CardVision</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="demo.css">
+<link rel="stylesheet" href="inspect.css">
+</head>
+<body class="inspector-body">
+<header class="page-head">
+  <div>
+    <h1>Vision Debug Inspector</h1>
+    <p class="lede">Inspect raw detector boxes, exact ONNX input crops, Top-5 bank matches, allowlist boost deltas, spatial patch scores, and explicit rejection reasons. Local developer tool only.</p>
+  </div>
+  <span class="page-links">
+    <a class="quiet" href="./">Demo page</a>
+    <a class="quiet" href="score.html">Scoring page</a>
+  </span>
+</header>
+
+<main>
+  <section class="inspector-toolbar" aria-label="Model and media controls">
+    <div class="toolbar-row">
+      <input id="release-url" class="grow" type="text" placeholder="/release/release.json" aria-label="Release document URL" spellcheck="false">
+      <label class="inline-field">Backend
+        <select id="backend">
+          <option value="">auto</option>
+          <option value="webgpu">WebGPU</option>
+          <option value="wasm">WASM</option>
+        </select>
+      </label>
+      <button id="load-release" class="button" type="button">Load release</button>
+      <input id="release-folder" class="behind" type="file" webkitdirectory multiple>
+      <label class="button small" for="release-folder">Local release folder…</label>
+      <input id="images-folder" class="behind" type="file" webkitdirectory multiple>
+      <label class="button small" for="images-folder">Card art folder…</label>
+    </div>
+
+    <div class="toolbar-row">
+      <input id="spatial-url" class="grow" type="text" placeholder="Optional spatial.json or spatial.bin URL" aria-label="Spatial stage URL" spellcheck="false">
+      <button id="load-spatial" class="button small" type="button">Attach spatial</button>
+      <span class="sep" aria-hidden="true"></span>
+      <label class="check"><input id="show-raw" type="checkbox" checked> Raw boxes</label>
+      <label class="check"><input id="show-dropped" type="checkbox" checked> Dropped boxes</label>
+      <label class="check"><input id="show-excludes" type="checkbox" checked> Exclude rects</label>
+      <label class="check"><input id="rotated-outlines" type="checkbox" checked> Rotated outlines</label>
+    </div>
+
+    <p class="status">
+      <span id="state" class="state" data-tone="idle" role="status"><span id="state-mark" class="mark" aria-hidden="true">○</span><span id="state-text">No release loaded.</span></span>
+      <span id="status-note" class="quiet"></span>
+    </p>
+    <p id="error-banner" class="message problem" role="alert" hidden></p>
+  </section>
+
+  <section class="workbench" aria-label="Frame stage and box inspector">
+    <div class="stage-col">
+      <div id="stage" class="inspect-stage" data-holds="drop">
+        <div id="dropzone" class="dropzone">
+          <p class="drop-title">Drop a video or screenshot to inspect</p>
+          <input id="media-file" class="behind" type="file" accept="video/*,image/*">
+          <label class="button primary" for="media-file">Choose video or image…</label>
+          <p class="quiet">Click any detected box on the frame to inspect its exact ONNX input crop and Top-5 bank matches.</p>
+        </div>
+        <div id="picture" class="inspect-picture" hidden>
+          <video id="video" muted playsinline hidden></video>
+          <img id="image" alt="Inspected frame source" hidden>
+          <canvas id="inspect-canvas"></canvas>
+        </div>
+      </div>
+
+      <div id="playback-bar" class="playback-bar" hidden>
+        <button id="btn-play" class="button small" type="button" hidden>Play</button>
+        <button id="btn-step-back" class="button small" type="button" hidden>−0.2s</button>
+        <button id="btn-step-fwd" class="button small" type="button" hidden>+0.2s</button>
+        <button id="btn-analyze" class="button small" type="button">Analyze frame</button>
+        <label id="live-wrap" class="check" hidden><input id="live-analyze" type="checkbox"> Live while playing</label>
+        <button id="btn-change-media" class="button small" type="button">Change file</button>
+        <span id="time-readout" class="time-readout"></span>
+      </div>
+
+      <dl id="metrics-strip" class="metrics-strip" aria-label="Frame summary metrics" hidden></dl>
+    </div>
+
+    <aside class="detail-panel" aria-label="Selected detection inspector">
+      <div id="detail-empty" class="detail-empty">
+        Analyze a frame and click a box on the canvas (or a row in the table below) to inspect its exact ONNX input crop, Top-5 bank matches, boost delta, spatial score, and rejection reason.
+      </div>
+
+      <div id="detail-body" hidden>
+        <div class="detail-header">
+          <div class="detail-title">
+            <h2 id="sel-title">#1 — Card</h2>
+            <div id="sel-badges" class="badge-row"></div>
+          </div>
+          <div class="copy-bar">
+            <button id="copy-box-json" class="button small" type="button" aria-label="Copy selected box JSON">Copy box JSON</button>
+            <span id="copy-box-status" class="copy-status" role="status"></span>
+          </div>
+        </div>
+
+        <div class="crop-grid" aria-label="Crop pixel comparison">
+          <figure class="crop-card">
+            <canvas id="crop-raw" width="128" height="128"></canvas>
+            <figcaption id="crop-raw-caption">Raw crop</figcaption>
+          </figure>
+          <figure class="crop-card">
+            <canvas id="crop-onnx" width="128" height="128"></canvas>
+            <figcaption id="crop-onnx-caption">ONNX input</figcaption>
+          </figure>
+          <figure id="crop-ref-card" class="crop-card" hidden>
+            <img id="crop-ref-img" alt="Reference card art">
+            <figcaption id="crop-ref-caption">Top match art</figcaption>
+          </figure>
+        </div>
+
+        <dl id="sel-kv" class="kv-grid"></dl>
+
+        <section id="sel-stage-section" class="sub-section" hidden>
+          <h3 id="sel-stage-heading">Verification stage</h3>
+          <p id="sel-stage-summary" class="quiet"></p>
+          <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sel-stage-heading">
+            <table class="inspect-table">
+              <thead>
+                <tr>
+                  <th scope="col">Card ID</th>
+                  <th scope="col" class="num">Cosine</th>
+                  <th scope="col" class="num">Evidence</th>
+                  <th scope="col" class="num">Fused</th>
+                </tr>
+              </thead>
+              <tbody id="sel-stage-rows"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="sel-topk-section" class="sub-section">
+          <h3 id="sel-topk-heading">Top-5 bank matches</h3>
+          <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="sel-topk-heading">
+            <table class="inspect-table">
+              <thead>
+                <tr>
+                  <th scope="col" class="num">#</th>
+                  <th scope="col">Card</th>
+                  <th scope="col" class="num">Raw</th>
+                  <th scope="col" class="num">Boost</th>
+                  <th scope="col" class="num">Score</th>
+                  <th scope="col" class="num">Margin</th>
+                </tr>
+              </thead>
+              <tbody id="sel-topk-rows"></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </section>
+
+  <details id="tuning-panel" class="disclosure">
+    <summary>Live tuning: allowlist / boost prior, excludeRects, and threshold preview</summary>
+    <div class="tuning-grid">
+      <div class="tuning-group">
+        <label for="allowlist-input" class="strong">Allowlist card IDs (JSON array or one per line)</label>
+        <textarea id="allowlist-input" placeholder="OGN-001&#10;OGN-042" spellcheck="false"></textarea>
+        <div class="tuning-inline">
+          <select id="allowlist-mode" aria-label="Allowlist mode">
+            <option value="off">Off</option>
+            <option value="boost" selected>Boost (soft prior)</option>
+            <option value="filter">Filter (strict closed set)</option>
+          </select>
+          <label class="inline-field">Boost Δ <input id="allowlist-boost" type="number" step="0.01" min="0" max="1" value="0.06"></label>
+          <label class="check"><input id="expand-identities" type="checkbox" checked> Expand printings</label>
+        </div>
+      </div>
+
+      <div class="tuning-group">
+        <label for="excludes-input" class="strong">Exclude rects (normalized x,y,w,h per line)</label>
+        <textarea id="excludes-input" placeholder="0.0,0.0,0.22,0.32 # facecam" spellcheck="false"></textarea>
+        <div class="tuning-inline">
+          <label class="inline-field">Min overlap <input id="exclude-overlap" type="number" step="0.05" min="0.05" max="1" value="0.50"></label>
+          <label class="inline-field">Top-K <input id="topk-count" type="number" step="1" min="1" max="20" value="5"></label>
+        </div>
+      </div>
+
+      <div class="tuning-group">
+        <span class="strong">Accept rule preview (inspect classification)</span>
+        <div class="tuning-inline">
+          <label class="inline-field">τ (tau) <input id="tau-input" type="number" step="0.01" min="0" max="1"></label>
+          <label class="inline-field">δ (delta) <input id="delta-input" type="number" step="0.01" min="0" max="1"></label>
+          <button id="reset-accept" class="button small" type="button">Reset</button>
+        </div>
+        <div class="tuning-inline">
+          <label class="check"><input id="tracks-enabled" type="checkbox" checked> Run temporal tracker</label>
+          <button id="reanalyze-frame" class="button small" type="button">Re-analyze frozen frame</button>
+        </div>
+        <p id="tuning-error" class="message problem" role="alert" hidden></p>
+      </div>
+    </div>
+  </details>
+
+  <section class="diag-section" aria-labelledby="boxes-heading">
+    <div class="diag-head">
+      <h2 id="boxes-heading">All raw detections in analyzed frame</h2>
+      <div class="filter-pills" role="group" aria-label="Filter detections">
+        <button class="filter-pill" type="button" data-filter="all" aria-pressed="true">All</button>
+        <button class="filter-pill" type="button" data-filter="named" aria-pressed="false">Named</button>
+        <button class="filter-pill" type="button" data-filter="rejected" aria-pressed="false">Rejected</button>
+        <button class="filter-pill" type="button" data-filter="dropped" aria-pressed="false">Dropped</button>
+      </div>
+      <div class="copy-bar">
+        <button id="copy-frame-json" class="button small" type="button" aria-label="Copy full frame inspection JSON">Copy frame JSON</button>
+        <span id="copy-frame-status" class="copy-status" role="status"></span>
+      </div>
+    </div>
+
+    <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="boxes-heading">
+      <table class="inspect-table">
+        <thead>
+          <tr>
+            <th scope="col" class="num">#</th>
+            <th scope="col">Status / Reason</th>
+            <th scope="col">Card / Nearest</th>
+            <th scope="col" class="num">Det</th>
+            <th scope="col" class="num hide-narrow">Angle</th>
+            <th scope="col" class="num">Sim</th>
+            <th scope="col" class="num">Margin</th>
+            <th scope="col" class="hide-narrow">Look</th>
+            <th scope="col" class="hide-narrow">Stage</th>
+            <th scope="col" class="hide-narrow">Track</th>
+          </tr>
+        </thead>
+        <tbody id="boxes-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script type="module" src="inspect.js"></script>
+</body>
+</html>

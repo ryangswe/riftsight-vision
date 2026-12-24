@@ -76,6 +76,20 @@ class Card:
 
 
 @dataclass(frozen=True)
+class DroppedBox:
+    """One raw detector box dropped before recognition (``"too_small"`` or ``"excluded_rect"``)."""
+
+    box: Box
+    score: float
+    cls: int
+    reason: str
+
+    @property
+    def class_name(self) -> str:
+        return class_name(self.cls)
+
+
+@dataclass(frozen=True)
 class FrameResult:
     """Everything found in one frame.
 
@@ -96,6 +110,8 @@ class FrameResult:
     ms: float
     best_score: float | None = None
     too_small: int = 0
+    dropped_boxes: tuple[DroppedBox, ...] = ()
+    include_dropped_boxes: bool = False
 
     @property
     def faces(self) -> list[Card]:
@@ -104,7 +120,7 @@ class FrameResult:
 
     def to_json(self) -> dict[str, Any]:
         """The frame as the JSON object the command line prints, one per line."""
-        return {
+        out: dict[str, Any] = {
             "source": self.source,
             "frame": self.name,
             "t": self.t,
@@ -114,6 +130,20 @@ class FrameResult:
             "analysisH": self.analysis_height,
             "boxes": [card_json(card) for card in self.cards],
         }
+        if self.include_dropped_boxes:
+            out["droppedBoxes"] = [dropped_box_json(item) for item in self.dropped_boxes]
+        return out
+
+
+def dropped_box_json(item: DroppedBox) -> dict[str, Any]:
+    """One dropped detector box serialized with the same keys as the browser runtime."""
+    return {
+        "box": reported_box(item.box),
+        "score": round(item.score, 6),
+        "cls": item.cls,
+        "className": item.class_name,
+        "reason": item.reason,
+    }
 
 
 def card_json(card: Card) -> dict[str, Any]:
@@ -144,15 +174,20 @@ def card_json(card: Card) -> dict[str, Any]:
         if found.tilted is not None:
             out["tilted"] = found.tilted.to_json()
         if found.top_k is not None:
-            out["topK"] = [
-                {
+            top_k_rows = []
+            for cand in found.top_k:
+                entry: dict[str, Any] = {
                     "cardId": cand.card_id,
                     "name": cand.name,
                     "similarity": round(cand.similarity, 6),
                     "margin": round(0.0 if cand.margin is None else cand.margin, 6),
                 }
-                for cand in found.top_k
-            ]
+                if cand.raw_similarity is not None:
+                    entry["rawSimilarity"] = round(cand.raw_similarity, 6)
+                if cand.boost_delta is not None:
+                    entry["boostDelta"] = round(cand.boost_delta, 6)
+                top_k_rows.append(entry)
+            out["topK"] = top_k_rows
     return out
 
 
@@ -198,6 +233,8 @@ class _Cut:
     best_score: float | None
     analyzed: np.ndarray = field(repr=False)
     boxes: dict[int, Box] = field(default_factory=dict, repr=False)
+    dropped: tuple[tuple[Detection, str], ...] = ()
+    include_dropped_boxes: bool = False
 
     def result(self, recognitions: Mapping[int, Recognition], crops: Mapping[int, np.ndarray], name: str, source: str,
                t: float, started: float) -> FrameResult:
@@ -214,6 +251,15 @@ class _Cut:
             )
             for index, detection in enumerate(self.detections)
         )
+        dropped_boxes = tuple(
+            DroppedBox(
+                box=frame_box(detection, scale_x, scale_y, self.frame_width, self.frame_height),
+                score=detection.score,
+                cls=detection.cls,
+                reason=reason,
+            )
+            for detection, reason in self.dropped
+        )
         return FrameResult(
             name=name,
             source=source,
@@ -226,6 +272,8 @@ class _Cut:
             ms=round((time.perf_counter() - started) * 1000, 1),
             best_score=self.best_score,
             too_small=self.too_small,
+            dropped_boxes=dropped_boxes,
+            include_dropped_boxes=self.include_dropped_boxes,
         )
 
 
@@ -359,17 +407,33 @@ class Pipeline:
         *,
         exclude_rects: Sequence[tuple[float, float, float, float]] | None = None,
         exclude_overlap: float = 0.5,
+        include_dropped_boxes: bool = False,
     ) -> _Cut:
         """Steps 1 to 4 for one frame: the valid detections, and each face's crop."""
         frame_height, frame_width = rgb.shape[:2]
         analyzed = analysis_frame(rgb, self.min_width, self.max_width)
         analysis_height, analysis_width = analyzed.shape[:2]
-        detections, too_small, best_score = self.scan(analyzed)
-        if exclude_rects:
-            detections = [
-                d for d in detections
-                if not _excluded_by_rects(d.box, analysis_width, analysis_height, exclude_rects, exclude_overlap)
-            ]
+        dropped: list[tuple[Detection, str]] = []
+        if include_dropped_boxes:
+            look = getattr(self.detector, "look", None)
+            found, best_score = (self.detector.detect(analyzed), None) if look is None else look(analyzed)
+            detections = []
+            too_small = 0
+            for d in found:
+                if not large_enough(d.box, analysis_width, analysis_height, self.min_crop_px):
+                    too_small += 1
+                    dropped.append((d, "too_small"))
+                elif exclude_rects and _excluded_by_rects(d.box, analysis_width, analysis_height, exclude_rects, exclude_overlap):
+                    dropped.append((d, "excluded_rect"))
+                else:
+                    detections.append(d)
+        else:
+            detections, too_small, best_score = self.scan(analyzed)
+            if exclude_rects:
+                detections = [
+                    d for d in detections
+                    if not _excluded_by_rects(d.box, analysis_width, analysis_height, exclude_rects, exclude_overlap)
+                ]
 
         # A face is cut from its box in the analysis frame, clipped to that frame and not rounded.
         crops: dict[int, np.ndarray] = {}
@@ -378,8 +442,20 @@ class Pipeline:
             if detection.cls == DETECTOR_FACE_CLASS:
                 boxes[index] = frame_box(detection, 1.0, 1.0, analysis_width, analysis_height)
                 crops[index] = crop_truncated(analyzed, boxes[index])
-        return _Cut(frame_width, frame_height, analysis_width, analysis_height, detections, crops, too_small, best_score,
-                    analyzed, boxes)
+        return _Cut(
+            frame_width,
+            frame_height,
+            analysis_width,
+            analysis_height,
+            detections,
+            crops,
+            too_small,
+            best_score,
+            analyzed,
+            boxes,
+            tuple(dropped),
+            include_dropped_boxes,
+        )
 
     def analyze(
         self,
@@ -397,6 +473,7 @@ class Pipeline:
         top_k: int | None = None,
         exclude_rects: Sequence[tuple[float, float, float, float]] | None = None,
         exclude_overlap: float = 0.5,
+        include_dropped_boxes: bool = False,
     ) -> FrameResult:
         """Detect and recognize the cards in one ``(H, W, 3)`` uint8 RGB frame.
 
@@ -405,7 +482,12 @@ class Pipeline:
         tilted retry is given the analysis frame and each crop's box, and ``tilted`` false skips
         the retry for this frame."""
         started = time.perf_counter()
-        cut = self._cut(rgb, exclude_rects=exclude_rects, exclude_overlap=exclude_overlap)
+        cut = self._cut(
+            rgb,
+            exclude_rects=exclude_rects,
+            exclude_overlap=exclude_overlap,
+            include_dropped_boxes=include_dropped_boxes,
+        )
         crops = list(cut.crops.values())
         context: dict[str, Any] = {} if source_type is None else {"source_type": source_type}
         if self.recognizer.tilted is not None:
@@ -447,6 +529,7 @@ class Pipeline:
         top_k: int | None = None,
         exclude_rects: Sequence[tuple[float, float, float, float]] | None = None,
         exclude_overlap: float = 0.5,
+        include_dropped_boxes: bool = False,
     ) -> FrameResult:
         """``analyze`` for a ``Frame`` read by ``cardvision.infer.frames``."""
         return self.analyze(
@@ -461,4 +544,5 @@ class Pipeline:
             top_k=top_k,
             exclude_rects=exclude_rects,
             exclude_overlap=exclude_overlap,
+            include_dropped_boxes=include_dropped_boxes,
         )

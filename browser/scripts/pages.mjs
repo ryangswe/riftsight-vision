@@ -123,7 +123,7 @@ function replaceOnce(html, piece, by) {
 }
 
 export const VIEWPORT = '<meta name="viewport" content="width=device-width, initial-scale=1">\n';
-export const SCORE_LINK = '<a class="quiet" href="score.html">Scoring page</a>';
+export const SCORE_LINK = '<span class="page-links"><a class="quiet" href="inspect.html">Inspector</a><a class="quiet" href="score.html">Scoring page</a></span>';
 export const REPOSITORY_LINK = `<a class="quiet" href="${REPOSITORY_URL}">Source code and documentation</a>`;
 export const NOTICES_LINK = `<a class="quiet" href="${NOTICES_NAME}">Third-party notices</a>`;
 /** What the hosted page's header carries in place of the link to the scoring page. */
