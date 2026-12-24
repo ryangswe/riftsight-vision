@@ -88,6 +88,27 @@ export function parsePointers(settings: { release?: unknown; releases?: unknown 
   return parsePointer(settings.release);
 }
 
+/** Return the raw release object chosen by `parsePointers(settings, running)` so callers can read
+ *  stage sub-blocks (`geometric`, `spatial`) from whichever `releases[]` entry (or `release`) won. */
+export function selectPointerRaw(settings: { release?: unknown; releases?: unknown }, running: string): unknown {
+  const list = settings.releases;
+  if (Array.isArray(list)) {
+    let matched: { ptr: ReleasePointer; raw: unknown } | null = null;
+    for (let i = 0; i < list.length; i += 1) {
+      const parsed = parsePointer(list[i]);
+      if (parsed.kind !== "pointer") continue;
+      const p = parsed.pointer;
+      if (compareVersions(running, p.minimumExtensionVersion) < 0) continue;
+      if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) continue;
+      if (matched === null || compareVersions(p.minimumExtensionVersion, matched.ptr.minimumExtensionVersion) >= 0) {
+        matched = { ptr: p, raw: list[i] };
+      }
+    }
+    if (matched !== null) return matched.raw;
+  }
+  return settings.release;
+}
+
 // ------------------------------------------------------------------ the skip-list ("The skip-list")
 
 /** One release that failed in a way that will fail again (a bad document or file, a refusal by

@@ -4,7 +4,7 @@
 // In Python: cardvision/spatial/stage.py, whose math matches bit for bit.
 
 import { EMBEDDING, median, type StageResult, type Verified } from "../geometric/fusion.js";
-import { decodeSpatialCard, normalizeSpatialChw, type SpatialIndex } from "./index.js";
+import { decodeSpatialCard, eagerSpatialStore, normalizeSpatialChw, type SpatialCardStore, type SpatialHeader, type SpatialIndex } from "./index.js";
 
 const POPCNT_LUT = new Uint8Array(256);
 for (let i = 0; i < 256; i++) {
@@ -103,20 +103,28 @@ function globMatch(name: string, pattern: string): boolean {
 
 const nowMs = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
+function isCardStore(value: SpatialIndex | SpatialCardStore): value is SpatialCardStore {
+  return typeof (value as SpatialCardStore).cardPayload === "function";
+}
+
 export class SpatialStage {
+  readonly index: SpatialHeader;
+  readonly store: SpatialCardStore;
   private readonly position = new Map<string, number>();
   private readonly nbrs: number[][];
   private readonly cellsCount: number;
   private readonly topKCells: number;
 
   constructor(
-    readonly index: SpatialIndex,
+    indexOrStore: SpatialIndex | SpatialCardStore,
     readonly config: SpatialConfig = DEFAULT_SPATIAL_CONFIG,
   ) {
-    index.cardIds.forEach((id, i) => this.position.set(id, i));
-    this.cellsCount = index.gridH * index.gridW;
+    this.store = isCardStore(indexOrStore) ? indexOrStore : eagerSpatialStore(indexOrStore);
+    this.index = this.store;
+    this.store.cardIds.forEach((id, i) => this.position.set(id, i));
+    this.cellsCount = this.store.gridH * this.store.gridW;
     this.topKCells = Math.min(config.topKCells, this.cellsCount);
-    this.nbrs = buildNeighbors(index.gridH, index.gridW, config.neighborhoodRadius);
+    this.nbrs = buildNeighbors(this.store.gridH, this.store.gridW, config.neighborhoodRadius);
   }
 
   get reorder(): boolean {
@@ -137,6 +145,30 @@ export class SpatialStage {
   }
 
   /**
+   * Async variant of `verifyFeatures` that prefetches any uncached top-K candidate slices from a
+   * lazy `SpatialCardStore` (e.g., `LazyRangeSpatialIndex`) before scoring. No extra work for an
+   * eager `SpatialIndex`.
+   */
+  async verifyFeaturesAsync(
+    spatialChw: Float32Array,
+    ranked: ReadonlyArray<{ cardId: string; cosine: number }>,
+    offset = 0,
+  ): Promise<StageResult> {
+    if (this.store.ensurePositions) {
+      const seen = new Map<string, number>();
+      for (const { cardId, cosine } of ranked) if (!seen.has(cardId)) seen.set(cardId, cosine);
+      const chosen = [...seen.keys()].sort((a, b) => seen.get(b)! - seen.get(a)!).slice(0, this.config.embeddingTopK);
+      const positions: number[] = [];
+      for (const cid of chosen) {
+        const pos = this.position.get(cid);
+        if (pos !== undefined) positions.push(pos);
+      }
+      if (positions.length > 0) await this.store.ensurePositions(positions);
+    }
+    return this.verifyFeatures(spatialChw, ranked, offset);
+  }
+
+  /**
    * Verify the top-K ranked cards using a single crop's `[C, H, W]` spatial feature map
    * (starting at `offset` inside a batched Float32Array). Pure CPU, ~0.15 ms for K=5 on 8x8x48.
    */
@@ -146,7 +178,7 @@ export class SpatialStage {
     offset = 0,
   ): StageResult {
     const t0 = nowMs();
-    const { channels, gridH, gridW } = this.index;
+    const { channels, gridH, gridW } = this.store;
     const queryCells = normalizeSpatialChw(spatialChw, channels, gridH, gridW, offset);
     const seen = new Map<string, number>();
     for (const { cardId, cosine } of ranked) if (!seen.has(cardId)) seen.set(cardId, cosine);
@@ -154,16 +186,19 @@ export class SpatialStage {
     const chosen = order.slice(0, this.config.embeddingTopK);
 
     const indexedIds: string[] = [];
-    const positions: number[] = [];
+    const payloads: Uint8Array[] = [];
     for (const cid of chosen) {
       const pos = this.position.get(cid);
       if (pos !== undefined) {
-        indexedIds.push(cid);
-        positions.push(pos);
+        const bytes = this.store.cardPayload(pos);
+        if (bytes !== null) {
+          indexedIds.push(cid);
+          payloads.push(bytes);
+        }
       }
     }
 
-    const rawScores = this.scoreCandidates(queryCells, positions);
+    const rawScores = this.scoreCandidates(queryCells, payloads);
     const rawMap = new Map<string, number>();
     indexedIds.forEach((cid, i) => rawMap.set(cid, rawScores[i]!));
     const base = this.config.baseline === "median" && rawScores.length > 0 ? median(rawScores) : 0;
@@ -191,8 +226,8 @@ export class SpatialStage {
     return { candidates, cropKeypoints: this.cellsCount, ms };
   }
 
-  private scoreCandidates(queryCells: Float32Array, positions: readonly number[]): number[] {
-    const { gridH, gridW, channels, bits, stride, payload, channelMedian } = this.index;
+  private scoreCandidates(queryCells: Float32Array, payloads: readonly Uint8Array[]): number[] {
+    const { gridH, gridW, channels, bits, channelMedian } = this.store;
     const p = this.cellsCount;
     const topK = this.topKCells;
     const out: number[] = [];
@@ -215,17 +250,16 @@ export class SpatialStage {
       }
       const halfC = channels / 2;
       const cellBest = new Float32Array(p);
-      for (const pos of positions) {
-        const cardBase = pos * stride;
+      for (const cardBytes of payloads) {
         for (let cell = 0; cell < p; cell++) {
           const qb = cell * bytesPerCell;
           const nbrs = this.nbrs[cell]!;
           let minHam = channels;
           for (let ni = 0; ni < nbrs.length; ni++) {
-            const cb = cardBase + nbrs[ni]! * bytesPerCell;
+            const cb = nbrs[ni]! * bytesPerCell;
             let ham = 0;
             for (let b = 0; b < bytesPerCell; b++) {
-              ham += POPCNT_LUT[qBits[qb + b]! ^ payload[cb + b]!]!;
+              ham += POPCNT_LUT[qBits[qb + b]! ^ cardBytes[cb + b]!]!;
             }
             if (ham < minHam) minHam = ham;
           }
@@ -240,8 +274,8 @@ export class SpatialStage {
     }
 
     const cellBest = new Float32Array(p);
-    for (const pos of positions) {
-      const cardCells = decodeSpatialCard(payload, pos * stride, gridH, gridW, channels, bits);
+    for (const cardBytes of payloads) {
+      const cardCells = decodeSpatialCard(cardBytes, 0, gridH, gridW, channels, bits);
       for (let cell = 0; cell < p; cell++) {
         const qBase = cell * channels;
         const nbrs = this.nbrs[cell]!;

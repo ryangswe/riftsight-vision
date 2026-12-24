@@ -51,6 +51,9 @@ class LocalRelease:
     prefix: str = "vision/releases/"
     # The geometric stage's settings file, published as <prefix><id>/geometric.json.
     geometric: Optional[ReleaseFile] = None
+    # The zero-OpenCV spatial stage's settings and binary index, published beside release.json.
+    spatial: Optional[ReleaseFile] = None
+    spatial_index: Optional[ReleaseFile] = None
 
     @property
     def doc_file(self) -> ReleaseFile:
@@ -161,12 +164,18 @@ def remote_state(s3, bucket: str, files: list[ReleaseFile], fix_metadata: bool) 
 
 
 def upload_release(s3, bucket: str, lr: LocalRelease, todo: list[ReleaseFile], log: Callable[[str], None] = print) -> int:
-    """The pinned and legal files, then geometric.json, then release.json last within the folder;
-    each one HEAD-checked. Stops at the first failure: nothing after it is written."""
+    """The pinned and legal files (plus spatial.bin), then geometric.json / spatial.json, then
+    release.json last within the folder; each one HEAD-checked. Stops at the first failure."""
     doc = lr.doc_file
     geo_key = lr.geometric.key if lr.geometric else None
-    order = ([f for f in todo if f.key not in (doc.key, geo_key)] + [f for f in todo if f.key == geo_key]
-             + [f for f in todo if f.key == doc.key])
+    sp_key = lr.spatial.key if lr.spatial else None
+    special = {doc.key, geo_key, sp_key}
+    order = (
+        [f for f in todo if f.key not in special]
+        + [f for f in todo if f.key == geo_key]
+        + [f for f in todo if f.key == sp_key]
+        + [f for f in todo if f.key == doc.key]
+    )
     for f in order:
         try:
             s3.put_object(Bucket=bucket, Key=f.key, Body=f.data, ContentType=f.content_type,
@@ -280,13 +289,19 @@ def refresh_gate_problem(product: CdnConfig, s3, bucket: str, release_id: str,
 
 def pointer_block(lr: LocalRelease, min_v: str, max_v: Optional[str], geo_manifest_sha: Optional[str] = None) -> dict:
     """The config's `release` field for this release. Key order is part of the bytes:
-    id, path, sha256, minimumExtensionVersion[, maximumExtensionVersion][, geometric]."""
+    id, path, sha256, minimumExtensionVersion[, maximumExtensionVersion][, geometric][, spatial]."""
     block = {"id": lr.id, "path": f"{lr.prefix}{lr.id}/release.json", "sha256": hashlib.sha256(lr.doc_bytes).hexdigest(),
              "minimumExtensionVersion": min_v}
     if max_v:
         block["maximumExtensionVersion"] = max_v
     if lr.geometric is not None and geo_manifest_sha:
         block["geometric"] = {"path": lr.geometric.key, "sha256": lr.geometric.sha256, "manifestSha256": geo_manifest_sha}
+    if lr.spatial is not None and lr.spatial_index is not None:
+        block["spatial"] = {
+            "path": lr.spatial.key,
+            "sha256": lr.spatial.sha256,
+            "indexSha256": lr.spatial_index.sha256,
+        }
     return block
 
 

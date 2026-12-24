@@ -47,17 +47,32 @@ def release_pointer_problems(product: CdnConfig, rel: object, label: str = "rele
         if "geometric" in rel:
             errs.append(f"config: {label}.geometric is another product's field; this product has no geometric stage "
                         "(cdn.config.json geometric: false)")
-        return errs
-    geo = rel.get("geometric")
-    if geo is not None:
-        if not isinstance(geo, dict):
-            errs.append(f"config: {label}.geometric must be an object (or left out)")
-        else:
-            if isinstance(rid, str) and geo.get("path") != f"{prefix}{rid}/geometric.json":
-                errs.append(f"config: {label}.geometric.path must be exactly {prefix}{rid}/geometric.json")
-            for k in ("sha256", "manifestSha256"):
-                if not isinstance(geo.get(k), str) or not re.fullmatch(r"[0-9a-f]{64}", geo[k]):
-                    errs.append(f"config: {label}.geometric.{k} must be 64 lowercase hex digits")
+    else:
+        geo = rel.get("geometric")
+        if geo is not None:
+            if not isinstance(geo, dict):
+                errs.append(f"config: {label}.geometric must be an object (or left out)")
+            else:
+                if isinstance(rid, str) and geo.get("path") != f"{prefix}{rid}/geometric.json":
+                    errs.append(f"config: {label}.geometric.path must be exactly {prefix}{rid}/geometric.json")
+                for k in ("sha256", "manifestSha256"):
+                    if not isinstance(geo.get(k), str) or not re.fullmatch(r"[0-9a-f]{64}", geo[k]):
+                        errs.append(f"config: {label}.geometric.{k} must be 64 lowercase hex digits")
+    if not product.spatial:
+        if "spatial" in rel:
+            errs.append(f"config: {label}.spatial is another product's field; this product has no spatial stage "
+                        "(cdn.config.json spatial: false)")
+    else:
+        sp = rel.get("spatial")
+        if sp is not None:
+            if not isinstance(sp, dict):
+                errs.append(f"config: {label}.spatial must be an object (or left out)")
+            else:
+                if isinstance(rid, str) and sp.get("path") != f"{prefix}{rid}/spatial.json":
+                    errs.append(f"config: {label}.spatial.path must be exactly {prefix}{rid}/spatial.json")
+                for k in ("sha256", "indexSha256"):
+                    if not isinstance(sp.get(k), str) or not re.fullmatch(r"[0-9a-f]{64}", sp[k]):
+                        errs.append(f"config: {label}.spatial.{k} must be 64 lowercase hex digits")
     return errs
 
 
@@ -132,6 +147,8 @@ def validate_config(product: CdnConfig, cfg: object, public_base: Optional[str],
             check_source(f"fallbacks[{i}]", src)
     if product.geometric and "geometric" in cfg and cfg["geometric"] is not None and not isinstance(cfg["geometric"], bool):
         errs.append("config: geometric must be true, false or null (or absent)")
+    if product.spatial and "spatial" in cfg and cfg["spatial"] is not None and not isinstance(cfg["spatial"], bool):
+        errs.append("config: spatial must be true, false or null (or absent)")
     if product.obsolete_card_link:
         # cardLink is obsolete (current extensions ignore it; earlier development builds required a
         # template or null), so it is only warned about; pointing at another project still refuses.

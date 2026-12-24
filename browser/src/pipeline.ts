@@ -129,9 +129,9 @@ export interface FrameAnalysis {
   staticSkipped?: true;
   /** Number of off-pointer faces awaiting Phase-2 `stepAmbientIdle()` when `ambientMode === "recognized-idle"`. */
   pendingAmbient?: number;
-  /** Where the time went, in ms. `geometricMs` and `tiltedMs`, parts of `recognizeMs`, are
-   *  there only while a geometric stage is set and while the tilted retry runs. */
-  timings: { detectorMs: number; recognizeMs: number; analyzeMs: number; geometricMs?: number; tiltedMs?: number };
+  /** Where the time went, in ms. `geometricMs`, `spatialMs` and `tiltedMs`, parts of `recognizeMs`, are
+   *  there only while those stages or retries run. */
+  timings: { detectorMs: number; recognizeMs: number; analyzeMs: number; geometricMs?: number; spatialMs?: number; tiltedMs?: number };
 }
 
 /** What a caller says about one frame (`Pipeline.analyze`). */
@@ -243,6 +243,8 @@ export class Pipeline {
   private spatial: SpatialStage | null;
   /** The stage that failed during the last frame, and why; taken by `takeGeometricFailure`. */
   private geometricFailure: { stage: GeometricStage; error: unknown } | null = null;
+  /** The spatial stage that failed during the last frame, and why; taken by `takeSpatialFailure`. */
+  private spatialFailure: { stage: SpatialStage; error: unknown } | null = null;
   private tiltedRetry: TiltedRetrySettings | null;
   /** Why the tilted retry failed during the last frame; taken by `takeTiltedFailure`. */
   private tiltedFailure: { error: unknown } | null = null;
@@ -337,9 +339,18 @@ export class Pipeline {
     return this.spatial;
   }
 
+  /** The compact spatial stage that failed during a frame since the last call, and its error, or null.
+   *  The pipeline has already removed it; the caller reports why. */
+  takeSpatialFailure(): { stage: SpatialStage; error: unknown } | null {
+    const failure = this.spatialFailure;
+    this.spatialFailure = null;
+    return failure;
+  }
+
   /** Set or remove the compact spatial stage between frames. */
   setSpatial(stage: SpatialStage | null): void {
     this.spatial = stage;
+    this.spatialFailure = null;
     this.lastRun = null;
     this.cached = null;
     this.cropDiff.reset();
@@ -381,7 +392,7 @@ export class Pipeline {
     const tStart = this.now();
     if (videoTimeSec !== undefined) this.lastVideoTimeSec = videoTimeSec;
     const tracks = this.trackLayer(last.detections, last.recognized, last.ctx);
-    const { geometricMs: _g, tiltedMs: _t, ...rest } = last.analysis.timings;
+    const { geometricMs: _g, spatialMs: _s, tiltedMs: _t, ...rest } = last.analysis.timings;
     return {
       ...last.analysis,
       tracks,
@@ -504,6 +515,11 @@ export class Pipeline {
       // back to the cosine looks), and the stage is removed. The caller disposes of it.
       this.geometricFailure = { stage: this.geometric, error: scored.geometricError };
       this.geometric = null;
+    }
+    if (scored.spatialError !== undefined && this.spatial) {
+      // The spatial stage failed on this frame (e.g., Range fetch failure): fall back cleanly.
+      this.spatialFailure = { stage: this.spatial, error: scored.spatialError };
+      this.spatial = null;
     }
     if (scored.proposals.length !== faces.length) throw new Error("pipeline: a valid face box was not recognized");
 
@@ -715,12 +731,13 @@ export class Pipeline {
         recognizeMs: meta.recognizeMs,
         analyzeMs: this.now() - meta.tStart,
         ...(scored.geometricMs !== undefined ? { geometricMs: scored.geometricMs } : {}),
+        ...(scored.spatialMs !== undefined ? { spatialMs: scored.spatialMs } : {}),
         ...(scored.tiltedMs !== undefined ? { tiltedMs: scored.tiltedMs } : {}),
       },
     };
     // A frame on which the stage or the retry failed is not reusable: its answers are the
     // fallback's, and the next frame is a real one.
-    this.lastRun = this.geometricFailure === null && this.tiltedFailure === null ? { analysis, detections, recognized, ctx } : null;
+    this.lastRun = this.geometricFailure === null && this.spatialFailure === null && this.tiltedFailure === null ? { analysis, detections, recognized, ctx } : null;
     return analysis;
   }
 

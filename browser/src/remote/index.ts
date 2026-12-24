@@ -23,6 +23,19 @@ export {
   parseGeometricPointer,
 } from "./geometric.js";
 export {
+  checkRemoteSpatial,
+  parseSpatialPointer,
+  SPATIAL_INDEX_PATH,
+  SPATIAL_MAX_BYTES,
+  SPATIAL_TIMEOUT_MS,
+  type SpatialCheck,
+  type SpatialField,
+  spatialFallbackRequest,
+  spatialLine,
+  type SpatialPointer,
+  type SpatialRemoteDeps,
+} from "./spatial.js";
+export {
   clearStaleSkip,
   compareVersions,
   decide,
@@ -34,6 +47,7 @@ export {
   readSkip,
   refusalRecorded,
   type ReleasePointer,
+  selectPointerRaw,
   SKIP_KEY,
   SKIP_TTL_MS,
   type SkipEntry,

@@ -83,7 +83,7 @@ CONTENT_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png
 
 # config.json fields a data file's key may not take.
 RESERVED_FIELDS = frozenset({"schemaVersion", "updatedAt", "namesOnly", "primary", "fallbacks", "cardLink",
-                             "geometric", "release", "releases", "update"})
+                             "geometric", "spatial", "release", "releases", "update"})
 
 
 class Refused(Exception):
@@ -171,6 +171,7 @@ class CdnConfig:
     verify_script: Path
     node_user_agent: Optional[str]
     derived: tuple[DerivedSet, ...] = ()
+    spatial: bool = False
 
     @property
     def max_document_bytes(self) -> int:
@@ -198,7 +199,7 @@ class CdnConfig:
 
 REQUIRED = ("product", "envPrefix", "forbiddenWords", "dataFiles", "pages", "geometric")
 _TOP = {"schemaVersion", "product", "envPrefix", "userAgent", "forbiddenWords", "art", "settings", "dataFiles",
-        "pages", "geometric", "releases", "runtime", "$comment"}
+        "pages", "geometric", "spatial", "releases", "runtime", "$comment"}
 _ART = {"prefix": "art/", "indexKey": "art/index.json", "cacheControl": "public, max-age=86400",
         "maxImageBytes": 5 * 1024 * 1024,
         "derived": []}
@@ -403,6 +404,7 @@ def cdn_config_from_dict(raw: object, root: Path, label: str = "cdn.config.json"
         verify_script=runtime_dir / script,
         node_user_agent=node_ua,
         derived=derived,
+        spatial=_bool(raw["spatial"], "spatial", label) if "spatial" in raw else False,
     )
 
 

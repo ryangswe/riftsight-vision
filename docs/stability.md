@@ -81,7 +81,8 @@ a minor release** (0.X.0), not only at 1.0. The changelog names each change.
 - **`cardvision refresh`**, its steps and flags, and the rule schema `refresh-rule/1`
   ([refresh-rule-template.md](refresh-rule-template.md)).
 - **`cardvision build-spatial`**, the binary spatial-patch index (`spatial.bin`, magic `CVSPAT\0\x01`),
-  and the browser `SpatialStage` / `parseSpatialIndex` / `Pipeline.setSpatial` API.
+  `LazyRangeSpatialIndex`, `loadSpatial`, `remote/spatial.ts`, `ProductConfig.capabilities.{spatialStage,focusOnly}`,
+  `SPATIAL_OPTIONS`, `FOCUS_ONLY_OPTIONS`, and the browser `SpatialStage` / `parseSpatialIndex` / `Pipeline.setSpatial` API.
 
 A product vendors the session modules, the remote-release module and the Node tools with the
 runtime ([extension.md](extension.md#the-maintenance-kit)), so a version it has vendored keeps

@@ -176,6 +176,10 @@ export interface ScoredFrame {
   /** The stage's error when it failed on this frame. The frame is then answered exactly as
    *  without a stage, and the caller turns the stage off. */
   geometricError?: unknown;
+  /** With a spatial stage: the time it took on this frame, in ms. Absent without one, and when it failed. */
+  spatialMs?: number;
+  /** The spatial stage's error when it failed on this frame (e.g., Range fetch failure). */
+  spatialError?: unknown;
   /** With the tilted retry: its time on this frame, in ms. Absent without it, and when it failed. */
   tiltedMs?: number;
   /** The tilted retry's error when it failed on this frame. The frame is then answered as
@@ -356,9 +360,11 @@ export async function recognizeFrame(
       retried: activeScored.retried,
       embeddings: activeScored.embeddings,
       ...(activeScored.geometricMs !== undefined ? { geometricMs: activeScored.geometricMs } : {}),
+      ...(activeScored.spatialMs !== undefined ? { spatialMs: activeScored.spatialMs } : {}),
       ...(activeScored.tiltedMs !== undefined ? { tiltedMs: activeScored.tiltedMs } : {}),
       ...(mergedBase ? { base: mergedBase } : {}),
       ...(activeScored.geometricError !== undefined ? { geometricError: activeScored.geometricError } : {}),
+      ...(activeScored.spatialError !== undefined ? { spatialError: activeScored.spatialError } : {}),
       ...(activeScored.tiltedError !== undefined ? { tiltedError: activeScored.tiltedError } : {}),
     };
   }
@@ -482,35 +488,46 @@ export async function recognizeFrame(
       group = null;
       geometricMs = undefined;
     }
-  } else if (useSpatial && spatial !== null && uprightSpatial !== null) {
-    const t0 = performance.now();
-    const spStride = uprightSpatial.channels * uprightSpatial.gridH * uprightSpatial.gridW;
-    for (let i = 0; i < kept.length; i++) {
-      const before = choices[i]!.match;
-      if (!spatial.applies(null, lookAccepted(before, rule))) continue;
-      const { embs: source, off } = chosenAt(i);
-      const row = recognizer.scoreRow(source, off);
-      const ori = choices[i]!.orientation;
-      let spBuf: Float32Array;
-      let spOff: number;
-      if (ori === 0) {
-        spBuf = uprightSpatial.spatial;
-        spOff = i * spStride;
-      } else {
-        const slot = slotOf.get(i)!;
-        spBuf = turnedSpatial!.spatial;
-        spOff = (slot * 3 + ori - 1) * spStride;
+  }
+  let spatialMs: number | undefined;
+  let spatialError: unknown;
+  let spatialFailed = false;
+  if (!stage && useSpatial && spatial !== null && uprightSpatial !== null) {
+    try {
+      const t0 = performance.now();
+      const spStride = uprightSpatial.channels * uprightSpatial.gridH * uprightSpatial.gridW;
+      for (let i = 0; i < kept.length; i++) {
+        const before = choices[i]!.match;
+        if (!spatial.applies(null, lookAccepted(before, rule))) continue;
+        const { embs: source, off } = chosenAt(i);
+        const row = recognizer.scoreRow(source, off);
+        const ori = choices[i]!.orientation;
+        let spBuf: Float32Array;
+        let spOff: number;
+        if (ori === 0) {
+          spBuf = uprightSpatial.spatial;
+          spOff = i * spStride;
+        } else {
+          const slot = slotOf.get(i)!;
+          spBuf = turnedSpatial!.spatial;
+          spOff = (slot * 3 + ori - 1) * spStride;
+        }
+        const result = await spatial.verifyFeaturesAsync(spBuf, recognizer.rankCards(row), spOff);
+        const fused = fuseRow(row, result.candidates, (cardId) => recognizer.columnsOf(cardId));
+        const look = spatial.reorder ? recognizer.lookOf(fused) : recognizer.lookWithin(fused, recognizer.lookOf(row).row);
+        const { row: _top, ...match } = look;
+        fusedLooks.set(i, {
+          match,
+          geometric: evidenceToJson({ topId: before.topId, similarity: before.similarity, margin: before.margin, accepted: lookAccepted(before, rule) }, result),
+        });
       }
-      const result = spatial.verifyFeatures(spBuf, recognizer.rankCards(row), spOff);
-      const fused = fuseRow(row, result.candidates, (cardId) => recognizer.columnsOf(cardId));
-      const look = spatial.reorder ? recognizer.lookOf(fused) : recognizer.lookWithin(fused, recognizer.lookOf(row).row);
-      const { row: _top, ...match } = look;
-      fusedLooks.set(i, {
-        match,
-        geometric: evidenceToJson({ topId: before.topId, similarity: before.similarity, margin: before.margin, accepted: lookAccepted(before, rule) }, result),
-      });
+      spatialMs = performance.now() - t0;
+    } catch (error) {
+      spatialFailed = true;
+      spatialError = error;
+      fusedLooks.clear();
+      spatialMs = undefined;
     }
-    geometricMs = performance.now() - t0;
   }
 
   // The tilted retry, on the faces still not accepted, in one batch.
@@ -629,7 +646,7 @@ export async function recognizeFrame(
   };
 
   const scored = proposalsOf(true);
-  const ran = (stage !== null && !failed) || (useSpatial && spatial !== null) || (tilted !== null && !tiltedFailed);
+  const ran = (stage !== null && !failed) || (useSpatial && spatial !== null && !spatialFailed) || (tilted !== null && !tiltedFailed);
   const base = ran ? proposalsOf(false) : null;
   return {
     proposals: scored,
@@ -637,9 +654,11 @@ export async function recognizeFrame(
     retried: retry.length,
     embeddings: kept.length + 3 * retry.length + tiltedEmbeddings,
     ...(geometricMs !== undefined ? { geometricMs } : {}),
+    ...(spatialMs !== undefined ? { spatialMs } : {}),
     ...(tiltedMs !== undefined ? { tiltedMs } : {}),
     ...(base ? { base: { proposals: base, kept: keepAfterNms(base, nmsPreOrder(base)) } } : {}),
     ...(failed ? { geometricError } : {}),
+    ...(spatialFailed ? { spatialError } : {}),
     ...(tiltedFailed ? { tiltedError } : {}),
   };
 }

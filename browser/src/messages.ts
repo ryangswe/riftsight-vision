@@ -121,6 +121,15 @@ export type WorkerRequest =
       /** False turns the tilted retry's watchdog off (default: on), as `geometricWatchdog` does
        *  for the stage. */
       tiltedWatchdog?: boolean;
+      /** Zero-OpenCV `spatial.bin` or `spatial.json` URL for mid-layer spatial-patch verification.
+       *  Requires no WebGPU and no OpenCV.js; loads after the release and joins between frames. */
+      spatialUrl?: string;
+      /** Expected SHA-256 of `spatial.bin` (verified on eager fetches and 200 OK Range fallbacks). */
+      spatialIndexSha256?: string;
+      /** True (default for HTTP URLs) uses HTTP 206 Range slicing; false fetches eagerly. */
+      spatialLazy?: boolean;
+      /** False turns the spatial stage watchdog off (default: on). */
+      spatialWatchdog?: boolean;
     }
   /** Load the geometric stage now, on a release this worker loaded without one (the session's
    *  `geometricLoad: "pointer"`). The fields are those of `load`; the load's `geometricWatchdog`
@@ -132,6 +141,13 @@ export type WorkerRequest =
       geometricUrl: string;
       geometricDebug?: boolean;
       geometricManifestSha256?: string;
+    }
+  /** Load the zero-OpenCV spatial stage now on an already-loaded release (`spatialLoad: "pointer"`). */
+  | {
+      kind: "load-spatial";
+      spatialUrl: string;
+      spatialIndexSha256?: string;
+      spatialLazy?: boolean;
     }
   | {
       kind: "frame";
@@ -246,4 +262,13 @@ export interface TiltedStatus {
   reason: string;
 }
 
-export type WorkerReply = { kind: "pong" } | ReleaseStatus | ReleaseProgress | FrameResult | GeometricStatus | TiltedStatus;
+/** The zero-OpenCV spatial stage's state: `loading`, `ready`, or `off`. */
+export interface SpatialStatus {
+  kind: "spatial-status";
+  state: "loading" | "ready" | "off";
+  reason: string | null;
+  bytes: number | null;
+  mode?: "range" | "eager" | null;
+}
+
+export type WorkerReply = { kind: "pong" } | ReleaseStatus | ReleaseProgress | FrameResult | GeometricStatus | SpatialStatus | TiltedStatus;

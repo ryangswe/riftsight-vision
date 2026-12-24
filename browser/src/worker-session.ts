@@ -38,8 +38,8 @@
 
 import type { AnalysisWidth } from "./capture.js";
 import { type GeometricScope, type MeasuredPacingOption, resolveGeometricScope, resolveMeasuredPacing, type SessionMode } from "./cadence.js";
-import type { GeometricStatus, WorkerReply, WorkerRequest } from "./messages.js";
-import type { FrameAnalysis } from "./pipeline.js";
+import type { GeometricStatus, SpatialStatus, WorkerReply, WorkerRequest } from "./messages.js";
+import type { AmbientMode, FrameAnalysis } from "./pipeline.js";
 import type { CardTable } from "./remote/card-table.js";
 import type { LoadRequest, ReleaseDecision, RemoteReleaseChoice } from "./remote/choose.js";
 import { refusalRecorded, type ReleasePointer } from "./remote/pointer.js";
@@ -57,17 +57,26 @@ export interface WorkerLike {
 /** How many times a worker that stops after the release has loaded is started again. */
 export const WORKER_RESTARTS = 1;
 
-/** The load request without the geometric stage: what a restarted worker loads. */
+/** The load request without any verification stage: what a restarted worker loads. */
 export function plainLoad(request: LoadRequest): LoadRequest {
-  const { geometricUrl: _url, geometricManifestSha256: _sha, geometricWatchdog: _watchdog, ...plain } = request;
+  const {
+    geometricUrl: _url,
+    geometricManifestSha256: _sha,
+    geometricWatchdog: _watchdog,
+    spatialUrl: _sUrl,
+    spatialIndexSha256: _sSha,
+    spatialLazy: _sLazy,
+    spatialWatchdog: _sWatchdog,
+    ...plain
+  } = request;
   return plain;
 }
 
-/** When the geometric stage of a load request is loaded: with the release ("start"), or at the
+/** When the geometric or spatial stage of a load request is loaded: with the release ("start"), or at the
  *  host's first `pointed()` after the release is ready ("pointer"). */
 export type GeometricLoad = "start" | "pointer";
 
-/** The load request without the stage, and the stage as its own request: what a worker gets
+/** The load request without the geometric stage, and the stage as its own request: what a worker gets
  *  with `geometricLoad: "pointer"`. Null without a stage. */
 function splitStage(request: LoadRequest): { load: LoadRequest; stage: Extract<WorkerRequest, { kind: "load-stage" }> } | null {
   const { geometricUrl, geometricManifestSha256, geometricDebug, ...load } = request;
@@ -79,6 +88,22 @@ function splitStage(request: LoadRequest): { load: LoadRequest; stage: Extract<W
       geometricUrl,
       ...(geometricManifestSha256 !== undefined ? { geometricManifestSha256 } : {}),
       ...(geometricDebug !== undefined ? { geometricDebug } : {}),
+    },
+  };
+}
+
+/** The load request without the spatial stage, and the stage as its own request: what a worker gets
+ *  with `spatialLoad: "pointer"`. Null without a spatial stage. */
+function splitSpatial(request: LoadRequest): { load: LoadRequest; stage: Extract<WorkerRequest, { kind: "load-spatial" }> } | null {
+  const { spatialUrl, spatialIndexSha256, spatialLazy, ...load } = request;
+  if (spatialUrl === undefined) return null;
+  return {
+    load,
+    stage: {
+      kind: "load-spatial",
+      spatialUrl,
+      ...(spatialIndexSha256 !== undefined ? { spatialIndexSha256 } : {}),
+      ...(spatialLazy !== undefined ? { spatialLazy } : {}),
     },
   };
 }
@@ -112,6 +137,16 @@ export interface WorkerSessionEnv {
    *  and again after each `resume`.
    *  Until then frames are analyzed without it and its status is not "loading". */
   geometricLoad?: GeometricLoad;
+  /** When a load request's zero-OpenCV spatial stage loads: "start" (the default) or "pointer". */
+  spatialLoad?: GeometricLoad;
+  /** True runs recognition only on the faces at the pointer (`focusGroup`) for 8-16x fewer embeddings. */
+  focusOnly?: boolean;
+  /** Controls off-pointer ambient recognition (`"off"` | `"boxes"` | `"recognized-idle"`). */
+  ambientMode?: AmbientMode;
+  /** False skips the Tracker and TemporalGate on hover-only sessions. */
+  tracks?: boolean;
+  /** Positive luma MAD threshold enabling 8x6 Tile-Max MAD static-frame detector skip. */
+  tileMadThreshold?: number;
   /** Hold a shown card through short gaps (`SHOWN_HOLD`); off when absent. */
   hold?: ShownHold;
   /** True: named cards follow their outline (`SessionOptions.rotatedOutlines`). */
@@ -130,6 +165,8 @@ export interface WorkerSessionEnv {
   /** The geometric stage's state changed; also called with off / `worker-restarted` before a
    *  restarted worker loads, so that a restart can be told from the runtime turning the stage off. */
   onGeometricStatus?(status: GeometricStatus): void;
+  /** The zero-OpenCV spatial stage's state changed. */
+  onSpatialStatus?(status: SpatialStatus): void;
   /** Which release this page loads; absent: the bundled one, at once. A rejection loads the
    *  bundled one, with the reason `unexpected:<error>`. */
   chooseRelease?(hooks: { onDownloading(): void }): Promise<RemoteReleaseChoice>;
@@ -186,7 +223,10 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
   resolveGeometricScope(env.geometricScope, env.mode);
   const geometricLoad = env.geometricLoad ?? "start";
   if (geometricLoad !== "start" && geometricLoad !== "pointer") throw new RangeError(`createWorkerSession: geometricLoad must be "start" or "pointer": ${String(geometricLoad)}`);
+  const spatialLoad = env.spatialLoad ?? "start";
+  if (spatialLoad !== "start" && spatialLoad !== "pointer") throw new RangeError(`createWorkerSession: spatialLoad must be "start" or "pointer": ${String(spatialLoad)}`);
   const stageWithRelease = geometricLoad === "start";
+  const spatialWithRelease = spatialLoad === "start";
   let worker: WorkerLike | null = null;
   let core: SessionCore | null = null;
   let restarts = 0;
@@ -202,6 +242,8 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
   let resumeRequest: LoadRequest | null = null;
   /** The geometric stage was reported off by the worker: off for the rest of the session. */
   let geometricOff = false;
+  /** The spatial stage was reported off by the worker: off for the rest of the session. */
+  let spatialOff = false;
   /** A resumed worker is loading: its failure is a restart, as a crash after ready is. */
   let resuming = false;
   /** The pointer id of the remote release in effect (for the log line of a restart). */
@@ -209,18 +251,23 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
   /** With `geometricLoad: "pointer"`: the stage the current worker's request carries, until
    *  `pointed()` sends it. */
   let stageWaiting: Extract<WorkerRequest, { kind: "load-stage" }> | null = null;
+  /** With `spatialLoad: "pointer"`: the spatial stage request waiting until `pointed()`. */
+  let spatialWaiting: Extract<WorkerRequest, { kind: "load-spatial" }> | null = null;
   /** `pointed()` was called while a release loaded: decided when one is ready (a fallback's
    *  request may carry a stage that the release first tried did not). */
   let pointedWhileLoading = false;
 
-  /** Send the waiting stage to a worker whose release is ready; false when it cannot go yet. */
+  /** Send waiting stage(s) to a worker whose release is ready; false when none can go yet. */
   const sendStage = (): boolean => {
     // Only to the worker that loaded the release now ready; a remote release still tried is not.
-    if (!stageWaiting || stopped || suspended || trying || !worker || core?.status().state !== "ready") return false;
-    const request = stageWaiting;
+    if ((!stageWaiting && !spatialWaiting) || stopped || suspended || trying || !worker || core?.status().state !== "ready") return false;
+    const geo = stageWaiting;
+    const sp = spatialWaiting;
     stageWaiting = null;
+    spatialWaiting = null;
     pointedWhileLoading = false;
-    worker.postMessage(request);
+    if (geo) worker.postMessage(geo);
+    if (sp) worker.postMessage(sp);
     return true;
   };
   const release: ReleaseInEffect = { source: env.chooseRelease ? "choosing" : "bundled", id: null, reason: null, table: null };
@@ -239,6 +286,7 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
         ...(env.onStatus ? { onStatus: env.onStatus } : {}),
         ...(env.onAnalysis ? { onAnalysis: env.onAnalysis } : {}),
         ...(env.onGeometricStatus ? { onGeometricStatus: env.onGeometricStatus } : {}),
+        ...(env.onSpatialStatus ? { onSpatialStatus: env.onSpatialStatus } : {}),
         ...(env.hoverAt ? { hoverAt: env.hoverAt } : {}),
         ...(env.mediaTimeNow ? { mediaTimeNow: env.mediaTimeNow } : {}),
         ...(env.playbackRate ? { playbackRate: env.playbackRate } : {}),
@@ -250,7 +298,12 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
         ...(env.rotatedOutlines ? { rotatedOutlines: true } : {}),
         ...(env.entryLook !== undefined ? { entryLook: env.entryLook } : {}),
         ...(env.geometricScope === "focus" ? { geometricScope: "focus" as const } : {}),
+        ...(env.focusOnly !== undefined ? { focusOnly: env.focusOnly } : {}),
+        ...(env.ambientMode !== undefined ? { ambientMode: env.ambientMode } : {}),
+        ...(env.tracks !== undefined ? { tracks: env.tracks } : {}),
+        ...(env.tileMadThreshold !== undefined ? { tileMadThreshold: env.tileMadThreshold } : {}),
         geometric: stageWithRelease && request.geometricUrl !== undefined,
+        spatial: spatialWithRelease && request.spatialUrl !== undefined,
       },
     );
 
@@ -258,6 +311,7 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
     if (stopped || !core) return;
     if (trying && reply.kind === "release-progress" && reply.phase === "preparing") sawPreparing = true;
     if (reply.kind === "geometric-status" && reply.state === "off") geometricOff = true;
+    if (reply.kind === "spatial-status" && reply.state === "off") spatialOff = true;
     if (reply.kind === "release-status") {
       // Only the answer to a load in progress: a late one changes nothing once loaded or failed.
       if (core.status().state !== "loading") return;
@@ -325,7 +379,10 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
     decision({ source: "bundled", reason, pointer: t.pointer.id, reused: t.reused, downloaded: t.downloaded, ms: t.ms });
     const request = t.fallback ?? env.loadRequest;
     // The stage's status and the load's progress follow the request now loading.
-    core?.reloading({ geometric: stageWithRelease && request.geometricUrl !== undefined });
+    core?.reloading({
+      geometric: stageWithRelease && request.geometricUrl !== undefined,
+      spatial: spatialWithRelease && request.spatialUrl !== undefined,
+    });
     startOrFail(request);
   };
 
@@ -381,10 +438,21 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
 
   const startWorker = (request: LoadRequest): void => {
     stageWaiting = null;
+    spatialWaiting = null;
     const w = env.createWorker();
     if (env.keepLoadRequest) requestInEffect = request;
-    // The request in effect keeps its stage: a resume splits it again.
-    const split = stageWithRelease ? null : splitStage(request);
+    // The request in effect keeps its stages: a resume splits them again.
+    let toSend = request;
+    const geoSplit = stageWithRelease ? null : splitStage(toSend);
+    if (geoSplit) {
+      toSend = geoSplit.load;
+      stageWaiting = geoSplit.stage;
+    }
+    const spSplit = spatialWithRelease ? null : splitSpatial(toSend);
+    if (spSplit) {
+      toSend = spSplit.load;
+      spatialWaiting = spSplit.stage;
+    }
     w.onmessage = (event) => {
       if (w === worker) onReply(event.data);
     };
@@ -392,8 +460,7 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
       if (w === worker) onWorkerError(event);
     };
     worker = w;
-    w.postMessage(split ? split.load : request);
-    stageWaiting = split ? split.stage : null;
+    w.postMessage(toSend);
   };
 
   /** A worker that cannot even be made: recognition is off for this page, as when a load fails. */
@@ -450,7 +517,7 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
       if (!stopped && !suspended) core?.tick();
     },
     pointed() {
-      if (stageWithRelease || sendStage() || stopped || suspended) return;
+      if ((stageWithRelease && spatialWithRelease) || sendStage() || stopped || suspended) return;
       // Kept even when no stage waits yet: a fallback may bring one.
       if (core?.status().state === "loading") pointedWhileLoading = true;
     },
@@ -458,7 +525,16 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
       if (stopped || suspended || trying || !worker || !requestInEffect || core?.status().state !== "ready") return false;
       suspended = true;
       pointedWhileLoading = false;
-      resumeRequest = geometricOff ? plainLoad(requestInEffect) : requestInEffect;
+      let nextResume = requestInEffect;
+      if (geometricOff) {
+        const { geometricUrl: _u, geometricManifestSha256: _s, geometricWatchdog: _w, ...rest } = nextResume;
+        nextResume = rest;
+      }
+      if (spatialOff) {
+        const { spatialUrl: _u, spatialIndexSha256: _s, spatialLazy: _l, spatialWatchdog: _w, ...rest } = nextResume;
+        nextResume = rest;
+      }
+      resumeRequest = nextResume;
       const ended = worker;
       worker = null;
       ended.terminate();
@@ -469,9 +545,11 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
       if (stopped || !suspended || !resumeRequest) return;
       suspended = false;
       resuming = true;
-      // The stage loads again with the request (or, with "pointer", at the next pointer once
-      // ready), or stays off.
-      if (stageWithRelease && resumeRequest.geometricUrl !== undefined) core?.reloading({ geometric: true });
+      // The stage(s) load again with the request (or, with "pointer", at the next pointer once
+      // ready), or stay off.
+      const reloadGeo = stageWithRelease && resumeRequest.geometricUrl !== undefined;
+      const reloadSp = spatialWithRelease && resumeRequest.spatialUrl !== undefined;
+      if (reloadGeo || reloadSp) core?.reloading({ geometric: reloadGeo, spatial: reloadSp });
       startOrFail(resumeRequest);
     },
     stop() {

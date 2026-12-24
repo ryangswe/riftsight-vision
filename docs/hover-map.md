@@ -87,7 +87,7 @@ flowchart TD
 | Session core: when and what | `browser/src/session-core.ts#SessionCore`, `browser/src/session-core.ts#SessionCoreDeps`, `browser/src/session-core.ts#SessionCoreOptions` | S-X1 |
 | Worker session | `browser/src/worker-session.ts#createWorkerSession`, `browser/src/worker-session.ts#WorkerSession`, `browser/src/worker-session.ts#WORKER_RESTARTS` | S-A9 |
 | Worker | `browser/src/worker.ts#host`, `browser/src/worker-host.ts#createWorkerHost` | S-A3, S-X1 |
-| Worker messages | `browser/src/messages.ts#WorkerRequest`, `browser/src/messages.ts#WorkerReply`, `browser/src/messages.ts#FrameResult`, `browser/src/messages.ts#BUSY_ERROR` | S-C10 |
+| Worker messages | `browser/src/messages.ts#WorkerRequest`, `browser/src/messages.ts#WorkerReply`, `browser/src/messages.ts#FrameResult`, `browser/src/messages.ts#SpatialStatus`, `browser/src/messages.ts#BUSY_ERROR` | S-C10 |
 | Product: draws the tooltip | `browser/src/capture-control.ts#CaptureControlOptions` | S-F1 |
 | The same session in one page | `browser/src/session.ts#createSession` | S-C9 |
 
@@ -129,7 +129,7 @@ flowchart TD
 | Frame scheduler | `browser/src/frame-scheduler.ts#FrameScheduler`, `browser/src/frame-scheduler.ts#DRIVER_TICK_MS` | S-C1, S-C10, S-C11 |
 | Measured pacer | `browser/src/cadence.ts#MeasuredPacer`, `browser/src/cadence.ts#pacedIntervalMs`, `browser/src/cadence.ts#cadenceMs`, `browser/src/cadence.ts#activeAnalyzeIntervalMs`, `browser/src/cadence.ts#analyzeIntervalMs`, `browser/src/session-core.ts#SessionCore.applyCadence`, `browser/src/session-core.ts#SessionCore.staleBudgetMs` | S-P1, S-P4, S-P5 |
 | Worker session | `browser/src/worker-session.ts#createWorkerSession`, `browser/src/worker-session.ts#plainLoad` | S-A9 |
-| Worker host and pipeline | `browser/src/worker-host.ts#createWorkerHost`, `browser/src/worker-host.ts#hoverCached`, `browser/src/worker-host.ts#ambientStep`, `browser/src/pipeline.ts#Pipeline`, `browser/src/pipeline.ts#Pipeline.hoverCached`, `browser/src/pipeline.ts#Pipeline.stepAmbientIdle`, `browser/src/pipeline.ts#Pipeline.setSpatial`, `browser/src/pipeline.ts#AmbientMode`, `browser/src/pipeline.ts#FrameAnalysis` | S-X1 |
+| Worker host and pipeline | `browser/src/worker-host.ts#createWorkerHost`, `browser/src/worker-host.ts#hoverCached`, `browser/src/worker-host.ts#ambientStep`, `browser/src/pipeline.ts#Pipeline`, `browser/src/pipeline.ts#Pipeline.hoverCached`, `browser/src/pipeline.ts#Pipeline.stepAmbientIdle`, `browser/src/pipeline.ts#Pipeline.setSpatial`, `browser/src/pipeline.ts#Pipeline.takeSpatialFailure`, `browser/src/pipeline.ts#AmbientMode`, `browser/src/pipeline.ts#FrameAnalysis` | S-X1 |
 | Hover rule: card at a point | `browser/src/hover-at.ts#hoverAt`, `browser/src/hover-at.ts#hoverCardsOf`, `browser/src/hover-layer.ts#selectHoverLayer`, `browser/src/hover-layer.ts#resolveHover`, `browser/src/hover-layer.ts#HoverOutcome` | S-W1 |
 | Shown card and hold | `browser/src/session-core.ts#SessionCore.shown`, `browser/src/session-core.ts#SHOWN_HOLD`, `browser/src/session-core.ts#READING_HOLD`, `browser/src/session-core.ts#ShownHold` | S-W4, S-W6 |
 | Post shown card | `browser/src/compute-frame.ts#onShown`, `browser/src/compute-frame.ts#postShown`, `browser/src/session-core.ts#SessionCore.publishShown`, `browser/src/session-core.ts#steady` | S-W8 |
@@ -165,7 +165,7 @@ stateDiagram-v2
 | Handshake | `browser/src/capture-control.ts#hello`, `browser/src/capture-control.ts#onReady` | S-A6, S-B13 |
 | Idle and its wake | `browser/src/compute-frame.ts#checkIdle`, `browser/src/compute-frame.ts#resume`, `browser/src/session-core.ts#SessionCore.workerStopped` | S-A4, S-A5 |
 | Restart once, then off | `browser/src/worker-session.ts#restartOnBundled`, `browser/src/worker-session.ts#onWorkerError`, `browser/src/worker-session.ts#onReply`, `browser/src/worker-session.ts#turnOff` | S-A9 |
-| Geometric stage on the earliest pointer | `browser/src/worker-session.ts#sendStage`, `browser/src/worker-session.ts#splitStage`, `browser/src/worker-host.ts#laterStage` | S-A3 |
+| Geometric or spatial stage on the earliest pointer | `browser/src/worker-session.ts#sendStage`, `browser/src/worker-session.ts#splitStage`, `browser/src/worker-session.ts#splitSpatial`, `browser/src/worker-host.ts#laterStage`, `browser/src/worker-host.ts#laterSpatial` | S-A3 |
 
 ### 1d. The shared hover host
 
@@ -212,7 +212,7 @@ flowchart TD
 | Settings storage and refresh | `browser/src/host/settings-core.ts#createSettingsCore`, `browser/src/host/settings-core.ts#SettingsCore` | S-H1 |
 | The view adapter and its frame handle | `browser/src/host/view.ts#ViewAdapter`, `browser/src/host/view.ts#ViewFrame`, `browser/src/host/view.ts#ViewLayout`, `browser/src/host/view.ts#createViewFrame`, `browser/src/host/view.ts#viewFrameHandle`, `browser/src/host/view.ts#fromViewFrame` | S-A10, S-W1 |
 | The outline | `browser/src/host/outline.ts#outlineRect`, `browser/src/host/outline.ts#outlinePlace`, `browser/src/host/outline.ts#CardOutline` | S-F1, S-F3, S-F4 |
-| Compute realm: origin gate, preset and hold | `browser/src/host/compute.ts#startHostCompute`, `browser/src/host/compute.ts#STANDARD_PRESET`, `browser/src/host/compute.ts#GEOMETRIC_OPTIONS` | S-A3, S-H2 |
+| Compute realm: origin gate, preset and hold | `browser/src/host/compute.ts#startHostCompute`, `browser/src/host/compute.ts#STANDARD_PRESET`, `browser/src/host/compute.ts#GEOMETRIC_OPTIONS`, `browser/src/host/compute.ts#SPATIAL_OPTIONS`, `browser/src/host/compute.ts#FOCUS_ONLY_OPTIONS` | S-A3, S-H2 |
 
 ### 1e. Push hover controller and lazy worker paths
 

@@ -271,6 +271,8 @@ def live_settings_gate(product: CdnConfig, public_base: str, cfg_bytes: Optional
         problems.append("it turns off the live namesOnly switch")
     if live.get("geometric") is False and cfg.get("geometric") is not False:
         problems.append("it turns the geometric stage back on (the live file says geometric: false)")
+    if live.get("spatial") is False and cfg.get("spatial") is not False:
+        problems.append("it turns the spatial stage back on (the live file says spatial: false)")
     if not problems:
         return None
     return ("this config.json is behind the live one: " + "; ".join(problems) + ". Card updates change the live "
@@ -540,6 +542,51 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
     elif product.geometric:
         log("note: no --geometric: installs would run this release with the geometric stage off")
 
+    spatial_path = getattr(args, "spatial", None)
+    if spatial_path:
+        if not product.spatial:
+            raise Refused("--spatial: this product has no spatial stage (cdn.config.json spatial: false)")
+        from cardvision.spatial.index import bank_mismatch, decode_spatial
+        from cardvision.spatial.stage import parse_spatial_config
+
+        sp_file = Path(spatial_path)
+        sp_bytes = sp_file.read_bytes()
+        if len(sp_bytes) > 256 * 1024:
+            raise Refused("--spatial: settings file exceeds 256 KiB")
+        try:
+            sp_doc = json.loads(sp_bytes)
+        except json.JSONDecodeError as exc:
+            raise Refused(f"--spatial: settings file is not JSON ({exc})") from None
+        parse_spatial_config(sp_doc)
+        idx_block = sp_doc.get("index") if isinstance(sp_doc, dict) else None
+        if not isinstance(idx_block, dict) or not isinstance(idx_block.get("path"), str):
+            raise Refused("--spatial: settings file must name index.path")
+        idx_rel = idx_block["path"]
+        if idx_rel != "spatial.bin":
+            raise Refused(f"--spatial: settings index.path must be 'spatial.bin' (got {idx_rel!r})")
+        idx_arg = getattr(args, "spatial_index", None)
+        idx_file = Path(idx_arg) if idx_arg else sp_file.parent / idx_rel
+        if not idx_file.is_file():
+            raise Refused(f"--spatial: spatial index file not found at {idx_file}")
+        idx_bytes = idx_file.read_bytes()
+        sp_idx = decode_spatial(idx_bytes)
+        problem = bank_mismatch(sp_idx, Path(args.release) / lr.doc["bank"]["path"])
+        if problem:
+            raise Refused(f"--spatial: {problem}")
+        lr.spatial_index = ReleaseFile(
+            f"{lr.prefix}{lr.id}/spatial.bin",
+            idx_bytes,
+            hashlib.sha256(idx_bytes).hexdigest(),
+            "application/octet-stream",
+        )
+        lr.spatial = ReleaseFile(
+            f"{lr.prefix}{lr.id}/spatial.json",
+            sp_bytes,
+            hashlib.sha256(sp_bytes).hexdigest(),
+            "application/json",
+        )
+        log(f"spatial: {lr.spatial_index.key} ({len(idx_bytes)} bytes, {len(sp_idx.card_ids)} cards) pinned and bound to bank")
+
     data_files = load_data_files(product, getattr(args, "data_files", None) or [])
     block = pointer_block(lr, min_v, max_v, geo_sha)
     config = planned_config(product, args, block, data_files, t.public_base)
@@ -555,7 +602,14 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
     problem = derived_gate(product, catalog_arg, t.public_base, config, None, s3, t.bucket)
     if problem:
         raise Refused(problem + "; nothing written")
-    files = lr.pinned + lr.legal + ([lr.geometric] if lr.geometric else []) + [lr.doc_file]
+    files = (
+        lr.pinned
+        + lr.legal
+        + ([lr.geometric] if lr.geometric else [])
+        + ([lr.spatial_index] if lr.spatial_index else [])
+        + ([lr.spatial] if lr.spatial else [])
+        + [lr.doc_file]
+    )
     todo, there = remote_state(s3, t.bucket, files, args.fix_metadata)
     index = read_release_index(product, s3, t.bucket)
     log(f"remote: {len(todo)} to upload, {len(there)} already there")

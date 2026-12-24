@@ -11,6 +11,38 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **Zero-OpenCV `spatial.bin` spatial-patch booster (experimental):**
+  - `cardvision build-spatial` exposes the recognizer's mid-layer 8×8 feature map via a zero-weight
+    `Identity` output (`spatial`) and writes a compact binary index (`spatial.bin`, magic
+    `CVSPAT\0\x01`, 1/2/8-bit quantization; 768 B/card at 2-bit for 8×8×48) plus `spatial.json`.
+  - `cardvision evaluate` / `evaluate compare` accept `--spatial` / `--other-spatial`, and
+    `cardvision cdn publish-release` accepts `--spatial` / `--spatial-index` (with optional
+    `"spatial": true` in `cdn.config.json` and `release.spatial` / `spatial: false` kill switch).
+  - Browser runtime (`browser/src/spatial/`): `parseSpatialHeader`, `parseSpatialIndex`,
+    `LazyRangeSpatialIndex` (HTTP 206 Range slicing with transparent SHA-256-verified 200 OK
+    fallback), `SpatialStage`, `loadSpatial`, `Embedder.embedBatchWithSpatial`, and
+    `Pipeline.setSpatial` — zero OpenCV.js, zero second WebGPU device, and zero extra ONNX forward
+    passes.
+  - Worker, session, remote-release, and shared hover host wiring: `load`/`load-spatial` worker
+    requests, `spatial-status` replies, `remote-release.js` `parseSpatialPointer` /
+    `checkRemoteSpatial` / `spatialFallbackRequest` / `selectPointerRaw`, and optional
+    `ProductConfig.capabilities.spatialStage` (`SPATIAL_OPTIONS`, lazy load on earliest pointer).
+- **Focus-only hover, static-frame Tile-MAD, crop-diff cache, and push-hover controller:**
+  - `Pipeline.analyze` supports `focusOnly`, `ambientMode` (`"off"` | `"boxes"` | `"recognized-idle"`),
+    `tracks`, `tileMadThreshold` (`TileMadGate` 8×6 Tile-Max MAD static skip), `hoverCached()`,
+    and `stepAmbientIdle()` (`CropDiffCache` 16×16 luma signatures).
+  - `SessionCore`, `createWorkerSession`, `createSession`, and `startHostCompute` support optional
+    `focusOnly`, `tracks`, `tileMadThreshold`, and `ProductConfig.capabilities.focusOnly`
+    (`FOCUS_ONLY_OPTIONS`).
+  - `PushHoverController` and `NoncePortBinder` exported from `cardvision.js`, `compute-session.js`,
+    `host-content.js`, and `host-compute.js`.
+- **Single-`jsep.wasm` runtime, FP16 weight conversion, and version-targeted `releases[]` pointers:**
+  - `--runtime all` ships only `ort-wasm-simd-threaded.jsep.{mjs,wasm}` for both WebGPU and CPU
+    WASM (dropping the duplicate 13.3 MiB non-JSEP WASM binary).
+  - `cardvision convert-release --weights fp16` converts ONNX float32 initializers to FP16 weights
+    with FP32 compute I/O.
+  - `parsePointers` (`browser/src/remote/pointer.ts`) and `cardvision cdn` support version-targeted
+    `releases[]` arrays alongside singular `release`.
 - `viewerLanguage` and `languageName` in the browser package (`browser/src/language.ts`): the
   viewer-language rule of the languages recipe as one tested function (a stored choice wins, else the
   browser's whole language list on the base subtag, else the catalog's language), and a language's
