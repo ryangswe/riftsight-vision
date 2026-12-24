@@ -9,6 +9,15 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-24
+
+Standalone `@cardvision/core` npm packaging (`browser/scripts/pack-core.mjs`, `npm run pack:core`,
+and isolated tarball consumer smoke tests), tokenless GitHub Actions OIDC npm publishing
+(`.github/workflows/publish-npm.yml`), and documentation updates recommending `allowlistMode: "boost"`
+for decklists and match priors. Nothing is removed or renamed, no model, release document, or
+recognizer decision changes, and the two-frame contract's `PROTOCOL_VERSION` stays 2. No action is
+needed to upgrade.
+
 ### Added
 
 - **Standalone `@cardvision/core` npm packaging and OIDC publish workflow:**
@@ -2374,7 +2383,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.1...HEAD
+[0.18.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.0...v0.16.1
