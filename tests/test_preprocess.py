@@ -262,10 +262,26 @@ def test_rot4_rejects_tensors_that_are_not_square():
 # --------------------------------------------------------------------------- the registry
 
 def test_contract_registry():
-    assert sorted(P.CONTRACTS) == ["full128"]
+    assert sorted(P.CONTRACTS) == ["dinov2_224", "full128"]
     assert P.preprocessor("full128") is P.full128
     assert P.input_size("full128") == 128
+    assert P.preprocessor("dinov2_224") is P.dinov2_224
+    assert P.input_size("dinov2_224") == 224
+    assert P.is_unit_range_preprocess(P.dinov2_224) is True
+    assert P.is_unit_range_preprocess(P.full128) is False
     with pytest.raises(ValueError, match="unknown preprocessing contract"):
         P.preprocessor("nope")
     with pytest.raises(ValueError, match="unknown preprocessing contract"):
         P.input_size("nope")
+
+
+def test_dinov2_224_scales_to_unit_range_in_float32():
+    crop = np.zeros((10, 12, 3), dtype=np.uint8)
+    crop[:, :, 0] = 255
+    crop[:, :, 1] = 128
+    crop[:, :, 2] = 0
+    tensor = P.dinov2_224(crop)
+    assert tensor.shape == (3, 224, 224) and tensor.dtype == np.float32 and tensor.flags.c_contiguous
+    assert np.all(tensor[0] == np.float32(1.0))
+    assert np.all(tensor[1] == np.float32(128.0) / np.float32(255.0))
+    assert np.all(tensor[2] == np.float32(0.0))

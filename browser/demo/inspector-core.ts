@@ -416,11 +416,12 @@ export function reconstructModelInputRgba(
   const upright = toContractTensor(raw.rgba, raw.width, raw.height, contract);
   const tensor = rotateTensor90(upright, orientation, size);
   const plane = size * size;
+  const unitRange = contract.range === "01";
   for (let i = 0; i < plane; i++) {
-    // `full128` normalizes to `(v / 255 - 0.5) / 0.5 = v / 127.5 - 1`, so inverse is `(t * 0.5 + 0.5) * 255`.
-    const r = Math.max(0, Math.min(255, Math.round((tensor[i]! * 0.5 + 0.5) * 255)));
-    const g = Math.max(0, Math.min(255, Math.round((tensor[plane + i]! * 0.5 + 0.5) * 255)));
-    const b = Math.max(0, Math.min(255, Math.round((tensor[2 * plane + i]! * 0.5 + 0.5) * 255)));
+    // `dinov2_224` scales to `[0, 1]`; `full128` normalizes to `[-1, 1]` (`(v / 255 - 0.5) / 0.5`).
+    const r = Math.max(0, Math.min(255, Math.round((unitRange ? tensor[i]! : tensor[i]! * 0.5 + 0.5) * 255)));
+    const g = Math.max(0, Math.min(255, Math.round((unitRange ? tensor[plane + i]! : tensor[plane + i]! * 0.5 + 0.5) * 255)));
+    const b = Math.max(0, Math.min(255, Math.round((unitRange ? tensor[2 * plane + i]! : tensor[2 * plane + i]! * 0.5 + 0.5) * 255)));
     const p = i * 4;
     out[p] = r;
     out[p + 1] = g;

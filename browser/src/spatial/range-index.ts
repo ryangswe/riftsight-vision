@@ -14,6 +14,7 @@ import {
   type SpatialBits,
   type SpatialCardStore,
   type SpatialHeader,
+  type SpatialScale,
 } from "./index.js";
 
 const DEFAULT_INITIAL_PROBE_BYTES = 65_536;
@@ -84,6 +85,8 @@ function coalesceSpans(index: Pick<SpatialHeader, "payloadOffset" | "stride" | "
 
 export class LazyRangeSpatialIndex implements SpatialCardStore {
   readonly header: Readonly<Record<string, unknown>>;
+  readonly formatVersion: 1 | 2;
+  readonly scales: readonly SpatialScale[];
   readonly cardIds: readonly string[];
   readonly gridH: number;
   readonly gridW: number;
@@ -125,6 +128,8 @@ export class LazyRangeSpatialIndex implements SpatialCardStore {
   ) {
     this.url = url;
     this.header = meta.header;
+    this.formatVersion = meta.formatVersion;
+    this.scales = meta.scales;
     this.cardIds = meta.cardIds;
     this.gridH = meta.gridH;
     this.gridW = meta.gridW;

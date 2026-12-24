@@ -130,3 +130,26 @@ def test_convert_release_fp16_verifies_and_compresses_weights(setup, release, tm
     code, after, err = run(capsys, str(setup.image), "--release", str(out / "release.json"))
     assert code == 0, err
     assert any(box.get("name") for frame in after for box in frame["boxes"])
+
+
+def test_convert_release_int8w_verifies_and_compresses_weights(setup, release, tmp_path, capsys):  # noqa: F811
+    import onnx
+
+    out = tmp_path / "int8w"
+    assert cli.main(["convert-release", str(release / "release.json"), "--out", str(out), "--weights", "int8w"]) == 0
+    printed = capsys.readouterr().out
+    doc = R.verify_release(out / "release.json")
+    assert doc["id"] == R.release_id(doc) and f"-> release {doc['id']}" in printed
+    assert doc["detector"]["weights"] == "int8w"
+    assert doc["recognizer"]["weights"] == "int8w"
+    for name in ("detector.onnx", "recognizer.onnx"):
+        model = onnx.load(str(out / name))
+        onnx.checker.check_model(model)
+        assert (out / name).stat().st_size <= (release / name).stat().st_size
+    code, after, err = run(capsys, str(setup.image), "--release", str(out / "release.json"))
+    assert code == 0, err
+    assert any(box.get("name") for frame in after for box in frame["boxes"])
+
+    # Combining --fp16 and --weights fails cleanly.
+    assert cli.main(["convert-release", str(release / "release.json"), "--out", str(tmp_path / "bad"), "--fp16", "--weights", "int8w"]) == 1
+    assert "not both" in capsys.readouterr().err

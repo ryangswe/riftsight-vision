@@ -8,7 +8,7 @@ import { Embedder } from "./embedder.js";
 import { configureOrt, ortWebVersion, type SessionSetup, takeSessionFailures } from "./ort.js";
 import type { Cv } from "./geometric/features.js";
 import { type GeometricStage, openGeometricStage, type StageIndex, type StageVoter, voteIdentities } from "./geometric/stage.js";
-import { isSpatialIndex, parseSpatialIndex, spatialBankMismatch, type SpatialCardStore } from "./spatial/index.js";
+import { isSpatialIndex, parseSpatialIndex, spatialBankMismatch, type SpatialCardStore, spatialShapeMismatch } from "./spatial/index.js";
 import { LazyRangeSpatialIndex } from "./spatial/range-index.js";
 import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
 import { readResponseBytes } from "./response-bytes.js";
@@ -336,8 +336,9 @@ export async function loadSpatial(
       const parsed = parseSpatialIndex(bytes);
       const mismatch = spatialBankMismatch(parsed, loaded.stageInputs.bankSha256, loaded.stageInputs.bankIds);
       if (mismatch) throw new Error(mismatch);
-      if (shape && (shape[0] !== parsed.channels || shape[1] !== parsed.gridH || shape[2] !== parsed.gridW)) {
-        throw new Error(`spatial index shape [${parsed.channels}, ${parsed.gridH}, ${parsed.gridW}] != recognizer [${shape.join(", ")}]`);
+      if (shape) {
+        const shapeProblem = spatialShapeMismatch(parsed, shape);
+        if (shapeProblem) throw new Error(shapeProblem);
       }
       return { stage: new SpatialStage(parsed, config), bytes: bytes.byteLength, mode: "eager" };
     }
@@ -395,8 +396,9 @@ export async function loadSpatial(
     bytes = buf.byteLength;
   }
 
-  if (shape && (shape[0] !== store.channels || shape[1] !== store.gridH || shape[2] !== store.gridW)) {
-    throw new Error(`spatial index shape [${store.channels}, ${store.gridH}, ${store.gridW}] != recognizer [${shape.join(", ")}]`);
+  if (shape) {
+    const shapeProblem = spatialShapeMismatch(store, shape);
+    if (shapeProblem) throw new Error(shapeProblem);
   }
   return { stage: new SpatialStage(store, config), bytes, mode };
 }

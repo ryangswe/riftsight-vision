@@ -130,7 +130,7 @@ RELEASE_SCHEMA_VERSION = 1
 RELEASE_KIND = "vision-release"
 
 DETECTOR_ARMS = ("yolox",)
-WEIGHT_FORMATS = ("fp32", "fp16w")
+WEIGHT_FORMATS = ("fp32", "fp16w", "int8w")
 IDENTITY_LEVELS = IDENTITY_RULES
 IDENTITY_LEVEL = IDENTITY_NAME  # the level of a release whose catalog states no rule
 IDENTITY_DISPLAYS = ("best-printing", "representative")
@@ -797,6 +797,11 @@ def compose_release(
         "inputName": rec_model.input_name,
         "outputName": rec_model.output_name,
     }
+    bank_pre = bank_doc.get("preprocessing")
+    if isinstance(bank_pre, Mapping) and bank_pre.get("id") in PREPROCESSING and dict(bank_pre) == PREPROCESSING[bank_pre["id"]]:
+        rec_block["preprocessing"] = dict(bank_pre)
+    elif isinstance(bank_pre, str) and bank_pre in PREPROCESSING:
+        rec_block["preprocessing"] = preprocessing_descriptor(bank_pre)
     rec_block = _merge({**defaults["recognizer"], **rec_block}, settings.get("recognizer", {}))
     rec_version = recognizer_version or rec_block.pop("version", None) or bank_doc.get("model")
     rec_block.pop("version", None)

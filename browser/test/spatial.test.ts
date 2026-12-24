@@ -19,7 +19,9 @@ import {
   normalizeSpatialChw,
   parseSpatialHeader,
   parseSpatialIndex,
+  poolSpatialCells,
   SPATIAL_FORMAT_VERSION,
+  SPATIAL_FORMAT_VERSION_V2,
   SPATIAL_KIND,
   SPATIAL_MAGIC_PREFIX,
   spatialCardByteRange,
@@ -548,5 +550,160 @@ describe("LazyRangeSpatialIndex, loadSpatial, worker-host, and SessionCore/host-
     ).rejects.toThrow(/no spatial stage/);
     expect(SPATIAL_OPTIONS).toEqual({ spatialLoad: "pointer" });
     expect(FOCUS_ONLY_OPTIONS).toEqual({ focusOnly: true, tracks: false, tileMadThreshold: 4 });
+  });
+});
+
+/** Build a valid multi-scale `CVSPAT\0\x02` buffer (`4x4@2b + 8x8@1b`) from `[N, C, 16, 16]` maps. */
+function buildSpatialBinV2(cardIds: string[], features16: Float32Array[], channels: number): Uint8Array {
+  const norm16 = features16.map((f) => normalizeSpatialChw(f, channels, 16, 16));
+  const c4 = norm16.map((n) => poolSpatialCells(n, 16, 16, 4, 4, channels));
+  const c8 = norm16.map((n) => poolSpatialCells(n, 16, 16, 8, 8, channels));
+  const stride4 = (16 * channels) / 4;
+  const stride8 = (64 * channels) / 8;
+  const cardStride = stride4 + stride8;
+  const payload = new Uint8Array(cardIds.length * cardStride);
+
+  for (let i = 0; i < cardIds.length; i++) {
+    let dst = i * cardStride;
+    // Scale 0: 4x4 @ 2-bit (threshold = 0.05)
+    const cells4 = c4[i]!;
+    for (let p = 0; p < 16; p++) {
+      const base = p * channels;
+      for (let b = 0; b < channels; b += 4) {
+        let packed = 0;
+        for (let k = 0; k < 4; k++) {
+          const v = cells4[base + b + k]!;
+          const code = v >= 0.05 ? 3 : v >= 0 ? 2 : v >= -0.05 ? 1 : 0;
+          packed |= code << (k * 2);
+        }
+        payload[dst++] = packed;
+      }
+    }
+    // Scale 1: 8x8 @ 1-bit (median = 0)
+    const cells8 = c8[i]!;
+    for (let p = 0; p < 64; p++) {
+      const base = p * channels;
+      for (let b = 0; b < channels; b += 8) {
+        let byte = 0;
+        for (let k = 0; k < 8; k++) {
+          if (cells8[base + b + k]! > 0) byte |= 1 << (7 - k);
+        }
+        payload[dst++] = byte;
+      }
+    }
+  }
+
+  const headerObj = {
+    kind: SPATIAL_KIND,
+    version: SPATIAL_FORMAT_VERSION_V2,
+    scales: [
+      { grid: [4, 4], channels, bits: 2, threshold: 0.05, weight: 0.5 },
+      { grid: [8, 8], channels, bits: 1, threshold: 0.05, weight: 0.5, channelMedian: new Array<number>(channels).fill(0) },
+    ],
+    layer: "patch_tokens",
+    model: "univ-occ-v2",
+    preprocessing: "dinov2_224",
+    cardCount: cardIds.length,
+    cardIds,
+  };
+  const headerBytes = new TextEncoder().encode(JSON.stringify(headerObj));
+  const out = new Uint8Array(12 + headerBytes.byteLength + payload.byteLength);
+  for (let i = 0; i < SPATIAL_MAGIC_PREFIX.length; i++) out[i] = SPATIAL_MAGIC_PREFIX.charCodeAt(i);
+  out[7] = SPATIAL_FORMAT_VERSION_V2;
+  new DataView(out.buffer).setUint32(8, headerBytes.byteLength, true);
+  out.set(headerBytes, 12);
+  out.set(payload, 12 + headerBytes.byteLength);
+  return out;
+}
+
+describe("spatial.bin format v2 (multi-scale CVSPAT\\0\\x02)", () => {
+  it("parses multi-scale header/payload, rescues 50% occluded queries via visibilityMask, and Range-fetches in 1 slice per card", async () => {
+    const channels = 32;
+    // Pad with 15 filler cards first so the total file > 4 KiB initial Range probe and target cards live past byte 4096.
+    const fillerIds = Array.from({ length: 15 }, (_, i) => `FILL-${i}`);
+    const targetIds = ["TRUE", "RIVAL", "D1", "D2", "D3"];
+    const ids = [...fillerIds, ...targetIds];
+    const feats16 = ids.map((_, i) => makeFeatureMap(500 + i * 91, channels, 16, 16));
+    const bin = buildSpatialBinV2(ids, feats16, channels);
+
+    const idx = parseSpatialIndex(bin);
+    expect(idx.formatVersion).toBe(2);
+    expect(idx.scales.length).toBe(2);
+    expect(idx.scales[0]!.offset).toBe(0);
+    expect(idx.scales[1]!.offset).toBe(idx.scales[0]!.stride);
+    expect(idx.stride).toBe(idx.scales[0]!.stride + idx.scales[1]!.stride);
+
+    // Query: TRUE (index 15) on top 6 rows (37.5%), RIVAL (index 16) occluding bottom 10 rows (62.5%).
+    const query = feats16[16]!.slice();
+    for (let c = 0; c < channels; c++) {
+      for (let r = 0; r < 6; r++) {
+        for (let col = 0; col < 16; col++) {
+          const off = c * 256 + r * 16 + col;
+          query[off] = feats16[15]![off]!;
+        }
+      }
+    }
+    const visMask = new Float32Array(256);
+    for (let r = 0; r < 6; r++) for (let col = 0; col < 16; col++) visMask[r * 16 + col] = 1;
+
+    const stage = new SpatialStage(idx, { ...DEFAULT_SPATIAL_CONFIG, embeddingTopK: 5, reorder: true, minEvidence: 0.01, fullEvidence: 0.5 });
+    const ranked = targetIds.map((cardId) => ({ cardId, cosine: 0.5 }));
+    const res = stage.verifyFeatures(query, ranked, 0, 16, 16, visMask);
+    const byId = new Map(res.candidates.map((c) => [c.cardId, c]));
+    expect(byId.get("TRUE")!.evidence).toBeGreaterThan(byId.get("RIVAL")!.evidence + 0.1);
+    expect(byId.get("TRUE")!.fused).toBeGreaterThan(byId.get("RIVAL")!.fused);
+
+    // LazyRangeSpatialIndex opens CVSPAT v2 in range mode and fetches all 5 target cards' multi-scale slices in 1 HTTP 206 Range request.
+    let rangeCount = 0;
+    const fetchFn = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const rangeHeader = (init?.headers as Record<string, string> | undefined)?.Range;
+      const m = /^bytes=(\d+)-(\d+)$/.exec(rangeHeader ?? "");
+      if (!m) return new Response(bin.slice(), { status: 200 });
+      rangeCount += 1;
+      const start = Number.parseInt(m[1]!, 10);
+      const end = Math.min(bin.byteLength - 1, Number.parseInt(m[2]!, 10));
+      return new Response(bin.slice(start, end + 1), {
+        status: 206,
+        headers: { "Content-Range": `bytes ${start}-${end}/${bin.byteLength}` },
+      });
+    }) as typeof fetch;
+
+    const lazy = await LazyRangeSpatialIndex.open("https://example.test/spatial_v2.bin", {
+      fetchFn,
+      initialProbeBytes: 4096,
+    });
+    expect(lazy.formatVersion).toBe(2);
+    expect(lazy.mode).toBe("range");
+    expect(lazy.scales.length).toBe(2);
+    const beforeCardFetch = rangeCount;
+    const lazyStage = new SpatialStage(lazy, { ...DEFAULT_SPATIAL_CONFIG, embeddingTopK: 5, reorder: true, minEvidence: 0.01, fullEvidence: 0.5 });
+    const lazyRes = await lazyStage.verifyFeaturesAsync(query, ranked, 0, 16, 16, visMask);
+    // All 5 contiguous target cards coalesce into 1 HTTP 206 Range request!
+    expect(rangeCount - beforeCardFetch).toBe(1);
+    expect(lazyRes.candidates.map((c) => c.evidence)).toEqual(res.candidates.map((c) => c.evidence));
+
+    // loadSpatial accepts a 16x16 recognizer output against a 4x4+8x8 CVSPAT v2 index (lazy & eager),
+    // and rejects a non-divisible recognizer grid (15x15).
+    const makeLoaded = (spatialShape: readonly [number, number, number]) =>
+      ({
+        stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, spatialShape },
+      }) as unknown as LoadedRelease;
+    const loadedLazy = await loadSpatial(makeLoaded([channels, 16, 16]), "https://example.test/spatial_v2.bin", {
+      fetchFn,
+      lazy: true,
+    });
+    expect(loadedLazy.stage.index.formatVersion).toBe(2);
+    const loadedEager = await loadSpatial(makeLoaded([channels, 16, 16]), "https://example.test/spatial_v2.bin", {
+      fetchFn,
+      lazy: false,
+    });
+    expect(loadedEager.mode).toBe("eager");
+    expect(loadedEager.stage.index.formatVersion).toBe(2);
+    await expect(
+      loadSpatial(makeLoaded([channels, 15, 15]), "https://example.test/spatial_v2.bin", { fetchFn, lazy: false }),
+    ).rejects.toThrow(/incompatible with recognizer \[32, 15, 15\]/);
+    await expect(
+      loadSpatial(makeLoaded([channels, 15, 15]), "https://example.test/spatial_v2.bin", { fetchFn, lazy: true }),
+    ).rejects.toThrow(/incompatible with recognizer \[32, 15, 15\]/);
   });
 });

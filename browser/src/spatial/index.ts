@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Compact binary spatial-patch index (`spatial.bin`: `CVSPAT\0\x01`).
+// Compact binary spatial-patch index (`spatial.bin`: `CVSPAT\0\x01` and multi-scale `CVSPAT\0\x02`).
 // In Python: cardvision/spatial/index.py, whose layout and quantization match bit for bit.
 
 export const SPATIAL_MAGIC_PREFIX = "CVSPAT\0";
 export const SPATIAL_FORMAT_VERSION = 1;
+export const SPATIAL_FORMAT_VERSION_V2 = 2;
 export const SPATIAL_KIND = "spatial-index";
 export const DEFAULT_Q2_THRESHOLD = 0.14;
 
@@ -11,8 +12,24 @@ const Q2_LEVELS = new Float32Array([-3, -1, 1, 3]);
 
 export type SpatialBits = 1 | 2 | 8;
 
+export interface SpatialScale {
+  readonly gridH: number;
+  readonly gridW: number;
+  readonly channels: number;
+  readonly bits: SpatialBits;
+  readonly threshold: number;
+  readonly weight: number;
+  readonly channelMedian: Float32Array | null;
+  /** Byte offset of this scale inside one card's contiguous payload record. */
+  readonly offset: number;
+  /** Byte size of this scale for one card. */
+  readonly stride: number;
+}
+
 export interface SpatialHeader {
   readonly header: Readonly<Record<string, unknown>>;
+  readonly formatVersion: 1 | 2;
+  readonly scales: readonly SpatialScale[];
   readonly cardIds: readonly string[];
   readonly gridH: number;
   readonly gridW: number;
@@ -71,6 +88,29 @@ export function spatialBankMismatch(
   return null;
 }
 
+/** Whether a spatial index header is compatible with a recognizer's `[C, H, W]` spatial output.
+ *  - v1 (`CVSPAT\0\x01`): requires exact `[C, H, W]` equality.
+ *  - v2 (`CVSPAT\0\x02`): every scale must match `C` and evenly divide `[H, W]` (matching `poolSpatialCells`).
+ *  Returns a human-readable mismatch reason, or null when compatible. */
+export function spatialShapeMismatch(
+  header: Pick<SpatialHeader, "formatVersion" | "scales" | "channels" | "gridH" | "gridW">,
+  shape: readonly [number, number, number],
+): string | null {
+  const [c, h, w] = shape;
+  if (header.formatVersion === SPATIAL_FORMAT_VERSION) {
+    if (c !== header.channels || h !== header.gridH || w !== header.gridW) {
+      return `spatial index shape [${header.channels}, ${header.gridH}, ${header.gridW}] != recognizer [${shape.join(", ")}]`;
+    }
+    return null;
+  }
+  for (const sc of header.scales) {
+    if (sc.channels !== c || h < sc.gridH || w < sc.gridW || h % sc.gridH !== 0 || w % sc.gridW !== 0) {
+      return `spatial index scale [${sc.channels}, ${sc.gridH}, ${sc.gridW}] is incompatible with recognizer [${shape.join(", ")}]`;
+    }
+  }
+  return null;
+}
+
 /** Whether `bytes` begins with the `CVSPAT\0` spatial-index magic. */
 export function isSpatialIndex(bytes: Uint8Array): boolean {
   if (bytes.byteLength < SPATIAL_MAGIC_PREFIX.length) return false;
@@ -121,6 +161,48 @@ export function normalizeSpatialChw(
     }
     const inv = 1 / Math.max(Math.sqrt(sumSq), 1e-8);
     for (let c = 0; c < channels; c++) out[base + c] = out[base + c]! * inv;
+  }
+  return out;
+}
+
+/** Average-pool L2-normalized `[srcH*srcW, channels]` cells to `[dstH*dstW, channels]` unit cells.
+ *  Matches Python `cardvision.spatial.index.pool_spatial_cells`. */
+export function poolSpatialCells(
+  cells: Float32Array,
+  srcH: number,
+  srcW: number,
+  dstH: number,
+  dstW: number,
+  channels: number,
+): Float32Array {
+  if (srcH === dstH && srcW === dstW) return cells;
+  if (dstH <= 0 || dstW <= 0 || srcH % dstH !== 0 || srcW % dstW !== 0) {
+    throw new Error(`cannot pool spatial grid ${srcH}x${srcW} evenly to ${dstH}x${dstW}`);
+  }
+  const stepH = srcH / dstH;
+  const stepW = srcW / dstW;
+  const invCount = 1 / (stepH * stepW);
+  const out = new Float32Array(dstH * dstW * channels);
+  for (let dr = 0; dr < dstH; dr++) {
+    for (let dc = 0; dc < dstW; dc++) {
+      const dstBase = (dr * dstW + dc) * channels;
+      for (let sr = dr * stepH; sr < (dr + 1) * stepH; sr++) {
+        for (let sc = dc * stepW; sc < (dc + 1) * stepW; sc++) {
+          const srcBase = (sr * srcW + sc) * channels;
+          for (let c = 0; c < channels; c++) {
+            out[dstBase + c] = Math.fround(out[dstBase + c]! + cells[srcBase + c]!);
+          }
+        }
+      }
+      let sumSq = 0;
+      for (let c = 0; c < channels; c++) {
+        const v = Math.fround(out[dstBase + c]! * invCount);
+        out[dstBase + c] = v;
+        sumSq += v * v;
+      }
+      const inv = 1 / Math.max(Math.sqrt(sumSq), 1e-8);
+      for (let c = 0; c < channels; c++) out[dstBase + c] = out[dstBase + c]! * inv;
+    }
   }
   return out;
 }
@@ -196,14 +278,49 @@ export function decodeSpatialCard(
   return out;
 }
 
-/** Parse and validate only the prefix + UTF-8 JSON header of a `spatial.bin` buffer.
+function parseScaleEntry(raw: unknown, offset: number): SpatialScale {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("spatial index v2 scale entry must be an object");
+  }
+  const obj = raw as Record<string, unknown>;
+  const bits = obj.bits;
+  if (bits !== 1 && bits !== 2 && bits !== 8) {
+    throw new Error(`spatial index scale bits must be 1, 2, or 8, got ${String(bits)}`);
+  }
+  const grid = obj.grid;
+  if (!Array.isArray(grid) || grid.length !== 2 || !grid.every((v) => typeof v === "number" && Number.isInteger(v) && v > 0)) {
+    throw new Error("spatial index scale grid must be [height, width] positive integers");
+  }
+  const gridH = grid[0] as number;
+  const gridW = grid[1] as number;
+  const channels = obj.channels;
+  if (typeof channels !== "number" || !Number.isInteger(channels) || channels <= 0) {
+    throw new Error("spatial index scale channels must be a positive integer");
+  }
+  const weight = obj.weight === undefined ? 1 : obj.weight;
+  if (typeof weight !== "number" || !Number.isFinite(weight) || weight <= 0) {
+    throw new Error(`spatial index scale weight must be a positive finite number, got ${String(weight)}`);
+  }
+  let channelMedian: Float32Array | null = null;
+  if (obj.channelMedian !== undefined && obj.channelMedian !== null) {
+    if (!Array.isArray(obj.channelMedian) || obj.channelMedian.length !== channels) {
+      throw new Error(`spatial index scale channelMedian must have length ${channels}`);
+    }
+    channelMedian = Float32Array.from(obj.channelMedian as number[]);
+  }
+  const threshold = typeof obj.threshold === "number" && Number.isFinite(obj.threshold) ? obj.threshold : DEFAULT_Q2_THRESHOLD;
+  const stride = spatialBytesPerCard(gridH, gridW, channels, bits);
+  return { gridH, gridW, channels, bits, threshold, weight, channelMedian, offset, stride };
+}
+
+/** Parse and validate only the prefix + UTF-8 JSON header of a `spatial.bin` buffer (v1 or v2).
  *  Allows HTTP 206 Range readers to inspect metadata and byte ranges without downloading payloads. */
 export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
   if (!isSpatialIndex(bytes)) throw new Error("not a spatial index: missing CVSPAT magic");
   if (bytes.byteLength < 12) throw new Error("spatial index truncated before header length");
   const version = bytes[SPATIAL_MAGIC_PREFIX.length]!;
-  if (version !== SPATIAL_FORMAT_VERSION) {
-    throw new Error(`unsupported spatial index format version ${version} (expected ${SPATIAL_FORMAT_VERSION})`);
+  if (version !== SPATIAL_FORMAT_VERSION && version !== SPATIAL_FORMAT_VERSION_V2) {
+    throw new Error(`unsupported spatial index format version ${version} (expected ${SPATIAL_FORMAT_VERSION} or ${SPATIAL_FORMAT_VERSION_V2})`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const headerLen = view.getUint32(8, true);
@@ -218,31 +335,12 @@ export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
     throw new Error(`spatial index header is not valid UTF-8 JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
   if (header.kind !== SPATIAL_KIND) throw new Error(`spatial index kind must be "${SPATIAL_KIND}"`);
-  const bits = header.bits;
-  if (bits !== 1 && bits !== 2 && bits !== 8) throw new Error(`spatial index bits must be 1, 2, or 8, got ${String(bits)}`);
-  const grid = header.grid;
-  if (!Array.isArray(grid) || grid.length !== 2 || !grid.every((v) => typeof v === "number" && Number.isInteger(v) && v > 0)) {
-    throw new Error("spatial index grid must be [height, width] positive integers");
-  }
-  const gridH = grid[0] as number;
-  const gridW = grid[1] as number;
-  const channels = header.channels;
-  if (typeof channels !== "number" || !Number.isInteger(channels) || channels <= 0) {
-    throw new Error("spatial index channels must be a positive integer");
-  }
   const cardIds = header.cardIds;
   if (!Array.isArray(cardIds) || !cardIds.every((c) => typeof c === "string")) {
     throw new Error("spatial index cardIds must be a list of strings");
   }
   if (header.cardCount !== cardIds.length) {
     throw new Error(`spatial index cardCount ${String(header.cardCount)} != ${cardIds.length} cardIds`);
-  }
-  let channelMedian: Float32Array | null = null;
-  if (header.channelMedian !== undefined && header.channelMedian !== null) {
-    if (!Array.isArray(header.channelMedian) || header.channelMedian.length !== channels) {
-      throw new Error(`spatial index channelMedian must have length ${channels}`);
-    }
-    channelMedian = Float32Array.from(header.channelMedian as number[]);
   }
   const artVersions = new Map<string, string>();
   if (header.artVs !== undefined) {
@@ -254,19 +352,59 @@ export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
       if (typeof av === "string") artVersions.set(cardIds[i] as string, av);
     }
   }
-  const stride = spatialBytesPerCard(gridH, gridW, channels, bits);
+
+  const scales: SpatialScale[] = [];
+  if (version === SPATIAL_FORMAT_VERSION) {
+    const bits = header.bits;
+    if (bits !== 1 && bits !== 2 && bits !== 8) throw new Error(`spatial index bits must be 1, 2, or 8, got ${String(bits)}`);
+    const grid = header.grid;
+    if (!Array.isArray(grid) || grid.length !== 2 || !grid.every((v) => typeof v === "number" && Number.isInteger(v) && v > 0)) {
+      throw new Error("spatial index grid must be [height, width] positive integers");
+    }
+    const gridH = grid[0] as number;
+    const gridW = grid[1] as number;
+    const channels = header.channels;
+    if (typeof channels !== "number" || !Number.isInteger(channels) || channels <= 0) {
+      throw new Error("spatial index channels must be a positive integer");
+    }
+    let channelMedian: Float32Array | null = null;
+    if (header.channelMedian !== undefined && header.channelMedian !== null) {
+      if (!Array.isArray(header.channelMedian) || header.channelMedian.length !== channels) {
+        throw new Error(`spatial index channelMedian must have length ${channels}`);
+      }
+      channelMedian = Float32Array.from(header.channelMedian as number[]);
+    }
+    const threshold = typeof header.threshold === "number" && Number.isFinite(header.threshold) ? header.threshold : DEFAULT_Q2_THRESHOLD;
+    const strideS = spatialBytesPerCard(gridH, gridW, channels, bits);
+    scales.push({ gridH, gridW, channels, bits, threshold, weight: 1, channelMedian, offset: 0, stride: strideS });
+  } else {
+    const rawScales = header.scales;
+    if (!Array.isArray(rawScales) || rawScales.length === 0) {
+      throw new Error("spatial index v2 header needs a non-empty scales array");
+    }
+    let off = 0;
+    for (const rawSc of rawScales) {
+      const sc = parseScaleEntry(rawSc, off);
+      scales.push(sc);
+      off += sc.stride;
+    }
+  }
+
+  const stride = scales.reduce((sum, sc) => sum + sc.stride, 0);
   const totalBytes = payloadOffset + cardIds.length * stride;
-  const threshold = typeof header.threshold === "number" && Number.isFinite(header.threshold) ? header.threshold : DEFAULT_Q2_THRESHOLD;
   const bankSha256 = typeof header.bankSha256 === "string" ? header.bankSha256 : null;
+  const primary = scales[scales.length - 1]!;
   return {
     header,
+    formatVersion: version,
+    scales,
     cardIds: cardIds as string[],
-    gridH,
-    gridW,
-    channels,
-    bits,
-    threshold,
-    channelMedian,
+    gridH: primary.gridH,
+    gridW: primary.gridW,
+    channels: primary.channels,
+    bits: primary.bits,
+    threshold: primary.threshold,
+    channelMedian: primary.channelMedian,
     stride,
     payloadOffset,
     totalBytes,

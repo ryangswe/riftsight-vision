@@ -70,7 +70,7 @@ from cardvision.bank.documents import canonical_bytes, read_json, sha256_hex
 from cardvision.core import bank_binary
 from cardvision.core.bank import IdentityGroups, decode_bank, encode_bank, groups_by_name
 from cardvision.core.catalog import IDENTITY_NAME
-from cardvision.core.preprocess import POOL_V1, POOL_V2, box_average, full128, rot4
+from cardvision.core.preprocess import POOL_V1, POOL_V2, box_average, dinov2_224, full128, rot4
 from cardvision.data.dhash import SAME_FRAME_MAX_HAMMING, dhash, hamming
 from cardvision.data.extract import FINGERPRINT_WINDOW_SECONDS
 from cardvision.detect.decode import decode
@@ -152,11 +152,14 @@ def section_preprocess() -> dict:
         x0, y0, x1, y1 = crop_edges(box, 333, 251)
         crop = crop_truncated(rgb, box)
         tensor = full128(crop)
+        tensor_dino = dinov2_224(crop)
         crops.append({
             "box": list(box),
             "edges": [x0, y0, x1, y1],
             "tensorSha256": sha(tensor),
             "rot4Sha256": [sha(look) for look in rot4(tensor)],
+            "dinov2TensorSha256": sha(tensor_dino),
+            "dinov2Rot4Sha256": [sha(look) for look in rot4(tensor_dino)],
         })
     small = []
     for seed, width, height in [(1101, 1, 1), (1102, 5, 3), (1103, 127, 129), (1104, 42, 300), (1105, 96, 96), (1106, 255, 64)]:
@@ -164,6 +167,7 @@ def section_preprocess() -> dict:
         small.append({
             "seed": seed, "width": width, "height": height,
             "tensorSha256": sha(full128(image)),
+            "dinov2TensorSha256": sha(dinov2_224(image)),
             "poolV1Sha256": sha(box_average(image, 16, 12, POOL_V1)),
             "poolV2Sha256": sha(box_average(image, 16, 12, POOL_V2)),
         })

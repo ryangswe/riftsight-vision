@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compact binary spatial-patch index (``spatial.bin``): ``CVSPAT\\0\\x01``.
+"""Compact binary spatial-patch index (``spatial.bin``): ``CVSPAT\\0\\x01`` and ``CVSPAT\\0\\x02``.
 
 Layout, format version 1 (mirroring ``cardvision.core.bank_binary``)::
 
@@ -8,11 +8,14 @@ Layout, format version 1 (mirroring ``cardvision.core.bank_binary``)::
     next H bytes UTF-8 JSON header object
     the rest     cardCount fixed-size card payloads, in ``cardIds`` order
 
-Each card payload holds ``H * W`` spatial cells of ``C`` channels quantized to ``bits`` bits per
-channel (default ``bits=2``, symmetric 4-level ``{-3, -1, +1, +3}`` at ``threshold=0.14``: 768 bytes
-per card for ``8x8x48`` = 1.12 MiB for 1,534 cards; ``bits=1`` is 384 bytes/card; ``bits=8`` is
-3,072 bytes/card). Because every card has a fixed byte stride, remote clients can either download
-the compact file whole or HTTP Range-fetch individual candidate cards at ``payload_start + i * stride``.
+Layout, format version 2 (``CVSPAT\\0\\x02`` — multi-scale contiguous per-card stride)::
+
+    bytes 0-7    magic: ASCII "CVSPAT", 0x00, format version 0x02
+    bytes 8-11   H, unsigned 32-bit little-endian integer
+    next H bytes UTF-8 JSON header object with ``scales`` array
+    the rest     cardCount contiguous fixed-stride card records; card ``i`` holds
+                 ``scale_0[i] || scale_1[i] || ...`` so one HTTP 206 Range fetch retrieves
+                 all scales of a candidate card.
 """
 
 from __future__ import annotations
@@ -31,17 +34,121 @@ from cardvision.core.bank_binary import read_bank_file
 from cardvision.core.catalog import Catalog
 from cardvision.core.onnx import DEFAULT_PROVIDERS, create_session
 from cardvision.core.preprocess import FULL128, preprocessor
-from cardvision.spatial.model import SPATIAL_OUTPUT
+from cardvision.spatial.model import SPATIAL_OUTPUT, resolve_spatial_output
 
 MAGIC_PREFIX = b"CVSPAT\x00"
 FORMAT_VERSION = 1
+FORMAT_VERSION_V2 = 2
+SUPPORTED_FORMAT_VERSIONS = (FORMAT_VERSION, FORMAT_VERSION_V2)
 MAGIC = MAGIC_PREFIX + bytes([FORMAT_VERSION])
+MAGIC_V2 = MAGIC_PREFIX + bytes([FORMAT_VERSION_V2])
 SPATIAL_KIND = "spatial-index"
 SUPPORTED_BITS = (1, 2, 8)
 DEFAULT_BITS = 2
 DEFAULT_Q2_THRESHOLD = 0.14
+DEFAULT_DINOV2_Q2_THRESHOLD = 0.05
 _HEADER_LENGTH = struct.Struct("<I")
 _Q2_LEVELS = np.array([-3.0, -1.0, 1.0, 3.0], dtype=np.float32)
+
+
+@dataclass(frozen=True)
+class SpatialScaleSpec:
+    """Configuration of one scale inside a ``CVSPAT\\0\\x02`` multi-scale spatial index."""
+
+    grid_h: int
+    grid_w: int
+    bits: int = DEFAULT_BITS
+    threshold: float = DEFAULT_Q2_THRESHOLD
+    weight: float = 1.0
+
+
+@dataclass(frozen=True)
+class SpatialScale:
+    """Decoded metadata and per-card byte slice for one scale of a ``SpatialIndex``."""
+
+    grid_h: int
+    grid_w: int
+    channels: int
+    bits: int
+    threshold: float
+    weight: float
+    channel_median: np.ndarray | None
+    offset: int
+    stride: int
+
+
+# Empirically measured multi-scale presets for ViT / DINOv2-Small (384-d patch tokens):
+#   dinov2:         4x4 @ 2b + 8x8 @ 1b  (4,608 B/card; 6.6 MB / 1,432 cards; 69 KB / 15-cand Range)
+#   dinov2-hq:      4x4 @ 2b + 16x16 @ 1b (13,824 B/card; 19.8 MB / 1,432 cards; 207 KB / 15-cand Range)
+#   dinov2-compact: 8x8 @ 1b              (3,072 B/card; 4.4 MB / 1,432 cards; 46 KB / 15-cand Range)
+SPATIAL_PRESETS: dict[str, tuple[SpatialScaleSpec, ...]] = {
+    "dinov2": (
+        SpatialScaleSpec(4, 4, bits=2, threshold=DEFAULT_DINOV2_Q2_THRESHOLD, weight=0.5),
+        SpatialScaleSpec(8, 8, bits=1, threshold=DEFAULT_DINOV2_Q2_THRESHOLD, weight=0.5),
+    ),
+    "dinov2-hq": (
+        SpatialScaleSpec(4, 4, bits=2, threshold=DEFAULT_DINOV2_Q2_THRESHOLD, weight=0.5),
+        SpatialScaleSpec(16, 16, bits=1, threshold=DEFAULT_DINOV2_Q2_THRESHOLD, weight=0.5),
+    ),
+    "dinov2-compact": (
+        SpatialScaleSpec(8, 8, bits=1, threshold=DEFAULT_DINOV2_Q2_THRESHOLD, weight=1.0),
+    ),
+}
+
+
+def parse_scales_spec(spec: str) -> tuple[SpatialScaleSpec, ...]:
+    """Parse ``"4x4:2:0.5:0.05,8x8:1:0.5"`` into validated ``SpatialScaleSpec`` items.
+
+    Each comma-separated entry is ``HxW:BITS[:WEIGHT[:THRESHOLD]]``.
+    """
+    parts = [p.strip() for p in spec.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("scales spec must name at least one scale (e.g. '4x4:2:0.5:0.05,8x8:1:0.5')")
+    out: list[SpatialScaleSpec] = []
+    for raw in parts:
+        fields = raw.split(":")
+        if len(fields) < 2 or len(fields) > 4:
+            raise ValueError(f"invalid scale {raw!r}; expected HxW:BITS[:WEIGHT[:THRESHOLD]]")
+        dims = fields[0].lower().split("x")
+        if len(dims) != 2:
+            raise ValueError(f"invalid scale grid {fields[0]!r}; expected HxW (e.g. 4x4)")
+        grid_h, grid_w = int(dims[0]), int(dims[1])
+        bits = int(fields[1])
+        weight = float(fields[2]) if len(fields) >= 3 and fields[2] else 1.0
+        threshold = float(fields[3]) if len(fields) >= 4 and fields[3] else DEFAULT_Q2_THRESHOLD
+        if grid_h <= 0 or grid_w <= 0:
+            raise ValueError(f"scale grid must be positive, got {grid_h}x{grid_w}")
+        if bits not in SUPPORTED_BITS:
+            raise ValueError(f"scale bits {bits!r} must be one of {SUPPORTED_BITS}")
+        if not np.isfinite(weight) or weight <= 0:
+            raise ValueError(f"scale weight must be positive, got {weight!r}")
+        if not np.isfinite(threshold) or threshold <= 0:
+            raise ValueError(f"scale threshold must be positive, got {threshold!r}")
+        out.append(SpatialScaleSpec(grid_h=grid_h, grid_w=grid_w, bits=bits, threshold=threshold, weight=weight))
+    return tuple(out)
+
+
+def pool_spatial_cells(
+    cells: np.ndarray,
+    src_h: int,
+    src_w: int,
+    dst_h: int,
+    dst_w: int,
+) -> np.ndarray:
+    """Average-pool L2-normalized ``(..., src_h*src_w, C)`` cells to ``(..., dst_h*dst_w, C)`` unit cells."""
+    arr = np.asarray(cells, dtype=np.float32)
+    if src_h == dst_h and src_w == dst_w:
+        return arr
+    if dst_h <= 0 or dst_w <= 0 or src_h % dst_h != 0 or src_w % dst_w != 0:
+        raise ValueError(f"cannot pool spatial grid {src_h}x{src_w} evenly to {dst_h}x{dst_w}")
+    step_h = src_h // dst_h
+    step_w = src_w // dst_w
+    lead = arr.shape[:-2]
+    c = arr.shape[-1]
+    reshaped = arr.reshape(*lead, dst_h, step_h, dst_w, step_w, c)
+    pooled = reshaped.mean(axis=(-4, -2), dtype=np.float32).reshape(*lead, dst_h * dst_w, c)
+    norms = np.linalg.norm(pooled, axis=-1, keepdims=True)
+    return (pooled / np.maximum(norms, np.float32(1e-8))).astype(np.float32)
 
 
 def is_spatial_index(body: bytes) -> bool:
@@ -150,7 +257,7 @@ def decode_card(
 
 @dataclass(frozen=True)
 class SpatialIndex:
-    """A decoded ``spatial.bin`` index holding compact quantized spatial feature maps."""
+    """A decoded ``spatial.bin`` index (format v1 single-scale or format v2 multi-scale)."""
 
     header: dict[str, Any]
     card_ids: tuple[str, ...]
@@ -163,9 +270,32 @@ class SpatialIndex:
     payload: bytes
     payload_offset: int
     art_versions: Mapping[str, str]
+    format_version: int = FORMAT_VERSION
+    scales: tuple[SpatialScale, ...] = ()
+
+    @property
+    def active_scales(self) -> tuple[SpatialScale, ...]:
+        if self.scales:
+            return self.scales
+        v1_stride = bytes_per_card(self.grid_h, self.grid_w, self.channels, self.bits)
+        return (
+            SpatialScale(
+                grid_h=self.grid_h,
+                grid_w=self.grid_w,
+                channels=self.channels,
+                bits=self.bits,
+                threshold=self.threshold,
+                weight=1.0,
+                channel_median=self.channel_median,
+                offset=0,
+                stride=v1_stride,
+            ),
+        )
 
     @property
     def stride(self) -> int:
+        if self.scales:
+            return sum(s.stride for s in self.scales)
         return bytes_per_card(self.grid_h, self.grid_w, self.channels, self.bits)
 
     @property
@@ -174,23 +304,47 @@ class SpatialIndex:
         return val if isinstance(val, str) else None
 
     def card_cells(self, position: int) -> np.ndarray:
-        """L2-normalized ``(H*W, C)`` float32 spatial cells for card ``position``."""
+        """L2-normalized ``(H*W, C)`` float32 spatial cells for card ``position`` (primary/last scale)."""
+        sc = self.active_scales[-1]
         return decode_card(
             self.payload,
-            position * self.stride,
-            grid_h=self.grid_h,
-            grid_w=self.grid_w,
-            channels=self.channels,
-            bits=self.bits,
+            position * self.stride + sc.offset,
+            grid_h=sc.grid_h,
+            grid_w=sc.grid_w,
+            channels=sc.channels,
+            bits=sc.bits,
+        )
+
+    def card_scale_cells(self, position: int, scale_index: int) -> np.ndarray:
+        """L2-normalized ``(H*W, C)`` float32 spatial cells for one scale of card ``position``."""
+        sc = self.active_scales[scale_index]
+        return decode_card(
+            self.payload,
+            position * self.stride + sc.offset,
+            grid_h=sc.grid_h,
+            grid_w=sc.grid_w,
+            channels=sc.channels,
+            bits=sc.bits,
         )
 
     def card_bits_1(self, position: int) -> np.ndarray:
         """Raw packed 1-bit bytes ``(H*W, C//8)`` for card ``position`` (only when ``bits == 1``)."""
         if self.bits != 1:
             raise ValueError("card_bits_1 requires a 1-bit spatial index")
-        start = position * self.stride
-        return np.frombuffer(self.payload, dtype=np.uint8, count=self.stride, offset=start).reshape(
-            self.grid_h * self.grid_w, self.channels // 8
+        sc = self.active_scales[-1]
+        start = position * self.stride + sc.offset
+        return np.frombuffer(self.payload, dtype=np.uint8, count=sc.stride, offset=start).reshape(
+            sc.grid_h * sc.grid_w, sc.channels // 8
+        )
+
+    def card_scale_bits_1(self, position: int, scale_index: int) -> np.ndarray:
+        """Raw packed 1-bit bytes ``(H*W, C//8)`` for one 1-bit scale of card ``position``."""
+        sc = self.active_scales[scale_index]
+        if sc.bits != 1:
+            raise ValueError(f"card_scale_bits_1 requires a 1-bit scale (got {sc.bits}-bit)")
+        start = position * self.stride + sc.offset
+        return np.frombuffer(self.payload, dtype=np.uint8, count=sc.stride, offset=start).reshape(
+            sc.grid_h * sc.grid_w, sc.channels // 8
         )
 
 
@@ -245,15 +399,130 @@ def encode_spatial(
     return MAGIC + _HEADER_LENGTH.pack(len(header_bytes)) + header_bytes + payload
 
 
+def encode_spatial_v2(
+    card_ids: Sequence[str],
+    scale_cells: Sequence[tuple[SpatialScaleSpec, np.ndarray]],
+    *,
+    layer: str,
+    model: str = "",
+    preprocessing: Mapping[str, Any] | str = FULL128,
+    bank_sha256: str | None = None,
+    art_versions: Sequence[str | None] | None = None,
+) -> bytes:
+    """Encode multi-scale L2-normalized spatial cells into ``CVSPAT\\0\\x02`` bytes.
+
+    Each card occupies one contiguous fixed-stride slice ``scale_0[i] || scale_1[i] || ...`` so
+    HTTP 206 Range clients retrieve every scale for a candidate card in a single request.
+    """
+    if not scale_cells:
+        raise ValueError("encode_spatial_v2 requires at least one scale")
+    n_cards = len(card_ids)
+    scale_headers: list[dict[str, Any]] = []
+    per_scale_bytes: list[tuple[bytes, int]] = []
+    for spec, raw_cells in scale_cells:
+        arr = np.asarray(raw_cells, dtype=np.float32)
+        if arr.ndim != 3 or arr.shape[0] != n_cards or arr.shape[1] != spec.grid_h * spec.grid_w:
+            raise ValueError(
+                f"scale {spec.grid_h}x{spec.grid_w}: cells shape {arr.shape} does not match {n_cards} cards"
+            )
+        if not np.isfinite(spec.weight) or spec.weight <= 0:
+            raise ValueError(f"scale weight must be positive, got {spec.weight!r}")
+        channels = int(arr.shape[2])
+        payload_s, med = quantize_cards(arr, bits=spec.bits, threshold=spec.threshold)
+        stride_s = bytes_per_card(spec.grid_h, spec.grid_w, channels, spec.bits)
+        entry: dict[str, Any] = {
+            "grid": [int(spec.grid_h), int(spec.grid_w)],
+            "channels": channels,
+            "bits": int(spec.bits),
+            "threshold": float(spec.threshold),
+            "weight": float(spec.weight),
+        }
+        if med is not None:
+            entry["channelMedian"] = [round(float(x), 6) for x in med]
+        scale_headers.append(entry)
+        per_scale_bytes.append((payload_s, stride_s))
+
+    # Interleave payloads per card: card i -> scale_0[i] || scale_1[i] || ...
+    card_stride = sum(s for _, s in per_scale_bytes)
+    payload = bytearray(n_cards * card_stride)
+    dst = 0
+    for i in range(n_cards):
+        for buf_s, stride_s in per_scale_bytes:
+            src0 = i * stride_s
+            payload[dst : dst + stride_s] = buf_s[src0 : src0 + stride_s]
+            dst += stride_s
+
+    header: dict[str, Any] = {
+        "kind": SPATIAL_KIND,
+        "version": FORMAT_VERSION_V2,
+        "scales": scale_headers,
+        "layer": layer,
+        "model": model,
+        "preprocessing": preprocessing,
+        "cardCount": n_cards,
+        "cardIds": list(card_ids),
+    }
+    if bank_sha256 is not None:
+        header["bankSha256"] = bank_sha256
+    if art_versions is not None and any(v is not None for v in art_versions):
+        header["artVs"] = list(art_versions)
+    header_bytes = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return MAGIC_V2 + _HEADER_LENGTH.pack(len(header_bytes)) + header_bytes + bytes(payload)
+
+
+def _parse_scale_entry(raw: Any, offset: int) -> SpatialScale:
+    if not isinstance(raw, Mapping):
+        raise ValueError("spatial index v2 scale entry must be an object")
+    bits = raw.get("bits")
+    if bits not in SUPPORTED_BITS or isinstance(bits, bool):
+        raise ValueError(f"spatial index scale bits {bits!r} must be one of {SUPPORTED_BITS}")
+    grid = raw.get("grid")
+    if (
+        not isinstance(grid, list)
+        or len(grid) != 2
+        or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in grid)
+    ):
+        raise ValueError("spatial index scale grid must be [height, width] positive integers")
+    grid_h, grid_w = int(grid[0]), int(grid[1])
+    channels = raw.get("channels")
+    if not isinstance(channels, int) or isinstance(channels, bool) or channels <= 0:
+        raise ValueError("spatial index scale channels must be a positive integer")
+    weight_raw = raw.get("weight", 1.0)
+    if isinstance(weight_raw, bool) or not isinstance(weight_raw, (int, float)) or not np.isfinite(weight_raw) or float(weight_raw) <= 0:
+        raise ValueError(f"spatial index scale weight must be a positive finite number, got {weight_raw!r}")
+    med_raw = raw.get("channelMedian")
+    channel_median: np.ndarray | None = None
+    if med_raw is not None:
+        if not isinstance(med_raw, list) or len(med_raw) != channels:
+            raise ValueError(f"spatial index scale channelMedian must have length {channels}")
+        channel_median = np.array(med_raw, dtype=np.float32)
+    threshold = float(raw.get("threshold", DEFAULT_Q2_THRESHOLD))
+    stride = bytes_per_card(grid_h, grid_w, channels, int(bits))
+    return SpatialScale(
+        grid_h=grid_h,
+        grid_w=grid_w,
+        channels=channels,
+        bits=int(bits),
+        threshold=threshold,
+        weight=float(weight_raw),
+        channel_median=channel_median,
+        offset=offset,
+        stride=stride,
+    )
+
+
 def decode_spatial(body: bytes) -> SpatialIndex:
-    """Decode and validate a ``spatial.bin`` binary payload."""
+    """Decode and validate a ``spatial.bin`` binary payload (format v1 or v2)."""
     body = bytes(body)
     if not is_spatial_index(body):
         raise ValueError("not a spatial index: file does not start with CVSPAT")
     if len(body) < len(MAGIC) + _HEADER_LENGTH.size:
         raise ValueError("spatial index is truncated before its header length")
-    if body[len(MAGIC_PREFIX)] != FORMAT_VERSION:
-        raise ValueError(f"unsupported spatial index format version {body[len(MAGIC_PREFIX)]} (expected {FORMAT_VERSION})")
+    fmt_ver = body[len(MAGIC_PREFIX)]
+    if fmt_ver not in SUPPORTED_FORMAT_VERSIONS:
+        raise ValueError(
+            f"unsupported spatial index format version {fmt_ver} (expected one of {SUPPORTED_FORMAT_VERSIONS})"
+        )
     (header_len,) = _HEADER_LENGTH.unpack_from(body, len(MAGIC))
     start = len(MAGIC) + _HEADER_LENGTH.size
     if len(body) < start + header_len:
@@ -264,31 +533,11 @@ def decode_spatial(body: bytes) -> SpatialIndex:
         raise ValueError("spatial index header is not valid UTF-8 JSON") from None
     if not isinstance(header, dict) or header.get("kind") != SPATIAL_KIND:
         raise ValueError(f"spatial index header is not a {SPATIAL_KIND!r} document")
-    bits = header.get("bits")
-    if bits not in SUPPORTED_BITS or isinstance(bits, bool):
-        raise ValueError(f"spatial index bits {bits!r} must be one of {SUPPORTED_BITS}")
-    grid = header.get("grid")
-    if (
-        not isinstance(grid, list)
-        or len(grid) != 2
-        or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in grid)
-    ):
-        raise ValueError("spatial index grid must be [height, width] positive integers")
-    grid_h, grid_w = int(grid[0]), int(grid[1])
-    channels = header.get("channels")
-    if not isinstance(channels, int) or isinstance(channels, bool) or channels <= 0:
-        raise ValueError("spatial index channels must be a positive integer")
     card_ids = header.get("cardIds")
     if not isinstance(card_ids, list) or not all(isinstance(c, str) for c in card_ids):
         raise ValueError("spatial index header needs cardIds, a list of strings")
     if header.get("cardCount") != len(card_ids):
         raise ValueError(f"spatial index cardCount {header.get('cardCount')!r} != {len(card_ids)} cardIds")
-    med_raw = header.get("channelMedian")
-    channel_median: np.ndarray | None = None
-    if med_raw is not None:
-        if not isinstance(med_raw, list) or len(med_raw) != channels:
-            raise ValueError(f"spatial index channelMedian must have length {channels}")
-        channel_median = np.array(med_raw, dtype=np.float32)
     art_versions: dict[str, str] = {}
     if "artVs" in header:
         art_raw = header["artVs"]
@@ -297,24 +546,75 @@ def decode_spatial(body: bytes) -> SpatialIndex:
         for cid, av in zip(card_ids, art_raw):
             if av is not None:
                 art_versions[cid] = str(av)
+
+    scales: list[SpatialScale] = []
+    if fmt_ver == FORMAT_VERSION:
+        bits = header.get("bits")
+        if bits not in SUPPORTED_BITS or isinstance(bits, bool):
+            raise ValueError(f"spatial index bits {bits!r} must be one of {SUPPORTED_BITS}")
+        grid = header.get("grid")
+        if (
+            not isinstance(grid, list)
+            or len(grid) != 2
+            or not all(isinstance(v, int) and not isinstance(v, bool) and v > 0 for v in grid)
+        ):
+            raise ValueError("spatial index grid must be [height, width] positive integers")
+        grid_h, grid_w = int(grid[0]), int(grid[1])
+        channels = header.get("channels")
+        if not isinstance(channels, int) or isinstance(channels, bool) or channels <= 0:
+            raise ValueError("spatial index channels must be a positive integer")
+        med_raw = header.get("channelMedian")
+        channel_median: np.ndarray | None = None
+        if med_raw is not None:
+            if not isinstance(med_raw, list) or len(med_raw) != channels:
+                raise ValueError(f"spatial index channelMedian must have length {channels}")
+            channel_median = np.array(med_raw, dtype=np.float32)
+        threshold = float(header.get("threshold", DEFAULT_Q2_THRESHOLD))
+        stride_s = bytes_per_card(grid_h, grid_w, channels, int(bits))
+        scales.append(
+            SpatialScale(
+                grid_h=grid_h,
+                grid_w=grid_w,
+                channels=channels,
+                bits=int(bits),
+                threshold=threshold,
+                weight=1.0,
+                channel_median=channel_median,
+                offset=0,
+                stride=stride_s,
+            )
+        )
+    else:
+        raw_scales = header.get("scales")
+        if not isinstance(raw_scales, list) or len(raw_scales) == 0:
+            raise ValueError("spatial index v2 header needs a non-empty scales array")
+        off = 0
+        for raw_sc in raw_scales:
+            sc = _parse_scale_entry(raw_sc, off)
+            scales.append(sc)
+            off += sc.stride
+
     payload_offset = start + header_len
     payload = body[payload_offset:]
-    expected = len(card_ids) * bytes_per_card(grid_h, grid_w, channels, bits)
+    card_stride = sum(sc.stride for sc in scales)
+    expected = len(card_ids) * card_stride
     if len(payload) != expected:
         raise ValueError(f"spatial index payload has {len(payload)} bytes, expected {expected} for {len(card_ids)} cards")
-    threshold = float(header.get("threshold", DEFAULT_Q2_THRESHOLD))
+    primary = scales[-1]
     return SpatialIndex(
         header=header,
         card_ids=tuple(card_ids),
-        grid_h=grid_h,
-        grid_w=grid_w,
-        channels=channels,
-        bits=int(bits),
-        threshold=threshold,
-        channel_median=channel_median,
+        grid_h=primary.grid_h,
+        grid_w=primary.grid_w,
+        channels=primary.channels,
+        bits=primary.bits,
+        threshold=primary.threshold,
+        channel_median=primary.channel_median,
         payload=payload,
         payload_offset=payload_offset,
         art_versions=art_versions,
+        format_version=fmt_ver,
+        scales=tuple(scales),
     )
 
 
@@ -366,44 +666,60 @@ def build_spatial_index(
     bank_path: str | Path | None = None,
     bits: int = DEFAULT_BITS,
     threshold: float = DEFAULT_Q2_THRESHOLD,
-    contract: str = FULL128,
+    scales: Sequence[SpatialScaleSpec] | None = None,
+    preset: str | None = None,
+    contract: str | None = None,
     providers: Sequence[str] = DEFAULT_PROVIDERS,
     batch_size: int = 128,
     skip_missing_art: bool = False,
     progress: Callable[[int, int], None] | None = None,
 ) -> tuple[bytes, list[str]]:
-    """Compute a ``spatial.bin`` index from card art using a spatial-enabled ONNX recognizer."""
+    """Compute a ``spatial.bin`` index from card art using a spatial-enabled ONNX recognizer.
+
+    Supports both CNN 4D ``spatial`` ``[B, C, H, W]`` and ViT 3D ``patch_tokens`` ``[B, S*S, C]``.
+    Passing ``scales`` or ``preset`` writes a multi-scale ``CVSPAT\\0\\x02`` index; omitting both
+    writes a single-scale ``CVSPAT\\0\\x01`` index for full backward compatibility.
+    """
     from PIL import Image
 
     from cardvision.evaluate.config import file_sha256
 
+    if scales is not None and preset is not None:
+        raise ValueError("pass either scales or preset, not both")
+    resolved_scales: tuple[SpatialScaleSpec, ...] | None = None
+    if preset is not None:
+        if preset not in SPATIAL_PRESETS:
+            raise ValueError(f"unknown spatial preset {preset!r} (known: {sorted(SPATIAL_PRESETS)})")
+        resolved_scales = SPATIAL_PRESETS[preset]
+    elif scales is not None:
+        resolved_scales = tuple(scales)
+
     session = create_session(model_path, providers=providers)
-    out_names = [o.name for o in session.get_outputs()]
-    if SPATIAL_OUTPUT not in out_names:
-        raise ValueError(
-            f"{Path(model_path).name} has no {SPATIAL_OUTPUT!r} output (outputs: {out_names}); "
-            "pass --model-out to expose it automatically"
-        )
-    spatial_out = next(o for o in session.get_outputs() if o.name == SPATIAL_OUTPUT)
-    shape = spatial_out.shape
-    if len(shape) != 4 or not all(isinstance(d, int) and d > 0 for d in shape[1:]):
-        raise ValueError(f"{SPATIAL_OUTPUT!r} output must have static [B, C, H, W] shape, got {shape}")
-    _, channels, grid_h, grid_w = shape
+    spatial_name, layout, channels, grid_h, grid_w = resolve_spatial_output(session)
     in_name = session.get_inputs()[0].name
+
+    if resolved_scales is not None:
+        for sc in resolved_scales:
+            if grid_h % sc.grid_h != 0 or grid_w % sc.grid_w != 0:
+                raise ValueError(
+                    f"scale {sc.grid_h}x{sc.grid_w} does not evenly divide model spatial grid {grid_h}x{grid_w}"
+                )
 
     bank_sha256: str | None = None
     model_label = ""
-    preprocessing: Any = contract
+    chosen_contract = FULL128 if contract is None else contract
+    preprocessing: Any = chosen_contract
     art_versions_by_id: dict[str, str | None] = {}
     if bank_path is not None:
         bank_doc = read_bank_file(bank_path)
         bank_sha256 = file_sha256(bank_path)
         model_label = str(bank_doc.get("model", ""))
-        preprocessing = bank_doc.get("preprocessing", contract)
-        if isinstance(preprocessing, Mapping) and isinstance(preprocessing.get("id"), str):
-            contract = preprocessing["id"]
-        elif isinstance(preprocessing, str):
-            contract = preprocessing
+        preprocessing = bank_doc.get("preprocessing", chosen_contract)
+        if contract is None:
+            if isinstance(preprocessing, Mapping) and isinstance(preprocessing.get("id"), str):
+                chosen_contract = preprocessing["id"]
+            elif isinstance(preprocessing, str):
+                chosen_contract = preprocessing
         card_order = list(dict.fromkeys(entry["cardId"] for entry in bank_doc["entries"]))
         for entry in bank_doc["entries"]:
             art_versions_by_id.setdefault(entry["cardId"], entry.get(ART_VERSION_KEY))
@@ -412,7 +728,7 @@ def build_spatial_index(
 
     art_map = {card.id: card.art for card in catalog.cards}
     art_root = Path(art_dir)
-    prep = preprocessor(contract)
+    prep = preprocessor(chosen_contract)
     kept_ids: list[str] = []
     art_vs: list[str | None] = []
     skipped: list[str] = []
@@ -437,17 +753,38 @@ def build_spatial_index(
     total = len(tensors)
     for start in range(0, total, batch_size):
         batch = np.ascontiguousarray(np.stack(tensors[start : start + batch_size]))
-        (raw_spatial,) = session.run([SPATIAL_OUTPUT], {in_name: batch})
-        chunks.append(normalize_spatial_chw(raw_spatial))
+        (raw_spatial,) = session.run([spatial_name], {in_name: batch})
+        if layout == "npc":
+            arr = np.asarray(raw_spatial, dtype=np.float32)
+            norms = np.linalg.norm(arr, axis=-1, keepdims=True)
+            chunks.append(arr / np.maximum(norms, np.float32(1e-8)))
+        else:
+            chunks.append(normalize_spatial_chw(raw_spatial))
         if progress is not None:
             progress(min(start + batch_size, total), total)
 
     cells = np.concatenate(chunks, axis=0)
+    if resolved_scales is not None:
+        scale_inputs = [
+            (sc, pool_spatial_cells(cells, grid_h, grid_w, sc.grid_h, sc.grid_w))
+            for sc in resolved_scales
+        ]
+        body = encode_spatial_v2(
+            kept_ids,
+            scale_inputs,
+            layer=spatial_name,
+            model=model_label,
+            preprocessing=preprocessing,
+            bank_sha256=bank_sha256,
+            art_versions=art_vs,
+        )
+        return body, skipped
+
     body = encode_spatial(
         kept_ids,
         cells,
         grid=(grid_h, grid_w),
-        layer=SPATIAL_OUTPUT,
+        layer=spatial_name,
         model=model_label,
         preprocessing=preprocessing,
         bank_sha256=bank_sha256,
