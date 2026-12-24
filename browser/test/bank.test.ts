@@ -55,6 +55,25 @@ describe("the bank file", () => {
     expect(parseBank(bankDoc({ tau: 0.62 }))!.tau).toBe(0.62);
   });
 
+  it("ignores canonical dedupe provenance metadata on JSON and binary banks", () => {
+    const dedupe = {
+      mode: "canonical",
+      simThreshold: 0.94,
+      mergedCount: 1,
+      merged: { [fixture.ids[0]!]: [fixture.ids[0]!, `${fixture.ids[0]!}_r1`] },
+    };
+    const plain = parseBank(bankDoc())!;
+    const withDedupe = parseBank(bankDoc({ dedupe }))!;
+    expect(withDedupe.ids).toEqual(plain.ids);
+    expect(sha(withDedupe.matrix)).toBe(sha(plain.matrix));
+
+    const python = new Uint8Array(Buffer.from(fixture.binary as string, "base64"));
+    const { header, values } = splitBinary(python);
+    const binWithDedupe = parseBankBinary(joinBinary({ ...header, dedupe }, values))!;
+    expect(binWithDedupe.ids).toEqual(plain.ids);
+    expect(sha(binWithDedupe.matrix)).toBe(sha(plain.matrix));
+  });
+
   it("refuses the whole file on anything it cannot read", () => {
     const entries = fixture.entries as Array<{ cardId: string; vec: string }>;
     const zero = Buffer.alloc(fixture.dim * 2).toString("base64");
