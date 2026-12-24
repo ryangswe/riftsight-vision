@@ -14,13 +14,12 @@ from __future__ import annotations
 
 import datetime
 import json
-import math
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from cardvision.core.catalog import CARD_ID_PATTERN  # the card-id rule is stated once, with the catalog
+from cardvision.core.json_schema import fits_pattern, schema_errors
 from cardvision.data import geometry
 from cardvision.data.dhash import DHASH_PATTERN
 
@@ -351,142 +350,9 @@ def schema_json() -> str:
     return json.dumps(ROW_SCHEMA, indent=2, ensure_ascii=False) + "\n"
 
 
-# ----------------------------------------------------------------------- structural checking
-# A checker for the part of JSON Schema that ROW_SCHEMA uses, so that reading a manifest needs
-# no library beyond the standard one. A test compares it with a full implementation.
-
-_TYPE_NAMES = ("null", "boolean", "integer", "number", "string", "array", "object")
-
-
-def fits_pattern(pattern: str, text: str) -> bool:
-    """Whether ``text`` fits a JSON Schema ``pattern``.
-
-    A JSON Schema pattern may match anywhere in the text, and by the rules of JSON Schema its
-    ``$`` is the end of the text. Python's ``$`` also matches before a line break that ends
-    the text, which would let ``"EXAMPLE0001\n"`` pass as a video id. So a ``$`` that ends the
-    pattern is read as the end of the text and nothing else.
-    """
-    if pattern.endswith("$") and not pattern.endswith("\\$"):
-        pattern = pattern[:-1] + "\\Z"
-    return re.search(pattern, text) is not None
-
-
-def _has_type(value: Any, name: str) -> bool:
-    if name == "null":
-        return value is None
-    if name == "boolean":
-        return isinstance(value, bool)
-    if name == "string":
-        return isinstance(value, str)
-    if name == "array":
-        return isinstance(value, list)
-    if name == "object":
-        return isinstance(value, dict)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    if isinstance(value, float) and not math.isfinite(value):
-        return False
-    return name == "number" or isinstance(value, int) or float(value).is_integer()
-
-
-def _same(a: Any, b: Any) -> bool:
-    """Equality as JSON sees it: true is not 1."""
-    if isinstance(a, bool) or isinstance(b, bool):
-        return isinstance(a, bool) and isinstance(b, bool) and a == b
-    return a == b
-
-
-def _where(path: str, key: str | int) -> str:
-    if isinstance(key, int):
-        return f"{path}[{key}]"
-    return f"{path}.{key}" if path else key
-
-
-def _resolve(schema: Any, root: Mapping[str, Any]) -> Any:
-    while isinstance(schema, dict) and "$ref" in schema:
-        node: Any = root
-        for part in schema["$ref"].removeprefix("#/").split("/"):
-            node = node[part]
-        schema = node
-    return schema
-
-
-def schema_errors(value: Any, schema: Any, root: Mapping[str, Any] | None = None, path: str = "") -> list[str]:
-    """What is wrong with ``value`` under ``schema``; an empty list when nothing is.
-
-    Supports the keywords ``ROW_SCHEMA`` uses and no others.
-    """
-    root = schema if root is None else root
-    schema = _resolve(schema, root)
-    here = path or "row"
-    if schema is True:
-        return []
-    if schema is False:
-        return [f"{here}: is not allowed here"]
-    errors: list[str] = []
-
-    if "const" in schema and not _same(value, schema["const"]):
-        errors.append(f"{here}: must be {json.dumps(schema['const'])}, got {json.dumps(value)}")
-    if "enum" in schema and not any(_same(value, option) for option in schema["enum"]):
-        options = ", ".join(json.dumps(option) for option in schema["enum"])
-        errors.append(f"{here}: must be one of {options}; got {json.dumps(value)}")
-    if "type" in schema:
-        names = schema["type"] if isinstance(schema["type"], list) else [schema["type"]]
-        if not any(_has_type(value, name) for name in names):
-            errors.append(f"{here}: must be {' or '.join(names)}, got {json.dumps(value)}")
-            return errors
-
-    if isinstance(value, str):
-        if "minLength" in schema and len(value) < schema["minLength"]:
-            errors.append(f"{here}: must have at least {schema['minLength']} characters")
-        if "maxLength" in schema and len(value) > schema["maxLength"]:
-            errors.append(f"{here}: must have at most {schema['maxLength']} characters")
-        if "pattern" in schema and not fits_pattern(schema["pattern"], value):
-            errors.append(f"{here}: {json.dumps(value)} does not have the required form ({schema['pattern']})")
-    elif isinstance(value, (int, float)) and not isinstance(value, bool):
-        if "minimum" in schema and value < schema["minimum"]:
-            errors.append(f"{here}: {value} is below the minimum {schema['minimum']}")
-        if "maximum" in schema and value > schema["maximum"]:
-            errors.append(f"{here}: {value} is above the maximum {schema['maximum']}")
-    elif isinstance(value, list):
-        if "minItems" in schema and len(value) < schema["minItems"]:
-            errors.append(f"{here}: must have at least {schema['minItems']} items, has {len(value)}")
-        if "maxItems" in schema and len(value) > schema["maxItems"]:
-            errors.append(f"{here}: must have at most {schema['maxItems']} items, has {len(value)}")
-        if "items" in schema:
-            for index, item in enumerate(value):
-                errors.extend(schema_errors(item, schema["items"], root, _where(path, index)))
-    elif isinstance(value, dict):
-        properties = schema.get("properties", {})
-        for name in schema.get("required", []):
-            if name not in value:
-                errors.append(f'{here}: missing "{name}"')
-        if "minProperties" in schema and len(value) < schema["minProperties"]:
-            errors.append(f"{here}: must have at least {schema['minProperties']} entries")
-        if "maxProperties" in schema and len(value) > schema["maxProperties"]:
-            errors.append(f"{here}: must have at most {schema['maxProperties']} entries")
-        for name, item in value.items():
-            if "propertyNames" in schema:
-                errors.extend(schema_errors(name, schema["propertyNames"], root, _where(path, name) + " (the key)"))
-            if name in properties:
-                errors.extend(schema_errors(item, properties[name], root, _where(path, name)))
-            elif "additionalProperties" in schema:
-                extra = schema["additionalProperties"]
-                if extra is False:
-                    errors.append(f'{here}: unknown field "{name}"')
-                else:
-                    errors.extend(schema_errors(item, extra, root, _where(path, name)))
-
-    if "anyOf" in schema and not any(not schema_errors(value, option, root, path) for option in schema["anyOf"]):
-        errors.append(f"{here}: {json.dumps(value)} is not an accepted value")
-    for rule in schema.get("allOf", []):
-        errors.extend(schema_errors(value, rule, root, path))
-    if "if" in schema:
-        branch = "then" if not schema_errors(value, schema["if"], root, path) else "else"
-        if branch in schema:
-            note = f" ({schema['$comment']})" if "$comment" in schema else ""
-            errors.extend(message + note for message in schema_errors(value, schema[branch], root, path))
-    return errors
+# Structural checking lives in cardvision.core.json_schema (re-exported here as
+# fits_pattern and schema_errors so callers and tests keep the same surface).
+__all__ = ["fits_pattern", "schema_errors"]
 
 
 # ------------------------------------------------------------------------------- the objects

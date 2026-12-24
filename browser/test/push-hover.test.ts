@@ -296,6 +296,82 @@ describe("PushHoverController", () => {
     hi.ctrl.stop();
     expect(hi.ctrl.state.worker).toBe("idle");
   });
+
+  it("supports async Promise grabFrame and closes stale bitmaps if leave or stop races with capture", async () => {
+    let clock = 0;
+    const sent: PushWorkerReq[] = [];
+    let emit!: (r: PushWorkerRes) => void;
+    let resolveGrab!: (v: { bitmap: { id: number; close: () => void }; frameId: number } | null) => void;
+    let closed = 0;
+    const readyWidths: Array<{ min: number; max: number } | undefined> = [];
+    let idleFired = 0;
+
+    const ctrl = new PushHoverController({
+      now: () => clock,
+      grabFrame: () =>
+        new Promise((resolve) => {
+          resolveGrab = resolve;
+        }),
+      spawnWorker: (_fallback, onMsg) => {
+        emit = onMsg;
+        return { post: (m) => sent.push(m), close: () => {} };
+      },
+      onReady: (w) => readyWidths.push(w),
+      onIdle: () => {
+        idleFired += 1;
+      },
+      onShown: () => {},
+    });
+
+    ctrl.onPointer({ isTrusted: true, x: 0.2, y: 0.2, touch: false });
+    emit({ kind: "ready", analysisWidth: { min: 640, max: 1280 } });
+    expect(readyWidths).toEqual([{ min: 640, max: 1280 }]);
+    expect(ctrl.state.inFlight).toBe(true);
+    expect(sent).toHaveLength(0);
+
+    // Leave before async grab settles -> bitmap must be closed and NEVER posted!
+    ctrl.onLeave();
+    resolveGrab({ bitmap: { id: 1, close: () => { closed += 1; } }, frameId: 1 });
+    await Promise.resolve();
+    expect(closed).toBe(1);
+    expect(sent).toHaveLength(0);
+    expect(ctrl.state.inFlight).toBe(false);
+
+    // Re-enter -> async grab resolves cleanly and posts identify!
+    ctrl.onPointer({ isTrusted: true, x: 0.3, y: 0.4, touch: false });
+    resolveGrab({ bitmap: { id: 2, close: () => { closed += 1; } }, frameId: 2 });
+    await Promise.resolve();
+    expect(closed).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ kind: "identify", frameId: 2, point: { x: 0.3, y: 0.4 } });
+
+    // Answer clears inFlight, then idle unload triggers onIdle.
+    emit({ kind: "answer", seq: 1, frameId: 2, card: null, boxAtPoint: false });
+    clock += 600_000;
+    ctrl.checkIdle();
+    expect(idleFired).toBe(1);
+  });
+
+  it("switches hold mode via setHold without restarting worker and republishes moved card boxes", () => {
+    const h = harness({ hold: "shown" });
+    h.ctrl.onPointer({ isTrusted: true, x: 0.2, y: 0.2, touch: false });
+    h.emit({ kind: "ready" });
+    h.emit({ kind: "answer", seq: 1, frameId: 1, card: CARD_A, boxAtPoint: true });
+    expect(h.shownLog).toHaveLength(1);
+
+    // Card shifts slightly on next frame -> onShown republishes updated box.
+    h.advance(600);
+    h.setFrame(2);
+    const shifted: PushHoverCard = { ...CARD_A, box: { x: 0.15, y: 0.1, width: 0.2, height: 0.3 } };
+    h.emit({ kind: "answer", seq: 2, frameId: 2, card: shifted, boxAtPoint: true });
+    expect(h.shownLog).toHaveLength(2);
+    expect(h.shownLog.at(-1)?.box.x).toBe(0.15);
+
+    // Switching hold clears shown card without respawning worker.
+    h.ctrl.setHold("reading");
+    expect(h.spawns).toBe(1);
+    expect(h.ctrl.state.shown).toBeNull();
+  });
 });
 
 describe("attachVideoFrameCounter", () => {

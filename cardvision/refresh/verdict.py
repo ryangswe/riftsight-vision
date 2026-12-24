@@ -45,6 +45,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from cardvision.core.json_schema import schema_errors as _shared_schema_errors
+
 SCHEMA_ID = "refresh-rule/1"
 DEFAULT_REHEARSAL_ENV = "REFRESH_REHEARSAL"
 DEFAULT_TOLERANCE_PT = 1e-9
@@ -68,82 +70,16 @@ def rule_schema() -> dict[str, Any]:
     return json.loads(resources.files("cardvision.refresh").joinpath("rule_schema.json").read_text(encoding="utf-8"))
 
 
-def _type_ok(value: Any, kind: str) -> bool:
-    if kind == "object":
-        return isinstance(value, dict)
-    if kind == "array":
-        return isinstance(value, list)
-    if kind == "string":
-        return isinstance(value, str)
-    if kind == "boolean":
-        return isinstance(value, bool)
-    if kind == "integer":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if kind == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
-    raise ValueError(f"schema type {kind!r} is not supported here")
-
-
 def schema_errors(value: Any, schema: Mapping[str, Any] | None = None, root: Mapping[str, Any] | None = None,
                   where: str = "PARAMETERS") -> list[str]:
     """What is wrong with ``value`` under ``schema`` (default: the rule schema).
 
-    A small validator for the keywords ``rule_schema.json`` uses, so that ``verdict`` needs no
-    library; the tests check it agrees with a full JSON Schema validator.
+    Delegates to ``cardvision.core.json_schema.schema_errors``; tests verify agreement with a
+    full Draft 2020-12 validator.
     """
     if schema is None:
         schema = root = rule_schema()
-    root = schema if root is None else root
-    if "$ref" in schema:
-        ref = schema["$ref"]
-        if not ref.startswith("#/$defs/"):
-            raise ValueError(f"schema reference {ref!r} is not supported here")
-        return schema_errors(value, root["$defs"][ref.split("/")[-1]], root, where)
-    errors: list[str] = []
-    if "const" in schema and value != schema["const"]:
-        return [f"{where}: must be {json.dumps(schema['const'])}"]
-    if "enum" in schema and value not in schema["enum"]:
-        return [f"{where}: must be one of {', '.join(json.dumps(x) for x in schema['enum'])}"]
-    if "type" in schema and not _type_ok(value, schema["type"]):
-        return [f"{where}: must be of type {schema['type']}"]
-    if "not" in schema and not schema_errors(value, schema["not"], root, where):
-        return [f"{where}: {json.dumps(value)} is not allowed here"]
-    if "anyOf" in schema and all(schema_errors(value, branch, root, where) for branch in schema["anyOf"]):
-        errors.append(f"{where}: matches none of its allowed forms ({schema.get('description', 'see the schema')})")
-    if isinstance(value, str):
-        if len(value) < schema.get("minLength", 0):
-            errors.append(f"{where}: must not be empty")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
-            errors.append(f"{where}: {value!r} does not match {schema['pattern']}")
-    if _type_ok(value, "number"):
-        if "minimum" in schema and value < schema["minimum"]:
-            errors.append(f"{where}: must be at least {schema['minimum']}")
-        if "maximum" in schema and value > schema["maximum"]:
-            errors.append(f"{where}: must be at most {schema['maximum']}")
-    if isinstance(value, list):
-        if len(value) < schema.get("minItems", 0):
-            errors.append(f"{where}: must hold at least {schema['minItems']} item(s)")
-        if schema.get("uniqueItems") and len({json.dumps(x, sort_keys=True) for x in value}) != len(value):
-            errors.append(f"{where}: items must be unique")
-        if "items" in schema:
-            for i, item in enumerate(value):
-                errors += schema_errors(item, schema["items"], root, f"{where}[{i}]")
-    if isinstance(value, dict):
-        if len(value) < schema.get("minProperties", 0):
-            errors.append(f"{where}: must hold at least {schema['minProperties']} key(s)")
-        errors += [f"{where}: {key!r} is required" for key in schema.get("required", []) if key not in value]
-        properties = schema.get("properties", {})
-        extra = schema.get("additionalProperties", True)
-        for key, item in value.items():
-            if "propertyNames" in schema:
-                errors += schema_errors(key, schema["propertyNames"], root, f"{where} key {key!r}")
-            if key in properties:
-                errors += schema_errors(item, properties[key], root, f"{where}.{key}")
-            elif extra is False:
-                errors.append(f"{where}: unknown key {key!r}")
-            elif isinstance(extra, dict):
-                errors += schema_errors(item, extra, root, f"{where}.{key}")
-    return errors
+    return _shared_schema_errors(value, schema, root, where, root_label="PARAMETERS")
 
 
 def parameter_errors(p: Any) -> list[str]:

@@ -115,3 +115,44 @@ def r2_client(t: Target):
         aws_secret_access_key=t.secret,
         region_name="auto",
     )
+
+
+def is_precondition_failed(error: Exception) -> bool:
+    """Whether an S3/R2 exception is a conditional-write conflict (HTTP 412 / PreconditionFailed)."""
+    resp = getattr(error, "response", None)
+    if not isinstance(resp, dict):
+        return False
+    code = str(resp.get("Error", {}).get("Code", ""))
+    status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in ("PreconditionFailed", "ConditionalRequestConflict", "412") or status == 412
+
+
+def put_index_conditional(
+    s3,
+    bucket: str,
+    key: str,
+    body: bytes,
+    *,
+    cache_control: str,
+    etag: Optional[str] = None,
+) -> Optional[str]:
+    """Write a JSON index object, guarding against concurrent overwrites with S3/R2 ``IfMatch``
+    when ``etag`` was observed on read. Returns the written object's ETag when reported."""
+    kwargs: dict = {
+        "Bucket": bucket,
+        "Key": key,
+        "Body": body,
+        "ContentType": "application/json",
+        "CacheControl": cache_control,
+    }
+    if etag:
+        kwargs["IfMatch"] = etag
+    try:
+        resp = s3.put_object(**kwargs)
+    except Exception as e:
+        if is_precondition_failed(e):
+            raise Refused(
+                f"{key}: changed concurrently on the bucket (ETag mismatch); re-run to merge cleanly"
+            ) from e
+        raise
+    return resp.get("ETag") if isinstance(resp, dict) else None

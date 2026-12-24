@@ -15,6 +15,7 @@ from cardvision.cdn import config as _config
 from cardvision.cdn.config import CONFIG_CACHE, CONFIG_KEY, CONTENT_TYPES, INDEX_CACHE, PAGE_CACHE, CdnConfig, Refused
 from cardvision.cdn.derived import make_derived_file, write_derived_index
 from cardvision.cdn.settings import DataFile, PageFile
+from cardvision.cdn.target import put_index_conditional
 
 
 def catalog_art_paths(catalog: object) -> tuple[dict[str, list[str]], int]:
@@ -128,9 +129,11 @@ class Plan:
     index: dict             # the merged index to write after the uploads
     mismatched: dict = None  # "<.ext> holding <type>" -> count
     derived: list = None     # one DerivedPlan per art.derived set
+    index_etag: Optional[str] = None  # ETag of live art/index.json for conditional IfMatch put
 
 
-def make_plan(files: list[LocalFile], live_index: dict, artless: int, cards: int) -> Plan:
+def make_plan(files: list[LocalFile], live_index: dict, artless: int, cards: int,
+              *, index_etag: Optional[str] = None) -> Plan:
     live = live_index.get("files", {}) if isinstance(live_index, dict) else {}
     new, changed, unchanged = [], [], 0
     for f in files:
@@ -151,7 +154,8 @@ def make_plan(files: list[LocalFile], live_index: dict, artless: int, cards: int
         if CONTENT_TYPES[f.file.suffix.lower()] != f.content_type:
             k = f"{f.file.suffix.lower()} holding {f.content_type}"
             mismatched[k] = mismatched.get(k, 0) + 1
-    return Plan(new, changed, unchanged, len(set(live) - local_paths), artless, cards, index, mismatched)
+    return Plan(new, changed, unchanged, len(set(live) - local_paths), artless, cards, index, mismatched,
+                index_etag=index_etag)
 
 
 def print_plan(product: CdnConfig, plan: Plan, config: Optional[bytes], data_files: Sequence[DataFile] = ()) -> None:
@@ -183,18 +187,24 @@ def print_plan(product: CdnConfig, plan: Plan, config: Optional[bytes], data_fil
     print(f"config: {'config.json, uploaded last' if config is not None else 'not uploaded (no --config)'}")
 
 
-def read_live_index(product: CdnConfig, s3, bucket: str) -> dict:
+def read_live_index_with_etag(product: CdnConfig, s3, bucket: str) -> tuple[dict, Optional[str]]:
     try:
-        body = s3.get_object(Bucket=bucket, Key=product.index_key)["Body"].read()
+        resp = s3.get_object(Bucket=bucket, Key=product.index_key)
+        body = resp["Body"].read()
     except Exception as e:  # botocore's NoSuchKey; anything else is a real error
         code = getattr(e, "response", {}).get("Error", {}).get("Code")
         if code in ("NoSuchKey", "404"):
-            return {}
+            return {}, None
         raise
     idx = json.loads(body)
     if not isinstance(idx, dict) or idx.get("schemaVersion") != 1 or not isinstance(idx.get("files"), dict):
         raise Refused(f"live {product.index_key} is malformed; refusing to merge into it")
-    return idx
+    etag = resp.get("ETag") if isinstance(resp, dict) else None
+    return idx, etag
+
+
+def read_live_index(product: CdnConfig, s3, bucket: str) -> dict:
+    return read_live_index_with_etag(product, s3, bucket)[0]
 
 
 def execute(product: CdnConfig, s3, bucket: str, plan: Optional[Plan], config: Optional[bytes], workers: int = 8,
@@ -250,8 +260,10 @@ def execute(product: CdnConfig, s3, bucket: str, plan: Optional[Plan], config: O
 
     if plan.index:
         try:
-            s3.put_object(Bucket=bucket, Key=product.index_key, Body=json.dumps(plan.index, indent=1).encode(),
-                          ContentType="application/json", CacheControl=INDEX_CACHE)
+            put_index_conditional(
+                s3, bucket, product.index_key, json.dumps(plan.index, indent=1).encode(),
+                cache_control=INDEX_CACHE, etag=plan.index_etag,
+            )
         except Exception as e:
             log(f"FAILED {product.index_key}: {e}; config.json NOT written. Re-run to retry.")
             return len(failed) + 1

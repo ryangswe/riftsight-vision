@@ -24,9 +24,21 @@ export interface PushBox {
 export interface PushHoverCard {
   cardId: string;
   name: string;
+  /** The remote release the card was recognized with; absent for the bundled release. */
+  releaseId?: string;
   box: PushBox;
   others: readonly PushBox[];
+  /** Turned outline fields (same contract as `ShownCard`); absent for an upright card. */
+  rotation?: number;
+  localWidth?: number;
+  localHeight?: number;
   held?: true;
+}
+
+/** Frame grabbed from the video element for `identify`. */
+export interface GrabbedFrame {
+  bitmap: unknown;
+  frameId: number;
 }
 
 /** Recognized off-pointer card reported by Phase-2 `"recognized-idle"` ambient passes. */
@@ -76,7 +88,7 @@ export type PushWorkerReq =
 
 /** Replies from the worker over the private MessagePort. */
 export type PushWorkerRes =
-  | { kind: "ready" }
+  | { kind: "ready"; analysisWidth?: { min: number; max: number } }
   | {
       kind: "answer";
       seq: number;
@@ -131,12 +143,20 @@ export interface PushControllerDeps {
   hold?: PushHoldMode;
   /** Ambient overlay strategy. Default `"off"` (Phase-1 focus-only tooltip only). */
   ambientMode?: AmbientMode;
-  /** Grab the current video picture only when `frameId` changed since the worker's cached frame. */
-  grabFrame: () => { bitmap: unknown; frameId: number } | null;
+  /** Grab the current video picture only when `frameId` changed since the worker's cached frame.
+   *  May return synchronously or a Promise (e.g. `createImageBitmap`); stale bitmaps resolved after
+   *  a leave, discontinuity, crash, or stop are closed automatically. */
+  grabFrame: () => GrabbedFrame | null | Promise<GrabbedFrame | null>;
   /** Spawn (or resume) worker over a private port; `bundledFallback` is true on crash restart. */
   spawnWorker: (bundledFallback: boolean, onMessage: (res: PushWorkerRes) => void) => PrivatePort;
   /** Called whenever the shown tooltip card changes (Phase-1 priority). */
   onShown: (card: PushHoverCard | null) => void;
+  /** Called when the worker reports `ready`, with the release's analysis width if supplied. */
+  onReady?: (analysisWidth?: { min: number; max: number }) => void;
+  /** Called after `checkIdle()` unloads an idle worker so a host can tear down its frames. */
+  onIdle?: () => void;
+  /** Called when the worker enters the terminal `"failed"` state after exhausting restarts. */
+  onError?: (reason: string) => void;
   /** Called with detector face boxes when `ambientMode` is `"boxes"` or `"recognized-idle"`. */
   onAmbientBoxes?: (boxes: readonly PushBox[]) => void;
   /** Called with incrementally recognized off-pointer cards when `ambientMode === "recognized-idle"`. */
@@ -175,6 +195,20 @@ interface HoldState {
 
 function insideBox(p: { x: number; y: number }, b: PushBox): boolean {
   return p.x >= b.x && p.x <= b.x + b.width && p.y >= b.y && p.y <= b.y + b.height;
+}
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return (typeof value === "object" || typeof value === "function") && value !== null && typeof (value as { then?: unknown }).then === "function";
+}
+
+function closeBitmap(bitmap: unknown): void {
+  if (typeof bitmap === "object" && bitmap !== null && typeof (bitmap as { close?: unknown }).close === "function") {
+    (bitmap as { close(): void }).close();
+  }
+}
+
+function sameBox(a: PushBox, b: PushBox): boolean {
+  return Math.abs(a.x - b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6 && Math.abs(a.width - b.width) < 1e-6 && Math.abs(a.height - b.height) < 1e-6;
 }
 
 /**
@@ -220,13 +254,15 @@ export function attachVideoFrameCounter(
  */
 export class PushHoverController {
   private readonly limits: PushLimits;
-  private readonly holdMode: PushHoldMode;
+  private holdMode: PushHoldMode;
   private readonly ambientMode: AmbientMode;
   private port: PrivatePort | null = null;
   private workerState: "idle" | "loading" | "ready" | "failed" = "idle";
   private restarts = 0;
   private seq = 0;
   private ambientSeq = 0;
+  private grabSeq = 0;
+  private grabbing = false;
   private inFlight = false;
   private ambientInFlight = false;
   private pointerNeedsPush = false;
@@ -254,12 +290,20 @@ export class PushHoverController {
     return {
       worker: this.workerState,
       restarts: this.restarts,
-      inFlight: this.inFlight,
+      inFlight: this.inFlight || this.grabbing,
       ambientInFlight: this.ambientInFlight,
       cachedFrameId: this.workerCachedFrameId,
       pendingAmbient: this.pendingAmbient,
       shown: this.shown,
     };
+  }
+
+  /** Switch hold mode (e.g. when `keepCard` changes in storage) without restarting the worker. */
+  setHold(mode: PushHoldMode): void {
+    if (this.holdMode === mode) return;
+    this.holdMode = mode;
+    this.hold = null;
+    this.publish(null);
   }
 
   /** Called from trusted pointermove / pointerdown inside the video picture. Untrusted events are ignored. */
@@ -271,7 +315,7 @@ export class PushHoverController {
     this.lastActivityAt = t;
     // Phase-1 hover preempts any pending Phase-2 ambient work immediately.
     this.cancelScheduledAmbient();
-    if (this.inFlight || this.ambientInFlight) {
+    if (this.inFlight || this.grabbing || this.ambientInFlight) {
       this.pointerNeedsPush = true;
     }
     this.ensureWorker();
@@ -281,6 +325,8 @@ export class PushHoverController {
 
   /** Pointer left picture, page hidden, or touch canceled. */
   onLeave(): void {
+    this.grabSeq += 1;
+    this.grabbing = false;
     this.pointer = null;
     this.hold = null;
     this.pointerNeedsPush = false;
@@ -294,7 +340,7 @@ export class PushHoverController {
   onVideoFrame(frameId: number): void {
     if (frameId === this.currentFrameId) return;
     this.currentFrameId = frameId;
-    if (this.inFlight || this.ambientInFlight) {
+    if (this.inFlight || this.grabbing || this.ambientInFlight) {
       this.pointerNeedsPush = true;
     }
     this.maybePush(this.deps.now(), false);
@@ -302,6 +348,8 @@ export class PushHoverController {
 
   /** Seek or source switch: invalidate cached frame, hold, and ambient state immediately. */
   onDiscontinuity(): void {
+    this.grabSeq += 1;
+    this.grabbing = false;
     this.workerCachedFrameId = null;
     this.lastAnsweredFrameId = null;
     this.lastAnsweredPoint = null;
@@ -320,6 +368,7 @@ export class PushHoverController {
       this.ambientMode !== "recognized-idle" ||
       this.workerState !== "ready" ||
       this.inFlight ||
+      this.grabbing ||
       this.ambientInFlight ||
       !this.port ||
       this.workerCachedFrameId === null ||
@@ -341,8 +390,9 @@ export class PushHoverController {
 
   /** Periodic idle check (only needed every few seconds when idle, never 250ms polling). */
   checkIdle(): void {
-    if (this.workerState !== "ready" || this.inFlight || this.ambientInFlight || this.shown !== null) return;
+    if (this.workerState !== "ready" || this.inFlight || this.grabbing || this.ambientInFlight || this.shown !== null) return;
     if (this.deps.now() - this.lastActivityAt >= this.limits.idleUnloadMs) {
+      this.grabSeq += 1;
       this.cancelScheduledAmbient();
       this.port?.close();
       this.port = null;
@@ -351,11 +401,14 @@ export class PushHoverController {
       this.lastAnsweredFrameId = null;
       this.lastAnsweredPoint = null;
       this.pendingAmbient = 0;
+      this.deps.onIdle?.();
     }
   }
 
   /** Cleanly shut down the controller and release its worker port. */
   stop(): void {
+    this.grabSeq += 1;
+    this.grabbing = false;
     this.cancelScheduledAmbient();
     this.port?.close();
     this.port = null;
@@ -380,6 +433,8 @@ export class PushHoverController {
   }
 
   private startWorker(bundledFallback: boolean): void {
+    this.grabSeq += 1;
+    this.grabbing = false;
     this.cancelScheduledAmbient();
     this.workerState = "loading";
     this.inFlight = false;
@@ -404,7 +459,7 @@ export class PushHoverController {
   }
 
   private maybePush(t: number, slowStart: boolean): void {
-    if (this.workerState !== "ready" || this.inFlight || this.ambientInFlight || !this.port || !this.pointer) return;
+    if (this.workerState !== "ready" || this.inFlight || this.grabbing || this.ambientInFlight || !this.port || !this.pointer) return;
     if (!this.authorityAllowed(t, slowStart)) return;
     // Reading hold on a resting pointer past grace stops captures.
     if (this.holdMode === "reading" && this.shown !== null && t - this.pointer.lastTrustedAt > this.limits.graceMs) return;
@@ -436,6 +491,52 @@ export class PushHoverController {
     if (!slowStart && t - this.lastSentAt < this.limits.cadenceMs && this.workerCachedFrameId !== null) return;
     const grabbed = this.deps.grabFrame();
     if (!grabbed) return;
+    if (isPromiseLike<GrabbedFrame | null>(grabbed)) {
+      if (slowStart && t - this.pointer.lastTrustedAt > this.limits.graceMs) this.slowStartSpent = true;
+      this.cancelScheduledAmbient();
+      this.pointerNeedsPush = false;
+      this.grabbing = true;
+      this.lastSentAt = t;
+      this.lastActivityAt = t;
+      const token = ++this.grabSeq;
+      const targetPort = this.port;
+      const startFrameId = this.currentFrameId;
+      void Promise.resolve(grabbed).then(
+        (frame) => {
+          if (token !== this.grabSeq || this.workerState !== "ready" || this.port !== targetPort || !this.pointer) {
+            if (frame) closeBitmap(frame.bitmap);
+            return;
+          }
+          this.grabbing = false;
+          if (!frame) {
+            if (this.pointerNeedsPush) {
+              this.pointerNeedsPush = false;
+              this.maybePush(this.deps.now(), false);
+            }
+            return;
+          }
+          if (this.currentFrameId === startFrameId) {
+            this.pointerNeedsPush = false;
+          }
+          this.inFlight = true;
+          this.lastActivityAt = this.deps.now();
+          this.currentFrameId = frame.frameId;
+          targetPort.post({
+            kind: "identify",
+            seq: ++this.seq,
+            frameId: frame.frameId,
+            point: { x: this.pointer.x, y: this.pointer.y },
+            ambientMode: this.ambientMode,
+            bitmap: frame.bitmap,
+          });
+        },
+        () => {
+          if (token !== this.grabSeq) return;
+          this.grabbing = false;
+        },
+      );
+      return;
+    }
     if (slowStart && t - this.pointer.lastTrustedAt > this.limits.graceMs) this.slowStartSpent = true;
     this.cancelScheduledAmbient();
     this.pointerNeedsPush = false;
@@ -458,10 +559,13 @@ export class PushHoverController {
     if (res.kind === "ready") {
       this.workerState = "ready";
       this.lastActivityAt = t;
+      this.deps.onReady?.(res.analysisWidth);
       this.maybePush(t, true);
       return;
     }
     if (res.kind === "crashed") {
+      this.grabSeq += 1;
+      this.grabbing = false;
       this.cancelScheduledAmbient();
       this.port?.close();
       this.port = null;
@@ -477,6 +581,7 @@ export class PushHoverController {
         this.startWorker(true);
       } else {
         this.workerState = "failed";
+        this.deps.onError?.(res.reason);
       }
       return;
     }
@@ -492,7 +597,7 @@ export class PushHoverController {
         this.pointerNeedsPush = false;
         this.maybePush(t, false);
       }
-      if (!this.inFlight && this.ambientMode === "recognized-idle" && this.pendingAmbient > 0) {
+      if (!this.inFlight && !this.grabbing && this.ambientMode === "recognized-idle" && this.pendingAmbient > 0) {
         this.scheduleNextAmbient();
       }
       return;
@@ -518,14 +623,14 @@ export class PushHoverController {
       this.pointerNeedsPush = false;
       this.maybePush(t, false);
     }
-    if (!this.inFlight && this.ambientMode === "recognized-idle" && this.pendingAmbient > 0) {
+    if (!this.inFlight && !this.grabbing && this.ambientMode === "recognized-idle" && this.pendingAmbient > 0) {
       this.scheduleNextAmbient();
     }
   }
 
   private scheduleNextAmbient(): void {
     if (!this.deps.scheduleIdle || this.cancelIdle !== null) return;
-    if (this.ambientMode !== "recognized-idle" || this.pendingAmbient <= 0 || this.inFlight || this.ambientInFlight) return;
+    if (this.ambientMode !== "recognized-idle" || this.pendingAmbient <= 0 || this.inFlight || this.grabbing || this.ambientInFlight) return;
     this.cancelIdle = this.deps.scheduleIdle(() => {
       this.cancelIdle = null;
       this.flushAmbientIdle();
@@ -614,7 +719,14 @@ export class PushHoverController {
     const t = this.deps.now();
     if (card !== null) this.lastShownAt = t;
     const prev = this.shown;
-    if (prev?.cardId === card?.cardId && prev?.held === card?.held) return;
+    if (
+      prev?.cardId === card?.cardId &&
+      prev?.held === card?.held &&
+      prev?.rotation === card?.rotation &&
+      (prev === null || card === null || sameBox(prev.box, card.box))
+    ) {
+      return;
+    }
     this.shown = card;
     this.deps.onShown(card);
   }

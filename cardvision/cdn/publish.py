@@ -31,10 +31,25 @@ import re
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from cardvision.cdn.art import Plan, catalog_art_paths, catalog_card_ids, execute, make_plan, print_plan, read_live_index, scan_images
+from cardvision.cdn.art import (
+    Plan,
+    catalog_art_paths,
+    catalog_card_ids,
+    execute,
+    make_plan,
+    print_plan,
+    read_live_index_with_etag,
+    scan_images,
+)
 from cardvision.cdn import config as _config
 from cardvision.cdn.config import CONFIG_KEY, RESERVED_FIELDS, CdnConfig, Refused
-from cardvision.cdn.derived import derived_switch_problem, plan_derived, read_live_derived, uses_derived
+from cardvision.cdn.derived import (
+    derived_switch_problem,
+    plan_derived,
+    read_live_derived,
+    read_live_derived_with_etag,
+    uses_derived,
+)
 from cardvision.cdn.geo import check_release_geometric
 from cardvision.cdn.node import NodeCheck, node_check
 from cardvision.cdn.release import (
@@ -44,6 +59,7 @@ from cardvision.cdn.release import (
     load_runtimes,
     pointer_block,
     read_release_index,
+    read_release_index_with_etag,
     refresh_gate_problem,
     remote_state,
     runtime_problems,
@@ -611,7 +627,7 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         + [lr.doc_file]
     )
     todo, there = remote_state(s3, t.bucket, files, args.fix_metadata)
-    index = read_release_index(product, s3, t.bucket)
+    index, index_etag = read_release_index_with_etag(product, s3, t.bucket)
     log(f"remote: {len(todo)} to upload, {len(there)} already there")
     for f in todo:
         log(f"  upload {f.key} ({len(f.data)} bytes)")
@@ -624,12 +640,18 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         return 0
     now = _config.utc_now()
     try:  # the gate state first: a crash after the folder must not leave a folder with no state
-        write_release_index(product, s3, t.bucket, lr, log, idx=index, refresh_gate=record or None, gate_only=True, now=now)
+        index_etag = write_release_index(
+            product, s3, t.bucket, lr, log, idx=index, etag=index_etag, refresh_gate=record or None, gate_only=True, now=now
+        )
+    except Refused:
+        raise
     except Exception as e:
         raise Refused(f"the release index could not be written ({type(e).__name__}: {e}), so nothing was uploaded") from e
     if upload_release(s3, t.bucket, lr, todo, log):
         return 1
-    write_release_index(product, s3, t.bucket, lr, log, idx=index, uploaded=bool(todo), refresh_gate=record or None, now=now)
+    write_release_index(
+        product, s3, t.bucket, lr, log, idx=index, etag=index_etag, uploaded=bool(todo), refresh_gate=record or None, now=now
+    )
     live = verify_live or (lambda *a, **k: verify_release_live(product, *a, **k))
     if live(t.public_base, candidate=lr.id, expect_sha=block["sha256"], sessions=args.sessions,
             expect_files={f.key.rsplit("/", 1)[1]: f.sha256 for f in lr.legal}, geometric=block.get("geometric")):
@@ -780,10 +802,10 @@ def plan_or_publish(product: CdnConfig, args, t: Target, s3=None, get: Optional[
             raise Refused(problem + "; nothing written")
         settings_guard(product, args, t.public_base, config, data_files, get, log, check_release=True, live_config=live_cfg)
     s3 = s3 or r2_client(t)
-    live = read_live_index(product, s3, t.bucket)
-    plan = make_plan(files, live, artless, cards) if args.catalog and args.images else None
+    live, live_etag = read_live_index_with_etag(product, s3, t.bucket)
+    plan = make_plan(files, live, artless, cards, index_etag=live_etag) if args.catalog and args.images else None
     if plan:
-        plan.derived = plan_derived(product, files, lambda spec: read_live_derived(product, spec, s3, t.bucket))
+        plan.derived = plan_derived(product, files, lambda spec: read_live_derived_with_etag(product, spec, s3, t.bucket))
     if args.command == "publish":  # a dry run checks it too
         problem = derived_gate(product, args.catalog, t.public_base, config, plan, s3, t.bucket)
         if problem:

@@ -27,6 +27,7 @@ from typing import Callable, Optional, Sequence
 
 from cardvision.cdn import config as _config
 from cardvision.cdn.config import INDEX_CACHE, CdnConfig, DerivedSet, Refused
+from cardvision.cdn.target import put_index_conditional
 
 
 # 16- and 32-bit integer (and float) pixels: converting them to 8 bits would clip or wash them out.
@@ -84,6 +85,7 @@ class DerivedPlan:
     unchanged: int
     kept: dict                      # live records that stay listed (same spec only)
     respec: bool                    # the live index was made at another spec
+    index_etag: Optional[str] = None  # ETag of live derived index for conditional IfMatch put
 
     @property
     def todo(self) -> list[DerivedFile]:
@@ -94,24 +96,31 @@ class DerivedPlan:
         return set(self.kept) | {d.key for d in self.todo}
 
 
-def read_live_derived(product: CdnConfig, spec: DerivedSet, s3, bucket: str) -> dict:
+def read_live_derived_with_etag(product: CdnConfig, spec: DerivedSet, s3, bucket: str) -> tuple[dict, Optional[str]]:
     key = spec.index_key(product.art_prefix)
     try:
-        body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+        resp = s3.get_object(Bucket=bucket, Key=key)
+        body = resp["Body"].read()
     except Exception as e:  # botocore's NoSuchKey; anything else is a real error
         code = getattr(e, "response", {}).get("Error", {}).get("Code")
         if code in ("NoSuchKey", "404"):
-            return {}
+            return {}, None
         raise
     idx = json.loads(body)
     if not isinstance(idx, dict) or idx.get("schemaVersion") != 1 or not isinstance(idx.get("files"), dict):
         raise Refused(f"live {key} is malformed; refusing to merge into it")
-    return idx
+    etag = resp.get("ETag") if isinstance(resp, dict) else None
+    return idx, etag
 
 
-def plan_derived(product: CdnConfig, files: Sequence, read_live: Callable[[DerivedSet], dict]) -> list[DerivedPlan]:
+def read_live_derived(product: CdnConfig, spec: DerivedSet, s3, bucket: str) -> dict:
+    return read_live_derived_with_etag(product, spec, s3, bucket)[0]
+
+
+def plan_derived(product: CdnConfig, files: Sequence, read_live: Callable[[DerivedSet], object]) -> list[DerivedPlan]:
     """The sets to make: one file per card with art, new or redone against each set's live index.
-    `files` are the scanned art files, each knowing its cards."""
+    `files` are the scanned art files, each knowing its cards. `read_live` returns either a dict
+    or a ``(dict, etag)`` pair."""
     if not product.derived:
         return []
     sources: dict[str, object] = {}
@@ -134,7 +143,11 @@ def plan_derived(product: CdnConfig, files: Sequence, read_live: Callable[[Deriv
         clash = next((f.path for f in files if f.path.startswith(spec.name + "/")), None)
         if clash:
             raise Refused(f"art path {clash} is inside the derived set folder {product.art_prefix}{spec.name}/")
-        live = read_live(spec) or {}
+        raw_live = read_live(spec)
+        if isinstance(raw_live, tuple):
+            live, live_etag = raw_live[0] or {}, raw_live[1]
+        else:
+            live, live_etag = raw_live or {}, None
         respec = bool(live) and live.get("specHash") != spec.spec_hash
         live_files = {} if respec or not live else dict(live.get("files", {}))
         new, changed, unchanged = [], [], 0
@@ -148,7 +161,8 @@ def plan_derived(product: CdnConfig, files: Sequence, read_live: Callable[[Deriv
                 changed.append(d)
             else:
                 unchanged += 1
-        plans.append(DerivedPlan(spec, spec.index_key(product.art_prefix), new, changed, unchanged, live_files, respec))
+        plans.append(DerivedPlan(spec, spec.index_key(product.art_prefix), new, changed, unchanged, live_files, respec,
+                                 index_etag=live_etag))
     return plans
 
 
@@ -177,8 +191,10 @@ def derived_index(plan: DerivedPlan, landed: dict) -> dict:
 
 def write_derived_index(product: CdnConfig, plan: DerivedPlan, landed: dict, s3, bucket: str) -> int:
     idx = derived_index(plan, landed)
-    s3.put_object(Bucket=bucket, Key=plan.index_key, Body=json.dumps(idx, indent=1).encode(),
-                  ContentType="application/json", CacheControl=INDEX_CACHE)
+    put_index_conditional(
+        s3, bucket, plan.index_key, json.dumps(idx, indent=1).encode(),
+        cache_control=INDEX_CACHE, etag=plan.index_etag,
+    )
     return len(idx["files"])
 
 
