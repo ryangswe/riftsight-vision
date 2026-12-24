@@ -1,17 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Decides what a push to ``main`` does about a release, from facts it is given.
 
-``.github/workflows/release.yml`` gathers the facts (the tags on the remote, what the package
-index answers for the version, whether the GitHub release and a Publish run exist), runs this
-script, and then creates the release and starts the upload only as the script's outputs say. The
-decision itself reads no network and no git, so ``tests/test_release_plan.py`` runs it on made-up
-facts. The changelog parser lives here too; ``tests/test_release_process.py`` uses it.
+``.github/workflows/release.yml`` gathers the facts (the tags on the remote, what PyPI and npm
+answer for the version, whether the GitHub release and Publish / Publish npm runs exist), runs
+this script, and then creates the release and starts each upload only as the script's outputs
+say. The decision itself reads no network and no git, so ``tests/test_release_plan.py`` runs it
+on made-up facts. The changelog parser lives here too; ``tests/test_release_process.py`` uses it.
 
 Environment: ``VERSION``, ``COMMIT`` (the pushed commit), ``TAGS_FILE`` (the output of
-``git ls-remote --tags``), ``PYPI_STATUS`` (an HTTP status, or ``000``), ``RELEASE_EXISTS``
-(``true`` or ``false``), ``PUBLISH_RUNS`` (a count). ``--notes`` names the notes file to write.
-Outputs go to ``GITHUB_OUTPUT`` and the reason to ``GITHUB_STEP_SUMMARY`` when those are set.
-Exit 0 when the plan is to release or to do nothing, 1 on a refusal.
+``git ls-remote --tags``), ``PYPI_STATUS`` (an HTTP status, or ``000``), ``NPM_STATUS`` (an HTTP
+status, or ``000``), ``RELEASE_EXISTS`` (``true`` or ``false``), ``PUBLISH_RUNS`` (a count),
+``NPM_PUBLISH_RUNS`` (a count). ``--notes`` names the notes file to write. Outputs go to
+``GITHUB_OUTPUT`` and the reason to ``GITHUB_STEP_SUMMARY`` when those are set. Exit 0 when the
+plan is to release or to do nothing, 1 on a refusal.
 """
 
 from __future__ import annotations
@@ -64,6 +65,14 @@ def sort_key(version: str) -> tuple[int, int, int, float]:
     return int(major), int(minor), int(patch), float("inf") if candidate is None else int(candidate)
 
 
+def npm_version_of(version: str) -> str:
+    """Convert a PEP 440 toolkit version (``0.19.0rc1``) to npm SemVer (``0.19.0-rc.1``)."""
+    match = VERSION.fullmatch(version)
+    if not match or match.group(4) is None:
+        return version
+    return f"{match.group(1)}.{match.group(2)}.{match.group(3)}-rc.{match.group(4)}"
+
+
 def tags_of(listing: str) -> tuple[dict[str, str], list[str]]:
     """From ``git ls-remote --tags``: ``({tag: the commit it points at}, the version tags' versions)``."""
     commits: dict[str, str] = {}
@@ -80,10 +89,12 @@ class Facts:
     version: str
     commit: str
     tags: str                # the output of git ls-remote --tags
-    pypi_status: str         # the HTTP status for the version on the package index
+    pypi_status: str         # the HTTP status for the version on PyPI
     release_exists: bool
     publish_runs: int        # Publish workflow runs on the version's tag
     changelog: str
+    npm_status: str = "404"  # the HTTP status for the version on npm
+    npm_publish_runs: int = 0  # Publish npm workflow runs on the version's tag
 
 
 @dataclass(frozen=True)
@@ -93,6 +104,7 @@ class Plan:
     create: bool = False
     prerelease: bool = False
     dispatch: bool = False
+    dispatch_npm: bool = False
     notes: str = ""
 
 
@@ -119,21 +131,37 @@ def decide(facts: Facts) -> Plan:
         if facts.pypi_status != "404":
             return refuse(f"The package index answered {facts.pypi_status} instead of 404 for {version}; "
                           "it cannot be told whether the version is free, so nothing was created.")
+        if facts.npm_status == "200":
+            return refuse(f"{version} is already on npm; nothing was created.")
+        if facts.npm_status != "404":
+            return refuse(f"The npm registry answered {facts.npm_status} instead of 404 for {version}; "
+                          "it cannot be told whether the version is free, so nothing was created.")
         newest = max(versions, key=sort_key, default=None)
         if newest is not None and sort_key(version) < sort_key(newest):
             return refuse(f"{version} is lower than the newest version tag, v{newest}; nothing was created.")
-        return Plan("release", f"Releasing {tag}.", create=True, prerelease=prerelease, dispatch=True, notes=notes)
+        return Plan("release", f"Releasing {tag}.", create=True, prerelease=prerelease,
+                    dispatch=True, dispatch_npm=True, notes=notes)
     # A re-run: the tag is at this commit. Do only what is still missing.
     create = not facts.release_exists
     if create and notes is None:
         return refuse(f"The release {tag} is missing and CHANGELOG.md has no dated, non-empty section [{version}] "
                       "for its notes; nothing was created.")
     dispatch = facts.pypi_status == "404" and facts.publish_runs == 0
-    if not create and not dispatch:
-        return Plan("nothing", f"{tag} is already released and its upload already started or done.")
-    return Plan("release", f"Finishing {tag}: " + " and ".join(
-        part for part, wanted in (("creating the release", create), ("starting the upload", dispatch)) if wanted) + ".",
-        create=create, prerelease=prerelease, dispatch=dispatch, notes=notes or "")
+    dispatch_npm = facts.npm_status == "404" and facts.npm_publish_runs == 0
+    if not create and not dispatch and not dispatch_npm:
+        return Plan("nothing", f"{tag} is already released and its uploads already started or done.")
+    parts = [
+        part
+        for part, wanted in (
+            ("creating the release", create),
+            ("starting the PyPI upload", dispatch),
+            ("starting the npm upload", dispatch_npm),
+        )
+        if wanted
+    ]
+    return Plan("release", f"Finishing {tag}: " + " and ".join(parts) + ".",
+                create=create, prerelease=prerelease, dispatch=dispatch, dispatch_npm=dispatch_npm,
+                notes=notes or "")
 
 
 def facts_from(environment: dict[str, str]) -> Facts:
@@ -142,7 +170,9 @@ def facts_from(environment: dict[str, str]) -> Facts:
                  pypi_status=environment["PYPI_STATUS"].strip(),
                  release_exists=environment["RELEASE_EXISTS"].strip() == "true",
                  publish_runs=int(environment["PUBLISH_RUNS"].strip()),
-                 changelog=(ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))
+                 changelog=(ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+                 npm_status=environment["NPM_STATUS"].strip(),
+                 npm_publish_runs=int(environment["NPM_PUBLISH_RUNS"].strip()))
 
 
 def main(argv: list[str] | None = None, environment: dict[str, str] | None = None) -> int:
@@ -164,7 +194,7 @@ def main(argv: list[str] | None = None, environment: dict[str, str] | None = Non
     if output:
         with open(output, "a", encoding="utf-8") as handle:
             handle.write(f"create={str(plan.create).lower()}\nprerelease={str(plan.prerelease).lower()}\n"
-                         f"dispatch={str(plan.dispatch).lower()}\n")
+                         f"dispatch={str(plan.dispatch).lower()}\ndispatch_npm={str(plan.dispatch_npm).lower()}\n")
     print(plan.reason)
     return 0
 

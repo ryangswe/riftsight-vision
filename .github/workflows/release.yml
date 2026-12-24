@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # A push to main that raises the version in pyproject.toml tags it, publishes the GitHub release
-# with the changelog section as its notes, and starts the Publish workflow for the package
-# index. Publish still waits for the maintainer's approval of the `pypi` environment; nothing here
-# reaches the index. A push that leaves the version alone does nothing.
+# with the changelog section as its notes, and starts both the PyPI (`publish.yml`) and npm
+# (`publish-npm.yml`) publish workflows. Each upload still waits for the maintainer's approval of
+# its protected environment (`pypi` and `npm`); nothing here reaches either registry. A push that
+# leaves the version alone does nothing.
 #
 # tests/release_plan.py decides, before anything is written: it refuses a version with no dated
-# changelog section, one already on the index, one the index cannot be asked about, and one lower
-# than the newest version tag. A re-run does only what is still missing. A tag made with the
-# workflow token starts no workflow, so the upload is started by a dispatch.
+# changelog section, one already on PyPI or npm, one either registry cannot be asked about, and
+# one lower than the newest version tag. A re-run does only what is still missing. A tag made with
+# the workflow token starts no workflow, so both uploads are started by dispatch.
 name: Release
 
 on:
@@ -20,7 +21,7 @@ permissions:
 
 jobs:
   release:
-    name: Tag, release and start the upload
+    name: Tag, release and start the uploads
     if: github.repository == 'ryangswe/riftsight-vision'
     runs-on: ubuntu-latest
     concurrency: release
@@ -36,17 +37,22 @@ jobs:
       - name: Gather the facts
         run: |
           version="$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          npm_version="$(python3 -c "import re, sys; m = re.fullmatch(r'(\d+\.\d+\.\d+)rc(\d+)', sys.argv[1]); print(f'{m[1]}-rc.{m[2]}' if m else sys.argv[1])" "$version")"
           git ls-remote --tags origin 'refs/tags/v*' > "${RUNNER_TEMP}/tags.txt"
           status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 "https://pypi.org/pypi/cardvision/${version}/json" || true)"
+          npm_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 "https://registry.npmjs.org/@cardvision%2Fcore/${npm_version}" || true)"
           if gh release view "v${version}" > /dev/null 2>&1; then exists=true; else exists=false; fi
           runs="$(gh run list --workflow publish.yml --branch "v${version}" --json databaseId --jq length)"
+          npm_runs="$(gh run list --workflow publish-npm.yml --branch "v${version}" --json databaseId --jq length)"
           {
             echo "VERSION=${version}"
             echo "COMMIT=${GITHUB_SHA}"
             echo "TAGS_FILE=${RUNNER_TEMP}/tags.txt"
             echo "PYPI_STATUS=${status:-000}"
+            echo "NPM_STATUS=${npm_status:-000}"
             echo "RELEASE_EXISTS=${exists}"
             echo "PUBLISH_RUNS=${runs}"
+            echo "NPM_PUBLISH_RUNS=${npm_runs}"
           } >> "$GITHUB_ENV"
       - name: Decide
         id: plan
@@ -59,6 +65,9 @@ jobs:
           else
             gh release create "v${VERSION}" --title "v${VERSION}" --target "$GITHUB_SHA" --notes-file "${RUNNER_TEMP}/notes.md"
           fi
-      - name: Start the upload, which waits for approval
+      - name: Start the PyPI upload, which waits for approval
         if: steps.plan.outputs.dispatch == 'true'
         run: gh workflow run publish.yml --ref "v${VERSION}" -f target=pypi
+      - name: Start the npm upload, which waits for approval
+        if: steps.plan.outputs.dispatch_npm == 'true'
+        run: gh workflow run publish-npm.yml --ref "v${VERSION}" -f target=npm

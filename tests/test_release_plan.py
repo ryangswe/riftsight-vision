@@ -54,34 +54,36 @@ def listing(**tags: str) -> str:
 
 def facts(**changes) -> Facts:
     base = dict(version="0.12.0", commit=HERE, tags="".join([f"{OLDER}\trefs/tags/v0.11.0\n"]), pypi_status="404",
-                release_exists=False, publish_runs=0, changelog=CHANGELOG)
+                release_exists=False, publish_runs=0, changelog=CHANGELOG, npm_status="404", npm_publish_runs=0)
     return Facts(**{**base, **changes})
 
 
 # Row 1: the version is not raised.
 def test_a_push_that_leaves_the_version_alone_does_nothing():
     plan = decide(facts(version="0.11.0", tags=listing(**{"0.11.0": OLDER})))
-    assert plan.action == "nothing" and not plan.create and not plan.dispatch
+    assert plan.action == "nothing" and not plan.create and not plan.dispatch and not plan.dispatch_npm
 
 
 def test_an_annotated_tag_is_read_through_its_commit():
     tags = f"{'c' * 40}\trefs/tags/v0.11.0\n{OLDER}\trefs/tags/v0.11.0^{{}}\n"
-    assert decide(facts(version="0.11.0", tags=tags, commit=OLDER, release_exists=True, pypi_status="200")).action == "nothing"
+    assert decide(facts(version="0.11.0", tags=tags, commit=OLDER, release_exists=True, pypi_status="200", npm_status="200")).action == "nothing"
     assert decide(facts(version="0.11.0", tags=tags, commit="c" * 40, release_exists=True)).action == "nothing"
 
 
-# Row 2: a raised version with a dated section, free on the index.
+# Row 2: a raised version with a dated section, free on both registries.
 def test_a_raised_version_is_released_with_the_sections_body_as_notes():
     plan = decide(facts())
-    assert (plan.action, plan.create, plan.dispatch, plan.prerelease) == ("release", True, True, False)
+    assert (plan.action, plan.create, plan.dispatch, plan.dispatch_npm, plan.prerelease) == ("release", True, True, True, False)
     assert plan.notes == FINAL_NOTES
     assert not plan.notes.startswith("##")
 
 
 def test_a_release_candidate_is_a_prerelease():
     plan = decide(facts(version="0.12.0rc1"))
-    assert (plan.action, plan.prerelease, plan.dispatch) == ("release", True, True)
+    assert (plan.action, plan.prerelease, plan.dispatch, plan.dispatch_npm) == ("release", True, True, True)
     assert plan.notes == "### Added\n\n- A candidate.\n"
+    assert release_plan.npm_version_of("0.12.0rc1") == "0.12.0-rc.1"
+    assert release_plan.npm_version_of("0.12.0") == "0.12.0"
 
 
 def test_a_release_after_a_candidate_is_not_lower_than_it():
@@ -120,16 +122,27 @@ def test_a_raised_version_without_a_dated_section_is_refused_by_name(changelog):
     assert plan.action == "refuse" and "[0.12.0]" in plan.reason and not plan.create and not plan.dispatch
 
 
-# Row 4: the index and the order of versions.
+# Row 4: the registries and the order of versions.
 def test_a_version_already_on_the_index_is_refused():
     plan = decide(facts(pypi_status="200"))
-    assert plan.action == "refuse" and "already on the package index" in plan.reason and not plan.create
+    assert plan.action == "refuse" and "already on the package index" in plan.reason and not plan.create and not plan.dispatch_npm
 
 
 @pytest.mark.parametrize("status", ["000", "500", "503", "429", "403", ""])
 def test_an_index_that_does_not_answer_404_is_refused(status):
     plan = decide(facts(pypi_status=status))
-    assert plan.action == "refuse" and "instead of 404" in plan.reason and not plan.create and not plan.dispatch
+    assert plan.action == "refuse" and "instead of 404" in plan.reason and not plan.create and not plan.dispatch and not plan.dispatch_npm
+
+
+def test_a_version_already_on_npm_is_refused():
+    plan = decide(facts(npm_status="200"))
+    assert plan.action == "refuse" and "already on npm" in plan.reason and not plan.create and not plan.dispatch and not plan.dispatch_npm
+
+
+@pytest.mark.parametrize("status", ["000", "500", "503", "429", "403", ""])
+def test_npm_that_does_not_answer_404_is_refused(status):
+    plan = decide(facts(npm_status=status))
+    assert plan.action == "refuse" and "instead of 404" in plan.reason and not plan.create and not plan.dispatch and not plan.dispatch_npm
 
 
 def test_a_version_lower_than_the_newest_tag_is_refused():
@@ -153,31 +166,45 @@ def test_tags_that_are_not_versions_are_ignored_when_ordering():
 
 # Row 6: a re-run, the tag at this commit.
 def test_a_rerun_with_everything_done_does_nothing():
-    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, publish_runs=1))
-    assert plan.action == "nothing" and not plan.create and not plan.dispatch
+    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, publish_runs=1, npm_publish_runs=1))
+    assert plan.action == "nothing" and not plan.create and not plan.dispatch and not plan.dispatch_npm
 
 
 def test_a_rerun_with_only_the_release_missing_creates_only_the_release():
-    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), publish_runs=1))
-    assert (plan.action, plan.create, plan.dispatch) == ("release", True, False)
+    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), publish_runs=1, npm_publish_runs=1))
+    assert (plan.action, plan.create, plan.dispatch, plan.dispatch_npm) == ("release", True, False, False)
     assert plan.notes == FINAL_NOTES
 
 
-def test_a_rerun_with_only_the_upload_missing_dispatches_only():
+def test_a_rerun_with_only_the_pypi_upload_missing_dispatches_only_pypi():
+    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, npm_publish_runs=1))
+    assert (plan.action, plan.create, plan.dispatch, plan.dispatch_npm) == ("release", False, True, False)
+
+
+def test_a_rerun_with_only_the_npm_upload_missing_dispatches_only_npm():
+    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, publish_runs=1))
+    assert (plan.action, plan.create, plan.dispatch, plan.dispatch_npm) == ("release", False, False, True)
+
+
+def test_a_rerun_with_both_uploads_missing_dispatches_both():
     plan = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True))
-    assert (plan.action, plan.create, plan.dispatch) == ("release", False, True)
+    assert (plan.action, plan.create, plan.dispatch, plan.dispatch_npm) == ("release", False, True, True)
 
 
 @pytest.mark.parametrize("status", ["200", "000", "500"])
-def test_a_rerun_never_dispatches_unless_the_index_says_404(status):
-    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, pypi_status=status))
-    assert plan.action == "nothing" and not plan.dispatch
+def test_a_rerun_never_dispatches_unless_each_registry_says_404(status):
+    plan = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, pypi_status=status, npm_status=status))
+    assert plan.action == "nothing" and not plan.dispatch and not plan.dispatch_npm
+    only_npm = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, pypi_status=status, npm_status="404"))
+    assert (only_npm.action, only_npm.dispatch, only_npm.dispatch_npm) == ("release", False, True)
+    only_pypi = decide(facts(tags=listing(**{"0.12.0": HERE}), release_exists=True, pypi_status="404", npm_status=status))
+    assert (only_pypi.action, only_pypi.dispatch, only_pypi.dispatch_npm) == ("release", True, False)
 
 
 def test_a_rerun_does_not_recheck_ordering_or_the_index_before_finishing():
     # The tag is this commit's own, so a higher tag made since does not make it a refusal.
     tags = listing(**{"0.12.0": HERE, "0.13.0": OLDER})
-    plan = decide(facts(tags=tags, publish_runs=1))
+    plan = decide(facts(tags=tags, publish_runs=1, npm_publish_runs=1))
     assert (plan.action, plan.create) == ("release", True)
 
 
@@ -193,8 +220,9 @@ def run(tmp_path, monkeypatch, **overrides):
     changelog = tmp_path / "CHANGELOG.md"
     changelog.write_text(CHANGELOG, encoding="utf-8")
     monkeypatch.setattr(release_plan, "ROOT", tmp_path)
-    environment = {"VERSION": "0.12.0", "COMMIT": HERE, "TAGS_FILE": str(tags), "PYPI_STATUS": "404", "RELEASE_EXISTS": "false",
-                   "PUBLISH_RUNS": "0", "GITHUB_OUTPUT": str(tmp_path / "out"), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    environment = {"VERSION": "0.12.0", "COMMIT": HERE, "TAGS_FILE": str(tags), "PYPI_STATUS": "404",
+                   "NPM_STATUS": "404", "RELEASE_EXISTS": "false", "PUBLISH_RUNS": "0", "NPM_PUBLISH_RUNS": "0",
+                   "GITHUB_OUTPUT": str(tmp_path / "out"), "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
                    **overrides}
     notes = tmp_path / "notes.md"
     return release_plan.main(["--notes", str(notes)], environment), notes
@@ -204,7 +232,7 @@ def test_the_script_writes_the_notes_and_the_outputs(tmp_path, monkeypatch):
     code, notes = run(tmp_path, monkeypatch)
     assert code == 0
     assert notes.read_text(encoding="utf-8") == FINAL_NOTES
-    assert (tmp_path / "out").read_text(encoding="utf-8") == "create=true\nprerelease=false\ndispatch=true\n"
+    assert (tmp_path / "out").read_text(encoding="utf-8") == "create=true\nprerelease=false\ndispatch=true\ndispatch_npm=true\n"
 
 
 def test_the_script_writes_nothing_on_a_refusal(tmp_path, monkeypatch, capsys):
@@ -217,4 +245,4 @@ def test_the_script_writes_nothing_on_a_refusal(tmp_path, monkeypatch, capsys):
 def test_the_script_does_nothing_for_an_old_tag(tmp_path, monkeypatch):
     code, notes = run(tmp_path, monkeypatch, VERSION="0.11.0")
     assert code == 0 and not notes.exists()
-    assert (tmp_path / "out").read_text(encoding="utf-8") == "create=false\nprerelease=false\ndispatch=false\n"
+    assert (tmp_path / "out").read_text(encoding="utf-8") == "create=false\nprerelease=false\ndispatch=false\ndispatch_npm=false\n"

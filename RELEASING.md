@@ -39,11 +39,12 @@ should be worth their reading the changelog.
 
 Steps 3 and 4 happen on their own when the pull request of step 1 is merged: the Release
 workflow (`.github/workflows/release.yml`) tags the merge commit, publishes the release (a
-version with `rcN` is a pre-release) and starts Publish with the target `pypi`. What is left is
-to approve the upload. It refuses, and creates nothing, when the changelog has no dated section
-for the version, the version is already on the index or the index cannot be asked, or the
-version is lower than the newest version tag. A re-run does only what is still missing. The
-commands above stay as the fallback when it did not run or was refused.
+version with `rcN` is a pre-release) and starts both Publish (`target: pypi`) and Publish npm
+(`target: npm`). What is left is to approve each upload in its protected environment (`pypi` and
+`npm`). It refuses, and creates nothing, when the changelog has no dated section for the version,
+the version is already on PyPI or npm or either registry cannot be asked, or the version is lower
+than the newest version tag. A re-run does only what is still missing. The commands above stay as
+the fallback when it did not run or was refused.
 
 To prepare the version commit of step 1, run `python tests/release_prepare.py --version X.Y.Z
 --check` to see the plan, then the same without `--check` on a clean tree. It moves the Unreleased
@@ -64,12 +65,14 @@ Steps 1, 3 and 4. A patch never breaks the public surface.
 
 The standalone `@cardvision/core` package is staged from `browser/` by
 `npm --prefix browser run pack:core` (version synced from `pyproject.toml`, keeping
-`onnxruntime-web` pinned in `dependencies`) and published to npm by hand via
+`onnxruntime-web` pinned in `dependencies`) and published to npm via
 [`.github/workflows/publish-npm.yml`](.github/workflows/publish-npm.yml) using GitHub Actions
 OIDC Trusted Publishing (no static npm token):
 
-1. After `vX.Y.Z` is tagged, run **Actions → Publish npm → Run workflow** from tag `vX.Y.Z` with
-   `target: npm` (or via `gh workflow run publish-npm.yml --ref vX.Y.Z -f target=npm`).
+1. Merging a version-bump pull request into `main` triggers `.github/workflows/release.yml`, which
+   tags `vX.Y.Z` and dispatches **Publish npm** (`target: npm`) automatically alongside PyPI. As a
+   fallback, run **Actions → Publish npm → Run workflow** from tag `vX.Y.Z` with `target: npm` (or
+   `gh workflow run publish-npm.yml --ref vX.Y.Z -f target=npm`).
 2. Approve the pending deployment in the protected `npm` environment.
 3. The workflow checks that the tag matches the package version, runs the isolated tarball smoke
    test (`browser/test/pack-core.test.ts`), publishes with `--access public --provenance`
