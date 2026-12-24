@@ -64,6 +64,9 @@ export interface EmbedderSettings {
 }
 
 export const SPATIAL_OUTPUT_NAME = "spatial";
+export const PATCH_TOKENS_OUTPUT_NAME = "patch_tokens";
+
+type SpatialLayout = { name: string; layout: "nchw" | "npc"; shape: readonly [number, number, number] };
 
 export class Embedder implements BatchEmbedder {
   private constructor(
@@ -73,8 +76,9 @@ export class Embedder implements BatchEmbedder {
     private readonly settings: EmbedderSettings,
     /** How long the session took to create and to run once, on `ep`. */
     readonly setup: SessionSetup,
-    /** Spatial shape `[C, H, W]` when the ONNX model also exposes a `spatial` output, else null. */
+    /** Spatial shape `[C, H, W]` when the ONNX model exposes `spatial` or `patch_tokens`, else null. */
     readonly spatialShape: readonly [number, number, number] | null,
+    private readonly spatialLayout: SpatialLayout | null,
   ) {}
 
   /**
@@ -84,17 +88,28 @@ export class Embedder implements BatchEmbedder {
    */
   static async create(modelBytes: Uint8Array, settings: EmbedderSettings, providers: readonly ExecutionProvider[]): Promise<Embedder | null> {
     const n = settings.inputSize;
-    let spatialShape: readonly [number, number, number] | null = null;
+    let detected: SpatialLayout | null = null;
     const opened = await createSession(modelBytes, providers, async (session) => {
       const out = await session.run({ [settings.inputName]: float32Tensor(new Float32Array(3 * n * n), [1, 3, n, n]) });
       if (out[settings.outputName]?.data.length !== settings.dim) return false;
       const sp = out[SPATIAL_OUTPUT_NAME];
       if (sp && sp.dims.length === 4 && sp.dims[1]! > 0 && sp.dims[2]! > 0 && sp.dims[3]! > 0) {
-        spatialShape = [sp.dims[1]!, sp.dims[2]!, sp.dims[3]!];
+        detected = { name: SPATIAL_OUTPUT_NAME, layout: "nchw", shape: [sp.dims[1]!, sp.dims[2]!, sp.dims[3]!] };
+      } else {
+        const pt = out[PATCH_TOKENS_OUTPUT_NAME];
+        if (pt && pt.dims.length === 3 && pt.dims[1]! > 0 && pt.dims[2]! > 0) {
+          const side = Math.round(Math.sqrt(pt.dims[1]!));
+          if (side * side === pt.dims[1]!) {
+            detected = { name: PATCH_TOKENS_OUTPUT_NAME, layout: "npc", shape: [pt.dims[2]!, side, side] };
+          }
+        }
       }
       return true;
     });
-    return opened ? new Embedder(opened.session, opened.ep, settings, { createMs: opened.createMs, firstRunMs: opened.firstRunMs }, spatialShape) : null;
+    const layout = detected as SpatialLayout | null;
+    return opened
+      ? new Embedder(opened.session, opened.ep, settings, { createMs: opened.createMs, firstRunMs: opened.firstRunMs }, layout ? layout.shape : null, layout)
+      : null;
   }
 
   /** Embed `n` preprocessed crops (concatenated channel-first tensors). The model normalizes
@@ -139,12 +154,30 @@ export class Embedder implements BatchEmbedder {
     gridW: number,
   ): Promise<SpatialBatchResult> {
     const { inputName, outputName, inputSize, dim } = this.settings;
+    const layout = this.spatialLayout!;
     const out = await this.session.run({ [inputName]: float32Tensor(data, [n, 3, inputSize, inputSize]) });
     const embeddings = out[outputName]!.data as Float32Array;
     if (embeddings.length !== n * dim) throw new Error(`unexpected embedding size ${embeddings.length} for ${n} crops`);
-    const spatial = out[SPATIAL_OUTPUT_NAME]!.data as Float32Array;
-    const expected = n * channels * gridH * gridW;
-    if (spatial.length !== expected) throw new Error(`unexpected spatial size ${spatial.length} for ${n} crops`);
+    const raw = out[layout.name]!.data as Float32Array;
+    const cells = gridH * gridW;
+    const expected = n * channels * cells;
+    if (raw.length !== expected) throw new Error(`unexpected spatial size ${raw.length} for ${n} crops`);
+    if (layout.layout === "nchw") {
+      return { embeddings, spatial: raw, channels, gridH, gridW };
+    }
+    // Transpose ViT patch_tokens [n, cells, channels] -> [n, channels, gridH, gridW].
+    const spatial = new Float32Array(expected);
+    const cropStride = channels * cells;
+    for (let i = 0; i < n; i++) {
+      const srcCrop = i * cropStride;
+      const dstCrop = i * cropStride;
+      for (let p = 0; p < cells; p++) {
+        const srcCell = srcCrop + p * channels;
+        for (let c = 0; c < channels; c++) {
+          spatial[dstCrop + c * cells + p] = raw[srcCell + c]!;
+        }
+      }
+    }
     return { embeddings, spatial, channels, gridH, gridW };
   }
 

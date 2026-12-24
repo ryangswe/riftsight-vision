@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 
 from cardvision.core.onnx import Preprocess
-from cardvision.core.preprocess import rot4
+from cardvision.core.preprocess import is_unit_range_preprocess, rot4
 from cardvision.infer.pipeline import Card, FrameResult, reported_box
 from cardvision.recognize.accept import AcceptRule
 from cardvision.recognize.looks import NO_OTHER_IDENTITY
@@ -70,8 +70,9 @@ def classify_card_reason(card: Card, accept: AcceptRule) -> tuple[str, str]:
 
 def reconstruct_model_input_rgb(crop_rgb: np.ndarray, look: int, preprocess: Preprocess) -> np.ndarray:
     """Apply the recognizer's exact preprocessing + quarter-turn rotation and denormalize back to uint8 RGB."""
-    tensor = rot4(preprocess(crop_rgb))[look % 4]  # (3, H, W) float32 in [-1, 1]
-    chw = np.clip(np.rint((tensor * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+    tensor = rot4(preprocess(crop_rgb))[look % 4]  # (3, H, W) float32 in [0, 1] or [-1, 1]
+    scaled = tensor * 255.0 if is_unit_range_preprocess(preprocess) else (tensor * 0.5 + 0.5) * 255.0
+    chw = np.clip(np.rint(scaled), 0, 255).astype(np.uint8)
     return np.ascontiguousarray(np.transpose(chw, (1, 2, 0)))
 
 

@@ -25,7 +25,7 @@ export type PoolVersion = 1 | 2;
  *  clipped to the frame and cut down to a whole number (see `cropRgba`). */
 export type CropEdges = "truncate";
 
-export type PreprocessingId = "full128";
+export type PreprocessingId = "full128" | "dinov2_224";
 
 /** A preprocessing contract, as a release document and a bank file write it. */
 export interface PreprocessingContract {
@@ -36,14 +36,19 @@ export interface PreprocessingContract {
   centerMask: boolean;
   poolVersion: PoolVersion;
   crop: CropEdges;
+  /** Value range when not the legacy `[-1, 1]` scale: `"01"` divides float32 cell means by 255. */
+  range?: "01";
 }
 
 /**
- * The contracts this runtime implements. `full128` is the whole crop pooled to 128 x 128 with
- * pool version 2 and normalized; the aspect ratio is not preserved.
+ * The contracts this runtime implements.
+ * - `full128`: whole crop pooled to 128 x 128 with pool version 2 and normalized to `[-1, 1]`.
+ * - `dinov2_224`: whole crop pooled to 224 x 224 with pool version 2 and scaled to `[0, 1]`
+ *   (the exported DINOv2 ONNX graph applies ImageNet RGB mean/std internally).
  */
 export const PREPROCESSING: Readonly<Record<PreprocessingId, Readonly<PreprocessingContract>>> = {
   full128: { id: "full128", size: 128, centerMask: false, poolVersion: 2, crop: "truncate" },
+  dinov2_224: { id: "dinov2_224", size: 224, centerMask: false, poolVersion: 2, crop: "truncate", range: "01" },
 };
 
 export function isPreprocessingId(v: unknown): v is PreprocessingId {
@@ -146,18 +151,21 @@ export function toContractTensor(
   rgba: Uint8ClampedArray | Uint8Array,
   srcW: number,
   srcH: number,
-  contract: Pick<PreprocessingContract, "size" | "poolVersion">,
+  contract: Pick<PreprocessingContract, "size" | "poolVersion" | "range">,
 ): Float32Array {
   const n = contract.size;
   const pooled = boxAverageRgb(rgba, srcW, srcH, n, n, contract.poolVersion);
   const out = new Float32Array(3 * n * n);
   const plane = n * n;
+  const unitRange = contract.range === "01";
   for (let i = 0; i < plane; i++) {
     for (let c = 0; c < 3; c++) {
       let v = Math.fround(pooled[i * 3 + c]!);
       v = Math.fround(v / 255);
-      v = Math.fround(v - 0.5);
-      v = Math.fround(v / 0.5);
+      if (!unitRange) {
+        v = Math.fround(v - 0.5);
+        v = Math.fround(v / 0.5);
+      }
       out[c * plane + i] = v;
     }
   }

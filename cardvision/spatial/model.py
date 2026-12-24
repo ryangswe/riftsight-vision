@@ -9,11 +9,49 @@ request ``["embeddings", "spatial"]`` in a single forward pass.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
 SPATIAL_OUTPUT = "spatial"
+PATCH_TOKENS_OUTPUT = "patch_tokens"
+SPATIAL_OUTPUTS = (SPATIAL_OUTPUT, PATCH_TOKENS_OUTPUT)
 _PREFERRED_SPATIAL_SIDE = 8
+
+
+def resolve_spatial_output(session: Any, spatial_output: str | None = None) -> tuple[str, str, int, int, int]:
+    """Identify the recognizer session's spatial output tensor.
+
+    Returns ``(output_name, layout, channels, grid_h, grid_w)`` where ``layout`` is ``"nchw"``
+    for 4D ``[B, C, H, W]`` (CNN ``spatial``) or ``"npc"`` for 3D ``[B, H*W, C]`` (ViT
+    ``patch_tokens`` with square grid ``H == W``).
+    """
+    outputs = session.get_outputs()
+    by_name = {o.name: o for o in outputs}
+    if spatial_output is not None:
+        if spatial_output not in by_name:
+            raise ValueError(
+                f"recognizer model has no {spatial_output!r} output (outputs: {list(by_name)}); "
+                "expose it with cardvision build-spatial --model-out"
+            )
+        meta = by_name[spatial_output]
+    else:
+        meta = next((by_name[name] for name in SPATIAL_OUTPUTS if name in by_name), None)
+        if meta is None:
+            raise ValueError(
+                f"recognizer model has no spatial output ({SPATIAL_OUTPUTS}; outputs: {list(by_name)}); "
+                "expose it with cardvision build-spatial --model-out"
+            )
+    shape = meta.shape
+    if len(shape) == 4 and all(isinstance(d, int) and d > 0 for d in shape[1:]):
+        return meta.name, "nchw", int(shape[1]), int(shape[2]), int(shape[3])
+    if len(shape) == 3 and isinstance(shape[1], int) and shape[1] > 0 and isinstance(shape[2], int) and shape[2] > 0:
+        side = math.isqrt(int(shape[1]))
+        if side * side == int(shape[1]):
+            return meta.name, "npc", int(shape[2]), side, side
+    raise ValueError(
+        f"{meta.name!r} output must have static [B, C, H, W] or square [B, S*S, C] shape, got {shape}"
+    )
 
 
 def _tensor_shapes(model: Any) -> dict[str, list[int]]:

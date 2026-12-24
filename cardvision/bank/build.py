@@ -127,7 +127,7 @@ from cardvision.core.bank import (
 )
 from cardvision.core.catalog import Catalog, is_url
 from cardvision.core.onnx import output_width, run_batched
-from cardvision.core.preprocess import CONTRACTS, FULL128, POOL_V2, input_size, preprocessor
+from cardvision.core.preprocess import CONTRACTS, DINOV2_224, FULL128, POOL_V2, input_size, preprocessor
 from cardvision.core.body import ART_LIMIT, read_capped
 from cardvision.core.tls import CERTIFICATE_HELP, CertificatesMissing, is_certificate_failure, tls_context
 
@@ -150,6 +150,8 @@ DEDUPE_KEY = "dedupe"
 PREPROCESSING: dict[str, dict[str, Any]] = {
     FULL128: {"id": FULL128, "size": input_size(FULL128), "centerMask": False, "poolVersion": POOL_V2,
               "crop": "truncate"},
+    DINOV2_224: {"id": DINOV2_224, "size": input_size(DINOV2_224), "centerMask": False, "poolVersion": POOL_V2,
+                 "crop": "truncate", "range": "01"},
 }
 
 Progress = Callable[[int, int], None]

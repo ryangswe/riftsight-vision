@@ -267,6 +267,13 @@ describe("inspector-core classification, crop reconstruction, hit-testing, and p
     const ccw90 = reconstructModelInputRgba(frame, [16.4, 16.4, 32, 32], 1, PREPROCESSING.full128);
     expect(ccw90.modelInput.rgba[0]).toBeLessThan(30);
     expect(ccw90.modelInput.rgba[(127 * 128) * 4]).toBeGreaterThan(230);
+
+    // dinov2_224 uses [0, 1] scale (pure dark stays ~10, not washed out to 128).
+    const dino = reconstructModelInputRgba(frame, [16.4, 16.4, 32, 32], 0, PREPROCESSING.dinov2_224);
+    expect(dino.modelInput.width).toBe(224);
+    expect(dino.modelInput.height).toBe(224);
+    expect(dino.modelInput.rgba[0]).toBeGreaterThan(230);
+    expect(dino.modelInput.rgba[(223 * 224) * 4]).toBeLessThan(20);
   });
 
   it("prefers active boxes and smallest enclosing box in pickBoxAtPoint", () => {

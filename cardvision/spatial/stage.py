@@ -21,10 +21,13 @@ from typing import Any
 import numpy as np
 
 from cardvision.spatial.index import (
+    FORMAT_VERSION_V2,
     SpatialIndex,
+    SpatialScale,
     bank_mismatch,
     is_spatial_index,
     normalize_spatial_chw,
+    pool_spatial_cells,
     read_spatial_file,
 )
 
@@ -38,6 +41,7 @@ class SpatialConfig:
 
     embedding_top_k: int = 5
     top_k_cells: int = 32
+    top_k_fraction: float = 0.5
     neighborhood_radius: int = 1
     min_evidence: float = 0.032
     full_evidence: float = 0.09
@@ -90,6 +94,7 @@ def parse_spatial_config(raw: Mapping[str, Any], base_dir: Path | None = None) -
     cfg = SpatialConfig(
         embedding_top_k=int(cand.get("embeddingTopK", 5)),
         top_k_cells=int(match.get("topKCells", 32)),
+        top_k_fraction=float(match.get("topKFraction", 0.5)),
         neighborhood_radius=int(match.get("neighborhoodRadius", 1)),
         min_evidence=float(fusion.get("minEvidence", 0.032)),
         full_evidence=float(fusion.get("fullEvidence", 0.09)),
@@ -102,7 +107,7 @@ def parse_spatial_config(raw: Mapping[str, Any], base_dir: Path | None = None) -
         index_path=index_path,
         index_sha256=index_sha256,
     )
-    if cfg.embedding_top_k < 1 or cfg.top_k_cells < 1 or cfg.neighborhood_radius < 0 or cfg.full_evidence <= 0:
+    if cfg.embedding_top_k < 1 or cfg.top_k_cells < 1 or not (0.0 < cfg.top_k_fraction <= 1.0) or cfg.neighborhood_radius < 0 or cfg.full_evidence <= 0:
         raise ValueError("invalid spatial stage numeric settings")
     return cfg
 
@@ -196,9 +201,12 @@ class SpatialStage:
         self.config = config
         self.index = index
         self._position = {cid: pos for pos, cid in enumerate(index.card_ids)}
-        self._nbrs = _neighbors(index.grid_h, index.grid_w, config.neighborhood_radius)
-        self._cells_count = index.grid_h * index.grid_w
+        self._scales = index.active_scales
+        self._scale_nbrs = tuple(_neighbors(sc.grid_h, sc.grid_w, config.neighborhood_radius) for sc in self._scales)
+        self._nbrs = self._scale_nbrs[-1]
+        self._cells_count = self._scales[-1].grid_h * self._scales[-1].grid_w
         self._top_k_cells = min(config.top_k_cells, self._cells_count)
+        self._weight_sum = sum(sc.weight for sc in self._scales)
 
     @classmethod
     def open(cls, path: str | Path, bank: str | Path | None = None) -> SpatialStage:
@@ -235,47 +243,117 @@ class SpatialStage:
             return cosine + self.config.weight * min(evidence, self.config.full_evidence) / self.config.full_evidence
         return cosine - self.config.penalty
 
-    def _raw_scores(self, query_cells: np.ndarray, positions: Sequence[int]) -> np.ndarray:
-        """Compute trimmed top-K local-neighborhood MaxSim between query ``(P, C)`` and candidate positions."""
+    def _pool_visibility_mask(
+        self,
+        visibility_mask: np.ndarray | None,
+        src_h: int,
+        src_w: int,
+        dst_h: int,
+        dst_w: int,
+    ) -> np.ndarray | None:
+        if visibility_mask is None:
+            return None
+        mask = np.asarray(visibility_mask, dtype=np.float32)
+        if mask.shape == (src_h, src_w):
+            grid = mask
+        elif mask.shape == (src_h * src_w,):
+            grid = mask.reshape(src_h, src_w)
+        else:
+            raise ValueError(f"visibility_mask shape {mask.shape} does not match spatial grid {src_h}x{src_w}")
+        if src_h == dst_h and src_w == dst_w:
+            pooled = grid
+        else:
+            step_h, step_w = src_h // dst_h, src_w // dst_w
+            pooled = grid.reshape(dst_h, step_h, dst_w, step_w).mean(axis=(1, 3))
+        flat = pooled.reshape(-1) >= 0.5
+        return flat if bool(flat.any()) else None
+
+    def _score_scale(
+        self,
+        scale_index: int,
+        scale: SpatialScale,
+        query_cells: np.ndarray,
+        positions: Sequence[int],
+        vis_flat: np.ndarray | None,
+    ) -> np.ndarray:
         k = len(positions)
         if k == 0:
             return np.zeros((0,), dtype=np.float32)
-        p = self._cells_count
-        if self.index.bits == 1:
-            med = self.index.channel_median
+        p = scale.grid_h * scale.grid_w
+        nbrs = self._scale_nbrs[scale_index]
+        if scale.bits == 1:
+            med = scale.channel_median
             q_bits = np.packbits(
                 (query_cells > med[None, :] if med is not None else query_cells > 0).astype(np.uint8),
                 axis=-1,
             )  # (P, C//8)
-            cand_bits = np.stack([self.index.card_bits_1(pos) for pos in positions], axis=0)  # (K, P, C//8)
-            half_c = self.index.channels / 2.0
+            cand_bits = np.stack([self.index.card_scale_bits_1(pos, scale_index) for pos in positions], axis=0)
+            half_c = scale.channels / 2.0
             best = np.empty((k, p), dtype=np.float32)
             for cell in range(p):
-                nbr = self._nbrs[cell]
+                nbr = nbrs[cell]
                 xor = np.bitwise_xor(q_bits[cell][None, None, :], cand_bits[:, nbr, :])
                 ham = _POPCNT_LUT[xor].sum(axis=-1)
                 best[:, cell] = 1.0 - ham.min(axis=1) / half_c
-            return np.sort(best, axis=1)[:, p - self._top_k_cells :].mean(axis=1)
+        else:
+            cand_cells = np.stack([self.index.card_scale_cells(pos, scale_index) for pos in positions], axis=0)
+            sim = np.einsum("pd,kcd->kpc", query_cells, cand_cells)  # (K, P, P)
+            best = np.empty((k, p), dtype=np.float32)
+            for cell in range(p):
+                best[:, cell] = sim[:, cell, nbrs[cell]].max(axis=1)
 
-        cand_cells = np.stack([self.index.card_cells(pos) for pos in positions], axis=0)  # (K, P, C)
-        sim = np.einsum("pd,kcd->kpc", query_cells, cand_cells)  # (K, P, P)
-        best = np.empty((k, p), dtype=np.float32)
-        for cell in range(p):
-            best[:, cell] = sim[:, cell, self._nbrs[cell]].max(axis=1)
-        return np.sort(best, axis=1)[:, p - self._top_k_cells :].mean(axis=1)
+        if vis_flat is not None:
+            return best[:, vis_flat].mean(axis=1)
+        if self.index.format_version == FORMAT_VERSION_V2:
+            top_k = max(1, min(p, int(round(p * self.config.top_k_fraction))))
+        else:
+            top_k = min(self.config.top_k_cells, p)
+        return np.sort(best, axis=1)[:, p - top_k :].mean(axis=1)
+
+    def _raw_scores(
+        self,
+        query_cells: np.ndarray,
+        positions: Sequence[int],
+        *,
+        src_h: int | None = None,
+        src_w: int | None = None,
+        visibility_mask: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Compute multi-scale trimmed/masked local-neighborhood MaxSim between query and candidates."""
+        if len(positions) == 0:
+            return np.zeros((0,), dtype=np.float32)
+        qh = self.index.grid_h if src_h is None else src_h
+        qw = self.index.grid_w if src_w is None else src_w
+        if len(self._scales) == 1:
+            sc = self._scales[0]
+            q_s = pool_spatial_cells(query_cells, qh, qw, sc.grid_h, sc.grid_w)
+            vis_s = self._pool_visibility_mask(visibility_mask, qh, qw, sc.grid_h, sc.grid_w)
+            return self._score_scale(0, sc, q_s, positions, vis_s)
+        total = np.zeros((len(positions),), dtype=np.float32)
+        for idx, sc in enumerate(self._scales):
+            q_s = pool_spatial_cells(query_cells, qh, qw, sc.grid_h, sc.grid_w)
+            vis_s = self._pool_visibility_mask(visibility_mask, qh, qw, sc.grid_h, sc.grid_w)
+            total += np.float32(sc.weight / self._weight_sum) * self._score_scale(idx, sc, q_s, positions, vis_s)
+        return total
 
     def verify_features(
         self,
         spatial_chw: np.ndarray,
         ranked: Sequence[tuple[str, float]],
+        *,
+        visibility_mask: np.ndarray | None = None,
     ) -> SpatialStageResult:
         """Verify the top-K ranked cards using a single crop's ``(C, H, W)`` spatial map."""
         started = time.perf_counter()
-        if spatial_chw.shape != (self.index.channels, self.index.grid_h, self.index.grid_w):
-            raise ValueError(
-                f"spatial map shape {spatial_chw.shape} does not match index "
-                f"({self.index.channels}, {self.index.grid_h}, {self.index.grid_w})"
-            )
+        if spatial_chw.ndim != 3:
+            raise ValueError(f"spatial map must be 3D (C, H, W), got shape {spatial_chw.shape}")
+        c, src_h, src_w = spatial_chw.shape
+        for sc in self._scales:
+            if c != sc.channels or src_h % sc.grid_h != 0 or src_w % sc.grid_w != 0:
+                raise ValueError(
+                    f"spatial map shape {spatial_chw.shape} is incompatible with index scale "
+                    f"({sc.channels}, {sc.grid_h}, {sc.grid_w})"
+                )
         query_cells = normalize_spatial_chw(spatial_chw[None, ...])[0]
         seen: dict[str, float] = {}
         for cid, cos in ranked:
@@ -284,7 +362,7 @@ class SpatialStage:
         chosen = order[: self.config.embedding_top_k]
         indexed_cids = [cid for cid in chosen if cid in self._position]
         positions = [self._position[cid] for cid in indexed_cids]
-        raw = self._raw_scores(query_cells, positions)
+        raw = self._raw_scores(query_cells, positions, src_h=src_h, src_w=src_w, visibility_mask=visibility_mask)
         raw_map = {cid: float(val) for cid, val in zip(indexed_cids, raw)}
         baseline = float(np.median(raw)) if self.config.baseline == "median" and len(raw) > 0 else 0.0
         results: list[SpatialVerified] = []

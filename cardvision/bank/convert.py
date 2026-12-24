@@ -78,15 +78,43 @@ def _fp16_model_bytes(source: Path) -> bytes:
         return dest.read_bytes()
 
 
-def convert_release(release: str | Path, out: str | Path, *, fp16: bool = False) -> Conversion:
+def _int8_model_bytes(source: Path) -> bytes:
+    """Convert an ONNX model's >=2D weight initializers to per-channel int8 with Cast->Mul to fp32."""
+    try:
+        from cardvision.export.onnx_tools import int8_weights
+    except ImportError as error:
+        raise ReleaseError(f"int8w conversion requires the onnx package: {error}") from None
+    with tempfile.TemporaryDirectory(prefix="cardvision-int8w-") as tmp:
+        dest = Path(tmp) / source.name
+        try:
+            int8_weights(source, dest)
+        except ImportError as error:
+            raise ReleaseError(f"int8w conversion requires the onnx package: {error}") from None
+        return dest.read_bytes()
+
+
+def convert_release(
+    release: str | Path,
+    out: str | Path,
+    *,
+    fp16: bool = False,
+    weights: str | None = None,
+) -> Conversion:
     """Write the converted form of the release document ``release`` into the folder ``out``.
 
     The release must pass ``verify_release``, and ``out`` must not exist or be empty. The new
-    release document gets the source document's file name. With ``fp16=True``, detector and
-    recognizer ONNX weights are also stored in half precision (``Cast``-folded to float32 at
-    session load, ~48% smaller, compatible with existing banks and runtimes). Raises
-    ``ReleaseError`` naming every problem; then nothing is left in ``out``.
+    release document gets the source document's file name. With ``fp16=True`` (or
+    ``weights="fp16w"``), detector and recognizer ONNX weights are stored in half precision
+    (~48% smaller); with ``weights="int8w"``, large weight matrices are stored as per-channel
+    int8 dequantized to float32 at load (~75% smaller, WebGPU & WASM safe, compatible with
+    existing banks and runtimes). Raises ``ReleaseError`` naming every problem; then nothing is
+    left in ``out``.
     """
+    if fp16 and weights is not None:
+        raise ReleaseError("pass either fp16=True or weights=..., not both")
+    mode = "fp16w" if fp16 else weights
+    if mode not in (None, "fp32", "fp16w", "int8w"):
+        raise ReleaseError(f"unsupported weights conversion {mode!r} (expected fp32, fp16w, or int8w)")
     release, out = Path(release), Path(out)
     doc = verify_release(release)
     root = release.parent
@@ -103,8 +131,13 @@ def convert_release(release: str | Path, out: str | Path, *, fp16: bool = False)
 
     for label in ("detector", "recognizer"):
         path = doc[label]["path"]
-        if fp16:
+        if mode == "fp16w":
             seal(new[label], path, _fp16_model_bytes(root / path))
+            if weights == "fp16w":
+                new[label]["weights"] = "fp16w"
+        elif mode == "int8w":
+            seal(new[label], path, _int8_model_bytes(root / path))
+            new[label]["weights"] = "int8w"
         else:
             files[path] = (root / path).read_bytes()
 

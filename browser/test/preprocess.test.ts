@@ -6,6 +6,7 @@ import { cropRgba } from "../src/recognition.js";
 import { contract, sha, syntheticRgba } from "./support.js";
 
 const FULL128 = PREPROCESSING.full128;
+const DINOV2_224 = PREPROCESSING.dinov2_224;
 
 /** An RGBA image whose red channel is `value(x, y)`. */
 function image(w: number, h: number, value: (x: number, y: number) => number): Uint8ClampedArray {
@@ -91,6 +92,38 @@ describe("the full128 contract", () => {
     for (const item of contract.preprocess.images) {
       const src = syntheticRgba(item.seed, item.width, item.height);
       expect(sha(toContractTensor(src, item.width, item.height, FULL128)), `${item.width}x${item.height}`).toBe(item.tensorSha256);
+    }
+  });
+});
+
+describe("the dinov2_224 contract", () => {
+  it("is the whole crop pooled to 224 x 224 with version 2, range 01, truncated edges", () => {
+    expect(DINOV2_224).toEqual({ id: "dinov2_224", size: 224, centerMask: false, poolVersion: 2, crop: "truncate", range: "01" });
+    expect(contractOf(DINOV2_224)).toBe("dinov2_224");
+    expect(contractOf({ id: "dinov2_224", size: 224, centerMask: false, poolVersion: 2, crop: "truncate" })).toBeNull();
+  });
+
+  it("scales in float32 to [0, 1] by dividing by 255", () => {
+    const t = toContractTensor(image(1, 1, () => 200), 1, 1, { size: 2, poolVersion: 2, range: "01" });
+    const red = Math.fround(Math.fround(200) / 255);
+    expect(Array.from(t)).toEqual([red, red, red, red, 0, 0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it("gives the Python package's dinov2_224 tensor and four looks bit-for-bit", () => {
+    const { frame, crops, images } = contract.preprocess;
+    const data = syntheticRgba(frame.seed, frame.width, frame.height);
+    for (const item of crops) {
+      const [x, y, width, height] = item.box as [number, number, number, number];
+      const crop = cropRgba({ data, width: frame.width, height: frame.height }, { x, y, width, height });
+      const tensor = toContractTensor(crop.rgba, crop.width, crop.height, DINOV2_224);
+      expect(sha(tensor), `dinov2 tensor of ${item.box}`).toBe(item.dinov2TensorSha256);
+      for (let k = 0; k < 4; k++) {
+        expect(sha(rotateTensor90(tensor, k, 224)), `dinov2 look ${k} of ${item.box}`).toBe(item.dinov2Rot4Sha256[k]);
+      }
+    }
+    for (const item of images) {
+      const src = syntheticRgba(item.seed, item.width, item.height);
+      expect(sha(toContractTensor(src, item.width, item.height, DINOV2_224)), `dinov2 ${item.width}x${item.height}`).toBe(item.dinov2TensorSha256);
     }
   });
 });

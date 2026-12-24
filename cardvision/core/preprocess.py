@@ -26,8 +26,12 @@ For a crop at least as large as the grid on both axes the two versions give iden
 
 Contracts
 ---------
-``full128`` is the recognizer's input contract: the whole crop pooled to 128 x 128 with
-version 2, then normalized to ``[-1, 1]`` and laid out channel-first.
+``full128`` is the default CNN recognizer's input contract: the whole crop pooled to 128 x 128
+with version 2, then normalized to ``[-1, 1]`` and laid out channel-first.
+
+``dinov2_224`` is the ViT/DINOv2 recognizer's input contract: the whole crop pooled to
+224 x 224 with version 2, then scaled to ``[0, 1]`` (float32 divide by 255) and laid out
+channel-first (the exported DINOv2 ONNX graph applies ImageNet mean/std internally).
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ POOL_VERSIONS = (POOL_V1, POOL_V2)
 
 FULL128 = "full128"
 FULL128_SIZE = 128
+DINOV2_224 = "dinov2_224"
+DINOV2_224_SIZE = 224
 
 
 def _check_crop(rgb: np.ndarray) -> None:
@@ -115,6 +121,17 @@ def normalize(pooled: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(v.transpose(2, 0, 1))
 
 
+def normalize_01(pooled: np.ndarray) -> np.ndarray:
+    """Turn pooled ``(h, w, 3)`` cell means into a ``(3, h, w)`` float32 tensor in ``[0, 1]``.
+
+    The value is narrowed to float32 first, then divided by float32 255. The order is part of
+    the ``dinov2_224`` contract (bit-identical across Python and TypeScript).
+    """
+    v = pooled.astype(np.float32)
+    v = v / np.float32(255.0)
+    return np.ascontiguousarray(v.transpose(2, 0, 1))
+
+
 def to_model_tensor(rgb: np.ndarray, out_w: int, out_h: int, version: int) -> np.ndarray:
     """Pool a crop and normalize it: ``(H, W, 3)`` in, ``(3, out_h, out_w)`` float32 out."""
     return normalize(box_average(rgb, out_w, out_h, version))
@@ -130,11 +147,28 @@ def to_uint8_image(rgb: np.ndarray, out_w: int, out_h: int, version: int) -> np.
 
 
 def full128(rgb: np.ndarray) -> np.ndarray:
-    """The recognizer's input contract: ``(H, W, 3)`` crop in, ``(3, 128, 128)`` float32 out.
+    """The CNN recognizer's input contract: ``(H, W, 3)`` crop in, ``(3, 128, 128)`` float32 out.
 
     The whole crop is pooled, without masking or padding, so the aspect ratio is not preserved.
     """
     return normalize(box_average(np.ascontiguousarray(rgb), FULL128_SIZE, FULL128_SIZE, POOL_V2))
+
+
+def dinov2_224(rgb: np.ndarray) -> np.ndarray:
+    """The DINOv2-Small recognizer's input contract: ``(H, W, 3)`` crop in, ``(3, 224, 224)`` float32 in ``[0, 1]``.
+
+    The whole crop is pooled with ``POOL_V2`` and scaled to ``[0, 1]`` in float32; ImageNet RGB
+    mean/std normalization runs inside the exported ONNX graph.
+    """
+    return normalize_01(box_average(np.ascontiguousarray(rgb), DINOV2_224_SIZE, DINOV2_224_SIZE, POOL_V2))
+
+
+dinov2_224.range = "01"  # type: ignore[attr-defined]
+
+
+def is_unit_range_preprocess(fn: Callable[[np.ndarray], np.ndarray]) -> bool:
+    """Whether ``fn`` outputs ``[0, 1]`` floats (``dinov2_224``) rather than ``[-1, 1]`` (``full128``)."""
+    return fn is dinov2_224 or getattr(fn, "range", None) == "01"
 
 
 def rot4(tensor: np.ndarray) -> np.ndarray:
@@ -158,6 +192,7 @@ def rot4(tensor: np.ndarray) -> np.ndarray:
 # its contract by this id, and the runtime that loads the release must implement the same id.
 CONTRACTS: dict[str, tuple[Callable[[np.ndarray], np.ndarray], int]] = {
     FULL128: (full128, FULL128_SIZE),
+    DINOV2_224: (dinov2_224, DINOV2_224_SIZE),
 }
 
 

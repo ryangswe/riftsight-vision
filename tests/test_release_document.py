@@ -425,7 +425,7 @@ def test_a_file_that_is_not_a_model_fails(folder):
 @pytest.mark.parametrize("change, message", [
     (lambda doc: doc["recognizer"]["preprocessing"].update(poolVersion=1),
      "recognizer.preprocessing {'id': 'full128', 'size': 128, 'centerMask': False, 'poolVersion': 1, "
-     "'crop': 'truncate'} is not a known contract (known: ['full128'])"),
+     "'crop': 'truncate'} is not a known contract (known: ['dinov2_224', 'full128'])"),
     (lambda doc: doc["detector"].update(arm="other"), "detector.arm 'other' is not one of ['yolox']"),
     (lambda doc: doc["detector"]["decode"].pop("nms"),
      "detector.decode does not have the keys of the yolox contract (missing ['nms'], unknown [])"),
@@ -440,7 +440,7 @@ def test_a_file_that_is_not_a_model_fails(folder):
     (lambda doc: doc["detector"]["decode"].update(threshold=0.005),
      "detector.decode.threshold 0.005 is below 0.01, the lowest score at which the detector export checks "
      "box parity"),
-    (lambda doc: doc["detector"].update(weights="int8"), "detector.weights 'int8' is not one of ['fp32', 'fp16w']"),
+    (lambda doc: doc["detector"].update(weights="int8"), "detector.weights 'int8' is not one of ['fp32', 'fp16w', 'int8w']"),
     (lambda doc: doc["accept"].update(tau=0), "accept.tau must be a number above 0 and at most 1"),
     (lambda doc: doc["accept"].update(delta=1), "accept.delta must be a number from 0 to below 1"),
     (lambda doc: doc["accept"].update(rotationRetry="yes"), "accept.rotationRetry must be true or false"),

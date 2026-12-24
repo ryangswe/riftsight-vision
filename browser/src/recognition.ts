@@ -525,15 +525,21 @@ export async function recognizeFrame(
         const ori = choices[i]!.orientation;
         let spBuf: Float32Array;
         let spOff: number;
+        let spGridH: number;
+        let spGridW: number;
         if (ori === 0) {
           spBuf = uprightSpatial.spatial;
           spOff = i * spStride;
+          spGridH = uprightSpatial.gridH;
+          spGridW = uprightSpatial.gridW;
         } else {
           const slot = slotOf.get(i)!;
           spBuf = turnedSpatial!.spatial;
           spOff = (slot * 3 + ori - 1) * spStride;
+          spGridH = turnedSpatial!.gridH;
+          spGridW = turnedSpatial!.gridW;
         }
-        const result = await spatial.verifyFeaturesAsync(spBuf, recognizer.rankCards(row), spOff);
+        const result = await spatial.verifyFeaturesAsync(spBuf, recognizer.rankCards(row), spOff, spGridH, spGridW);
         const fused = fuseRow(row, result.candidates, (cardId) => recognizer.columnsOf(cardId));
         const look = spatial.reorder ? recognizer.lookOf(fused) : recognizer.lookWithin(fused, recognizer.lookOf(row).row);
         const { row: _top, ...match } = look;

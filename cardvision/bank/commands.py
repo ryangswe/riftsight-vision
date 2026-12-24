@@ -46,6 +46,8 @@ def _build_bank_arguments(parser: argparse.ArgumentParser) -> None:
                         help="the bank's version number (default: 1, or one more than the base bank's)")
     parser.add_argument("--tau", type=float,
                         help="record this accept threshold in the bank, for runtimes that read it there")
+    parser.add_argument("--contract",
+                        help="preprocessing contract id (e.g. full128, dinov2_224; default: base bank's or full128)")
     parser.add_argument("--skip-missing-art", action="store_true",
                         help="leave out cards whose image is not found, instead of stopping")
     parser.add_argument("--dedupe-canonical", action="store_true",
@@ -93,9 +95,13 @@ def _build_bank(args: argparse.Namespace) -> int:
         catalog = load_catalog(args.catalog)
         base = read_bank_file(args.base) if args.base else None
         model = args.model or (None if base is not None else args.recognizer.stem)
+        from cardvision.core.preprocess import FULL128
+        from cardvision.recognize.recognizer import declared_contract
+
+        contract = args.contract or (declared_contract(base) if base is not None else None) or FULL128
         session = create_session(args.recognizer)
         build = build_bank(catalog, args.art, session, model=model, version=args.version, base=base,
-                           tau=args.tau, skip_missing_art=args.skip_missing_art,
+                           tau=args.tau, contract=contract, skip_missing_art=args.skip_missing_art,
                            reembed_unrecorded=args.reembed_unrecorded,
                            dedupe_canonical=args.dedupe_canonical,
                            dedupe_sim=DEFAULT_DEDUPE_SIM if args.dedupe_sim is None else args.dedupe_sim,
@@ -385,8 +391,11 @@ def _convert_release_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--out", required=True, type=Path,
                         help="the folder to write the converted release to; it must not exist or must be empty")
     parser.add_argument("--fp16", action="store_true",
-                        help="also store detector and recognizer ONNX weights as float16 (~48% smaller, "
+                        help="also store detector and recognizer ONNX weights as float16 (~48%% smaller, "
                              "Cast-folded to float32 at load; requires the onnx package)")
+    parser.add_argument("--weights", choices=("fp32", "fp16w", "int8w"), default=None,
+                        help="convert detector and recognizer ONNX weight storage (fp16w: ~48%% smaller; "
+                             "int8w: per-channel int8 Cast->Mul to fp32, ~75%% smaller, WebGPU/WASM safe)")
 
 
 def _convert_release(args: argparse.Namespace) -> int:
@@ -394,7 +403,7 @@ def _convert_release(args: argparse.Namespace) -> int:
     from cardvision.bank.release import ReleaseError
 
     try:
-        done = convert_release(args.release, args.out, fp16=args.fp16)
+        done = convert_release(args.release, args.out, fp16=args.fp16, weights=args.weights)
     except ReleaseError as error:
         return _fail("convert-release", error.errors)
     except (OSError, ValueError) as error:

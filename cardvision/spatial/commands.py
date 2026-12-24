@@ -18,7 +18,7 @@ import os
 import sys
 from pathlib import Path
 
-from cardvision.spatial.index import DEFAULT_BITS, DEFAULT_Q2_THRESHOLD, SUPPORTED_BITS
+from cardvision.spatial.index import DEFAULT_BITS, DEFAULT_Q2_THRESHOLD, SPATIAL_PRESETS, SUPPORTED_BITS
 
 SUMMARY = "Build a compact spatial.bin mid-layer patch index from card images."
 
@@ -47,6 +47,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_Q2_THRESHOLD,
         help=f"symmetric threshold for 2-bit quantization (default {DEFAULT_Q2_THRESHOLD})",
     )
+    parser.add_argument(
+        "--preset",
+        choices=tuple(sorted(SPATIAL_PRESETS)),
+        default=None,
+        help="write a multi-scale CVSPAT v2 index using a named preset (e.g. 'dinov2': 4x4@2b + 8x8@1b)",
+    )
+    parser.add_argument(
+        "--scales",
+        default=None,
+        help="write a multi-scale CVSPAT v2 index with custom HxW:BITS[:WEIGHT[:THRESHOLD]] scales (comma-separated)",
+    )
+    parser.add_argument("--contract", default=None, help="preprocessing contract id when --bank is omitted (default: full128)")
     parser.add_argument("--layer", help="explicit internal ONNX tensor name to expose as 'spatial'")
     parser.add_argument("--write-settings", type=Path, help="also write a pinned spatial settings JSON file here")
     parser.add_argument("--skip-missing-art", action="store_true", help="skip cards without images (only without --bank)")
@@ -61,7 +73,7 @@ def _fail(message: str) -> int:
 def run(args: argparse.Namespace) -> int:
     from cardvision.bank.documents import DocumentExistsError, canonical_bytes, sha256_hex, write_document
     from cardvision.core.catalog import CatalogError, load_catalog
-    from cardvision.spatial.index import build_spatial_index, decode_spatial
+    from cardvision.spatial.index import build_spatial_index, decode_spatial, parse_scales_spec
     from cardvision.spatial.model import expose_spatial_output
     from cardvision.spatial.stage import SpatialConfig
 
@@ -81,6 +93,7 @@ def run(args: argparse.Namespace) -> int:
                 f"[{info['channels']}, {info['grid'][0]}, {info['grid'][1]}])"
             )
         catalog = load_catalog(args.catalog)
+        parsed_scales = parse_scales_spec(args.scales) if args.scales is not None else None
         body, skipped = build_spatial_index(
             model_for_index,
             catalog,
@@ -88,6 +101,9 @@ def run(args: argparse.Namespace) -> int:
             bank_path=args.bank,
             bits=args.bits,
             threshold=args.threshold,
+            scales=parsed_scales,
+            preset=args.preset,
+            contract=args.contract,
             skip_missing_art=args.skip_missing_art,
             progress=progress,
         )
@@ -102,10 +118,17 @@ def run(args: argparse.Namespace) -> int:
     except (CatalogError, DocumentExistsError, FileNotFoundError, OSError, ValueError, ImportError) as error:
         return _fail(str(error))
 
-    print(
-        f"spatial index: {args.out} ({len(idx.card_ids)} cards, {idx.grid_h}x{idx.grid_w}x{idx.channels} "
-        f"@ {idx.bits}-bit, {idx.stride} B/card, {len(body) / 1024:.1f} KB)"
-    )
+    if idx.format_version == 1:
+        print(
+            f"spatial index: {args.out} ({len(idx.card_ids)} cards, {idx.grid_h}x{idx.grid_w}x{idx.channels} "
+            f"@ {idx.bits}-bit, {idx.stride} B/card, {len(body) / 1024:.1f} KB)"
+        )
+    else:
+        scales_desc = " + ".join(f"{sc.grid_h}x{sc.grid_w}x{sc.channels}@{sc.bits}b" for sc in idx.active_scales)
+        print(
+            f"spatial index (v{idx.format_version}): {args.out} ({len(idx.card_ids)} cards, {scales_desc}, "
+            f"{idx.stride} B/card, {len(body) / 1024:.1f} KB)"
+        )
     print(f"sha256: {digest}")
     if skipped:
         print(f"left out, no image found ({len(skipped)}): {', '.join(skipped)}")

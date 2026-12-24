@@ -100,7 +100,14 @@ export { analysisSize, captureFrame, type FrameSource, MAX_ANALYSIS_WIDTH, MIN_A
 export { type DecodeSettings, decodeDetections, DEFAULT_DECODE, validBox } from "./detector/decode.js";
 export { Detector, type DetectorSettings, type Frame, type FrameDetector } from "./detector/detector.js";
 export { DEFAULT_LETTERBOX, letterboxBgr, letterboxGeometry, type LetterboxSettings, toDetectorTensor } from "./detector/letterbox.js";
-export { type BatchEmbedder, Embedder, type EmbedderSettings, SPATIAL_OUTPUT_NAME, type SpatialBatchResult } from "./embedder.js";
+export {
+  type BatchEmbedder,
+  Embedder,
+  type EmbedderSettings,
+  PATCH_TOKENS_OUTPUT_NAME,
+  SPATIAL_OUTPUT_NAME,
+  type SpatialBatchResult,
+} from "./embedder.js";
 export {
   decodeSpatialCard,
   DEFAULT_Q2_THRESHOLD,
@@ -109,16 +116,20 @@ export {
   normalizeSpatialChw,
   parseSpatialHeader,
   parseSpatialIndex,
+  poolSpatialCells,
   SPATIAL_FORMAT_VERSION,
+  SPATIAL_FORMAT_VERSION_V2,
   SPATIAL_KIND,
   SPATIAL_MAGIC_PREFIX,
   spatialBankMismatch,
   spatialBytesPerCard,
   spatialCardByteRange,
+  spatialShapeMismatch,
   type SpatialBits,
   type SpatialCardStore,
   type SpatialHeader,
   type SpatialIndex,
+  type SpatialScale,
 } from "./spatial/index.js";
 export { LazyRangeSpatialIndex, type LazySpatialOptions } from "./spatial/range-index.js";
 export { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";

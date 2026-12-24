@@ -11,6 +11,22 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **`dinov2_224` preprocessing contract (bit-exact Python + TypeScript parity):**
+  - Pools crops to `224x224` with `POOL_V2` and scales in float32 to `[0, 1]` (matching exported
+    DINOv2 ONNX graphs with in-graph ImageNet mean/std normalization) without changing `full128`.
+  - Exposed via `cardvision build-bank --contract dinov2_224`, auto-propagated into `build-release`,
+    denormalized accurately in the Admin/Debug Inspector, and pinned by SHA-256 fixtures in
+    `browser/test/fixtures/contract.json`.
+- **WebGPU/WASM-safe per-channel weight-only `int8w` ONNX compression (`convert-release --weights int8w`):**
+  - Stores large `MatMul`/`Gemm`/`Conv` weights as per-output-channel `int8` with `Cast -> Mul`
+    back to float32 (and smaller tensors as `fp16`), shrinking DINOv2-Small from 83.4 MB to 21.3 MB
+    (18.8 MB gzipped) with ~0.9996 cosine fidelity and zero bank rebuild.
+- **Multi-scale `spatial.bin` format v2 (`CVSPAT\0\x02`) and ViT `patch_tokens` support:**
+  - Keeps `CVSPAT\0\x01` readable unchanged while adding contiguous per-card multi-scale payloads
+    (1 HTTP 206 Range request per candidate in `LazyRangeSpatialIndex`), presets
+    (`--preset dinov2` for `4x4@2b + 8x8@1b`, `dinov2-hq`, `dinov2-compact`), custom `--scales`,
+    3D `[B, S*S, C]` `patch_tokens` auto-detection in Python & browser `Embedder`, and optional
+    per-cell visibility masks for partial-occlusion verification.
 - **Canonical artwork deduplication in `cardvision build-bank` (`--dedupe-canonical`, `--dedupe-sim`):**
   - Collapses identical-artwork printings sharing the same catalog identity (matching `artV` or
     prototype cosine `>= --dedupe-sim`, default `0.94`) into one unit-normalized canonical
