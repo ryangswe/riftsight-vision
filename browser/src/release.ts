@@ -18,6 +18,7 @@
 
 import { BANK_BINARY_VERSION, binaryBankVersion, type EmbeddingBank, isBinaryBank, parseBank, parseBankBinary } from "./bank.js";
 import { FACE_CLASS } from "./detector/decode.js";
+import { QUAD_CORNER_COLUMNS } from "./detector/quad.js";
 import { readResponseBytes } from "./response-bytes.js";
 import type { DetectorSettings, FrameDetector } from "./detector/detector.js";
 import type { BatchEmbedder, EmbedderSettings } from "./embedder.js";
@@ -135,31 +136,44 @@ function detectorSettings(d: Obj): DetectorSettings | string {
   }
   if (d.faceClass !== FACE_CLASS || classes[FACE_CLASS] !== "face") return `detector.faceClass must be ${FACE_CLASS} and that class must be named "face"`;
   const out = dec.output;
-  const columns = ["cx", "cy", "w", "h", "obj", ...classes.map((name) => `cls_${name}`)];
-  if (!isObj(out) || !Array.isArray(out.columns) || out.columns.length !== columns.length || !out.columns.every((c, i) => c === columns[i])) {
-    return "detector.decode.output.columns must be cx, cy, w, h, obj and one cls_<name> per class";
+  const aabbColumns = ["cx", "cy", "w", "h", "obj", ...classes.map((name) => `cls_${name}`)];
+  const quadColumns = ["cx", "cy", "w", "h", ...QUAD_CORNER_COLUMNS, "obj", ...classes.map((name) => `cls_${name}`)];
+  const matchesCols = (expected: readonly string[]): boolean =>
+    isObj(out) && Array.isArray(out.columns) && out.columns.length === expected.length && out.columns.every((c, i) => c === expected[i]);
+  const isQuad = matchesCols(quadColumns);
+  if (!isQuad && !matchesCols(aabbColumns)) {
+    return "detector.decode.output.columns must be cx, cy, w, h, [x0..y3,] obj and one cls_<name> per class";
   }
-  if (out.anchors !== anchorCount(input.width, input.height)) {
+  if ((out as Obj).anchors !== anchorCount(input.width, input.height)) {
     return `detector.decode.output.anchors must be ${anchorCount(input.width, input.height)} for a ${input.width} x ${input.height} input`;
   }
   if (!isNum(dec.threshold) || !(dec.threshold > 0 && dec.threshold < 1)) return "detector.decode.threshold must be a number between 0 and 1";
   // The detector export checks box parity down to this score (cardvision.core.constants, as in Python).
   if (dec.threshold < 0.01) return `detector.decode.threshold ${dec.threshold} is below 0.01, the lowest score at which the detector export checks box parity`;
   const nms = dec.nms;
-  if (!isObj(nms) || !isNum(nms.iou) || !(nms.iou > 0 && nms.iou <= 1) || nms.classAgnostic !== true || nms.greedy !== true) {
+  if (
+    !isObj(nms) ||
+    !isNum(nms.iou) ||
+    !(nms.iou > 0 && nms.iou <= 1) ||
+    nms.classAgnostic !== true ||
+    nms.greedy !== true ||
+    (nms.polygon !== undefined && (!isQuad || typeof nms.polygon !== "boolean"))
+  ) {
     return "detector.decode.nms must give an iou above 0 and at most 1, with classAgnostic and greedy both true";
   }
   if (!isPosInt(dec.maxProposals)) return "detector.decode.maxProposals must be a whole number above 0";
   if (!isPosInt(d.minCropPx)) return "detector.minCropPx must be a whole number above 0";
+  const handIndex = (classes as string[]).indexOf("hand");
   return {
     inputName: dec.inputName,
     outputName: dec.outputName,
     letterbox: { width: input.width, height: input.height, pad: lb.pad },
-    anchors: out.anchors as number,
+    anchors: (out as Obj).anchors as number,
     classes: classes as string[],
     decode: { threshold: dec.threshold, nmsIou: nms.iou, maxProposals: dec.maxProposals },
     faceClass: FACE_CLASS,
     minCropPx: d.minCropPx,
+    ...(isQuad ? { quadOutput: true, handClass: handIndex >= 0 ? handIndex : null } : {}),
   };
 }
 

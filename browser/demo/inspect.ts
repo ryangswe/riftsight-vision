@@ -537,6 +537,7 @@ function colorForBox(item: InspectedBox): { stroke: string; fill: string; dash: 
       : { stroke: "#8b8b98", fill: "rgba(139,139,152,0.10)", dash: [3, 3] };
   }
   if (item.reason === "accepted") return { stroke: "#22c55e", fill: "rgba(34,197,94,0.12)", dash: [] };
+  if (item.className === "hand") return { stroke: "#22d3ee", fill: "rgba(34,211,238,0.12)", dash: [5, 3] };
   if (item.reason === "card_back" || item.reason === "non_face") return { stroke: "#64748b", fill: "rgba(100,116,139,0.10)", dash: [4, 4] };
   if (item.reason === "below_delta" || item.reason === "nms_suppressed") return { stroke: "#fbbf24", fill: "rgba(251,191,36,0.12)", dash: [] };
   return { stroke: "#f87171", fill: "rgba(248,113,113,0.12)", dash: [] };
@@ -617,19 +618,40 @@ function renderOverlay(): void {
     ctx.fillStyle = isSelected ? "rgba(167, 139, 250, 0.20)" : isHovered ? "rgba(248, 250, 252, 0.12)" : style.fill;
     ctx.lineWidth = (isSelected ? 3 : isHovered ? 2.5 : 1.75) * uiScale;
     ctx.setLineDash(style.dash.map((v) => v * uiScale));
-    ctx.fillRect(x, y, rw, rh);
-    ctx.strokeRect(x, y, rw, rh);
+    if (item.quad !== null) {
+      ctx.beginPath();
+      for (let qi = 0; qi < 4; qi++) {
+        const qx = content.x + item.quad[qi]![0] * sx;
+        const qy = content.y + item.quad[qi]![1] * sy;
+        if (qi === 0) ctx.moveTo(qx, qy);
+        else ctx.lineTo(qx, qy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Subtle corner-0 orientation dot so short-edge orientation is immediately visible.
+      const p0x = content.x + item.quad[0]![0] * sx;
+      const p0y = content.y + item.quad[0]![1] * sy;
+      ctx.setLineDash([]);
+      ctx.fillStyle = isSelected ? "#ffffff" : "#facc15";
+      ctx.beginPath();
+      ctx.arc(p0x, p0y, Math.max(2, 2.5 * uiScale), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(x, y, rw, rh);
+      ctx.strokeRect(x, y, rw, rh);
 
-    // Draw rotated outline cue when rotationDeg is available.
-    if (rotatedOutlinesToggle.checked && item.rotationDeg !== null && Math.abs(item.rotationDeg) >= 1) {
-      ctx.save();
-      ctx.translate(x + rw / 2, y + rh / 2);
-      ctx.rotate((item.rotationDeg * Math.PI) / 180);
-      ctx.strokeStyle = "#a78bfa";
-      ctx.lineWidth = 1.5 * uiScale;
-      ctx.setLineDash([4 * uiScale, 3 * uiScale]);
-      ctx.strokeRect(-rw * 0.44, -rh * 0.44, rw * 0.88, rh * 0.88);
-      ctx.restore();
+      // Draw rotated outline cue when rotationDeg is available on AABB detectors.
+      if (rotatedOutlinesToggle.checked && item.rotationDeg !== null && Math.abs(item.rotationDeg) >= 1) {
+        ctx.save();
+        ctx.translate(x + rw / 2, y + rh / 2);
+        ctx.rotate((item.rotationDeg * Math.PI) / 180);
+        ctx.strokeStyle = "#a78bfa";
+        ctx.lineWidth = 1.5 * uiScale;
+        ctx.setLineDash([4 * uiScale, 3 * uiScale]);
+        ctx.strokeRect(-rw * 0.44, -rh * 0.44, rw * 0.88, rh * 0.88);
+        ctx.restore();
+      }
     }
 
     const tag = labelForBox(item, density, { isSelected, isHovered });
@@ -790,11 +812,12 @@ function renderSelectedDetail(): void {
   const contractId = loaded?.release.recognizer.preprocessing ?? "full128";
   const contract = PREPROCESSING[contractId];
   if (lastFrame) {
-    const recon = reconstructModelInputRgba(lastFrame, item.box, item.look ?? 0, contract);
+    const recon = reconstructModelInputRgba(lastFrame, item.box, item.look ?? 0, contract, item.quad);
     drawRgbaToCanvas(cropRawCanvas, recon.raw.rgba, recon.raw.width, recon.raw.height);
     cropRawCaption.textContent = `Raw crop (${recon.raw.width}×${recon.raw.height})`;
     drawRgbaToCanvas(cropOnnxCanvas, recon.modelInput.rgba, recon.modelInput.width, recon.modelInput.height);
-    cropOnnxCaption.textContent = `ONNX ${contract.id} (${recon.modelInput.width}×${recon.modelInput.height}, ${(item.look ?? 0) * 90}°)`;
+    const warpTag = item.quad ? " quad-warp" : "";
+    cropOnnxCaption.textContent = `ONNX ${contract.id}${warpTag} (${recon.modelInput.width}×${recon.modelInput.height}, ${(item.look ?? 0) * 90}°)`;
   }
 
   // Reference card art thumbnail when images are available
@@ -819,6 +842,9 @@ function renderSelectedDetail(): void {
     ["Margin / δ", item.margin !== null ? `${item.margin.toFixed(4)} / ${lastInspection.accept.delta.toFixed(2)}` : "—"],
     ["Track state", item.trackLabel],
   ];
+  if (item.quad) {
+    kvs.push(["Quad corners", item.quad.map(([qx, qy]) => `(${qx.toFixed(0)},${qy.toFixed(0)})`).join(" ")]);
+  }
   if (item.tilted) {
     kvs.push(["Tilted retry", `tilt=${item.tilted.tilt.toFixed(1)}°, scale=${item.tilted.scale ?? "none"}`]);
   }

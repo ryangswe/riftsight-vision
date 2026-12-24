@@ -18,7 +18,8 @@
 //   6. divide by the letterbox ratio in double precision to return to frame pixels:
 //      x = x0 / ratio, y = y0 / ratio, width = float32(x1 - x0) / ratio, likewise the height.
 
-import { type AABB, type Candidate, rectOf } from "../boxes.js";
+import { type AABB, type Candidate, type Quad, rectOf } from "../boxes.js";
+import { QUAD_BOX_COLUMNS, quadAabb, quadNms, quadRect } from "./quad.js";
 
 /** The class whose boxes go to the recognizer. A back is reported as a card and never named. */
 export const FACE_CLASS = 0;
@@ -143,6 +144,83 @@ export function validBox(b: AABB, frameW: number, frameH: number, minPx: number 
   return x1 - x0 >= minPx && y1 - y0 >= minPx;
 }
 
+/**
+ * Decode one frame's quad detector rows (`13 + classes` values each: `cx, cy, w, h, x0..y3, obj,
+ * cls_0..`) into frame-pixel quad detections using exact Sutherland-Hodgman Polygon NMS.
+ * Cards suppress each other across classes; when `handClass` is non-null, hands suppress only
+ * hands and never suppress cards (and vice versa).
+ */
+export function decodeQuadDetections(
+  out: Float32Array,
+  columns: number,
+  ratio: number,
+  settings: DecodeSettings = DEFAULT_DECODE,
+  handClass: number | null = null,
+): Candidate[] {
+  if (!Number.isInteger(columns) || columns <= QUAD_BOX_COLUMNS) {
+    throw new Error(`decodeQuadDetections: ${columns} columns leave no class score`);
+  }
+  if (out.length % columns !== 0) {
+    throw new Error(`decodeQuadDetections: ${out.length} values is not a multiple of ${columns}`);
+  }
+  const rows = out.length / columns;
+  const thr = f32(settings.threshold);
+
+  const quadsLb: Quad[] = [];
+  const scores: number[] = [];
+  const classes: number[] = [];
+  for (let r = 0; r < rows; r++) {
+    const o = r * columns;
+    const obj = out[o + 12]!;
+    let best = 0;
+    let s = f32(obj * out[o + QUAD_BOX_COLUMNS]!);
+    for (let c = 1; c < columns - QUAD_BOX_COLUMNS; c++) {
+      const sc = f32(obj * out[o + QUAD_BOX_COLUMNS + c]!);
+      if (sc > s) {
+        s = sc;
+        best = c;
+      }
+    }
+    if (s >= thr) {
+      quadsLb.push([
+        [out[o + 4]!, out[o + 5]!],
+        [out[o + 6]!, out[o + 7]!],
+        [out[o + 8]!, out[o + 9]!],
+        [out[o + 10]!, out[o + 11]!],
+      ]);
+      scores.push(s);
+      classes.push(best);
+    }
+  }
+  if (quadsLb.length === 0) return [];
+  const keep = quadNms(quadsLb, scores, classes, settings.nmsIou, settings.maxProposals, handClass);
+  return keep.map((k) => {
+    const qlb = quadsLb[k]!;
+    const quad: Quad = [
+      [qlb[0][0] / ratio, qlb[0][1] / ratio],
+      [qlb[1][0] / ratio, qlb[1][1] / ratio],
+      [qlb[2][0] / ratio, qlb[2][1] / ratio],
+      [qlb[3][0] / ratio, qlb[3][1] / ratio],
+    ];
+    const aabb = quadAabb(quad);
+    return { aabb, rect: quadRect(quad), score: scores[k]!, cls: classes[k]!, quad };
+  });
+}
+
+/** One frame's quad detections: `decodeQuadDetections`, then only those passing `validBox`. */
+export function validQuadDetections(
+  out: Float32Array,
+  columns: number,
+  ratio: number,
+  frameW: number,
+  frameH: number,
+  settings: DecodeSettings = DEFAULT_DECODE,
+  minPx: number = DEFAULT_MIN_CROP_PX,
+  handClass: number | null = null,
+): Candidate[] {
+  return decodeQuadDetections(out, columns, ratio, settings, handClass).filter((d) => validBox(d.aabb, frameW, frameH, minPx));
+}
+
 /** One frame's detections: `decodeDetections`, then only the boxes that pass `validBox`. */
 export function validDetections(
   out: Float32Array,
@@ -176,7 +254,7 @@ export function clipToFrame(c: Candidate, frame: { width: number; height: number
   if (b.x >= 0 && b.y >= 0 && b.x + b.width <= frame.width && b.y + b.height <= frame.height) return c;
   const [x0, y0, x1, y1] = toFrameCorners(b, frame.width, frame.height, frame.width, frame.height);
   const aabb = { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
-  return { ...c, aabb, rect: rectOf(aabb) };
+  return { ...c, aabb, rect: c.quad ? c.rect : rectOf(aabb) };
 }
 
 /** Split a frame's detections: the faces, which go to the recognizer, and everything else (the

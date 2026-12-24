@@ -32,6 +32,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from cardvision.core.constants import DETECTOR_BACK_CLASS, DETECTOR_FACE_CLASS
+from cardvision.detect.quad import QUAD_BOX_COLUMNS, QUAD_CLASS_NAMES, Quad, quad_aabb, quad_nms
 
 # Operating point of the published detector.
 SCORE_THRESHOLD = 0.3
@@ -59,6 +60,8 @@ class Detection:
     height: float
     score: float
     cls: int
+    quad: Quad | None = None
+    label: str | None = None
 
     @property
     def box(self) -> tuple[float, float, float, float]:
@@ -67,8 +70,8 @@ class Detection:
 
     @property
     def class_name(self) -> str:
-        """``"face"`` or ``"back"`` (see ``class_name``)."""
-        return class_name(self.cls)
+        """The class label (``"face"``, ``"back"``, ``"hand"``, or ``str(cls)``)."""
+        return self.label if self.label is not None else class_name(self.cls)
 
 
 def class_name(cls: int) -> str:
@@ -188,5 +191,78 @@ def decode(
             height=float(np.float64(y1 - y0) / ratio),
             score=float(scores[i]),
             cls=int(classes[i]),
+        ))
+    return detections
+
+
+def _quad_rows(raw: np.ndarray) -> np.ndarray:
+    rows = np.asarray(raw)
+    if rows.ndim == 3 and rows.shape[0] == 1:
+        rows = rows[0]
+    if rows.ndim != 2 or rows.shape[1] <= QUAD_BOX_COLUMNS:
+        raise ValueError(
+            f"expected quad detector rows of shape (anchors, {QUAD_BOX_COLUMNS} + classes), got {np.asarray(raw).shape}"
+        )
+    return rows.astype(_F32, copy=False)
+
+
+def best_quad_score(raw: np.ndarray) -> float:
+    """Highest score of any quad detector row before the threshold (0.0 when empty)."""
+    rows = _quad_rows(raw)
+    if not len(rows):
+        return 0.0
+    per_class = rows[:, 12:13] * rows[:, QUAD_BOX_COLUMNS:]
+    return float(per_class.max())
+
+
+def decode_quad(
+    raw: np.ndarray,
+    ratio: float,
+    threshold: float = SCORE_THRESHOLD,
+    nms_iou: float = NMS_IOU,
+    max_detections: int = MAX_DETECTIONS,
+    *,
+    classes: tuple[str, ...] = QUAD_CLASS_NAMES,
+) -> list[Detection]:
+    """Turn one frame's quad detector rows ``(anchors, 13 + C)`` into quad detections, best first.
+
+    Columns are ``cx, cy, w, h, x0, y0, x1, y1, x2, y2, x3, y3, obj, cls_0, ...``.
+    Suppression uses exact convex-quad Polygon NMS (cards suppress each other; a ``hand`` class
+    never suppresses cards and vice versa). Each returned ``Detection`` carries both its
+    enclosing AABB and its 4-corner ``quad`` in frame pixels.
+    """
+    rows = _quad_rows(raw)
+    per_class = rows[:, 12:13] * rows[:, QUAD_BOX_COLUMNS:]
+    best_cls = np.argmax(per_class, axis=1)
+    scores = per_class[np.arange(len(rows)), best_cls]
+    passing = scores >= _F32(threshold)
+    rows, scores, best_cls = rows[passing], scores[passing], best_cls[passing]
+    if not len(rows):
+        return []
+    quads_lb = rows[:, 4:12].reshape(-1, 4, 2)
+    hand_class = classes.index("hand") if "hand" in classes else None
+    keep = quad_nms(quads_lb, scores, best_cls, iou=nms_iou, max_detections=max_detections, hand_class=hand_class)
+    ratio_f = float(ratio)
+    detections: list[Detection] = []
+    for idx in keep:
+        q_px = quads_lb[idx].astype(np.float64) / ratio_f
+        quad: Quad = (
+            (float(q_px[0, 0]), float(q_px[0, 1])),
+            (float(q_px[1, 0]), float(q_px[1, 1])),
+            (float(q_px[2, 0]), float(q_px[2, 1])),
+            (float(q_px[3, 0]), float(q_px[3, 1])),
+        )
+        x, y, w, h = quad_aabb(quad)
+        c = int(best_cls[idx])
+        lbl = classes[c] if 0 <= c < len(classes) else str(c)
+        detections.append(Detection(
+            x=x,
+            y=y,
+            width=w,
+            height=h,
+            score=float(scores[idx]),
+            cls=c,
+            quad=quad,
+            label=lbl,
         ))
     return detections

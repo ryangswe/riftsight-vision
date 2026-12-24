@@ -17,7 +17,7 @@
 // A pipeline holds state between frames (the tracker, the gate, the hover ids), so it expects
 // the frames of one video in order, one at a time. `reset` forgets that state.
 
-import type { AABB, Candidate } from "./boxes.js";
+import type { AABB, Candidate, Quad } from "./boxes.js";
 import type { EmbeddingBank } from "./bank.js";
 import { CropDiffCache, cropSignature16, DEFAULT_CROP_DIFF_THRESHOLD } from "./crop-diff.js";
 import { clipToFrame, DEFAULT_MIN_CROP_PX, FACE_CLASS, splitByClass, validBox } from "./detector/decode.js";
@@ -104,6 +104,8 @@ export interface BoxResult {
   className: string;
   /** The recognizer's conclusion, for a face; null for any other class. */
   face: FaceResult | null;
+  /** Predicted 4-corner quad in analysis-frame pixels when the detector outputs quads. */
+  quad?: Quad;
 }
 
 /** Why a raw detector box was dropped before recognition. */
@@ -120,6 +122,8 @@ export interface DroppedBoxResult {
   className: string;
   /** Why this box did not enter recognition. */
   reason: DroppedBoxReason;
+  /** Predicted 4-corner quad in analysis-frame pixels when the detector outputs quads. */
+  quad?: Quad;
 }
 
 /** Everything found in one analyzed frame. Plain data: it can be sent between threads. */
@@ -581,6 +585,7 @@ export class Pipeline {
             cls: c.cls,
             className: this.classNames[c.cls] ?? String(c.cls),
             reason: "too_small",
+            ...(c.quad ? { quad: c.quad } : {}),
           });
           continue;
         }
@@ -592,6 +597,7 @@ export class Pipeline {
             cls: c.cls,
             className: this.classNames[c.cls] ?? String(c.cls),
             reason: "excluded_rect",
+            ...(c.quad ? { quad: c.quad } : {}),
           });
           continue;
         }
@@ -975,7 +981,7 @@ export class Pipeline {
           ...(p.topK !== undefined ? { topK: p.topK } : {}),
         };
       }
-      return { box: boxOf(c.aabb), score: c.score, cls: c.cls, className: this.classNames[c.cls] ?? String(c.cls), face };
+      return { box: boxOf(c.aabb), score: c.score, cls: c.cls, className: this.classNames[c.cls] ?? String(c.cls), face, ...(c.quad ? { quad: c.quad } : {}) };
     });
   }
 }

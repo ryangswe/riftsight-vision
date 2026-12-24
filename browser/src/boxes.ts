@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Boxes in analysis-frame pixels, their overlap, and greedy suppression.
 
+/** One `(x, y)` point in pixels of the analyzed frame. */
+export type Point = readonly [number, number];
+
+/** Four corners of a card or hand quad in frame pixels, ordered `[p0, p1, p2, p3]`. */
+export type Quad = readonly [Point, Point, Point, Point];
+
 /** An axis-aligned box: top-left corner and size, in pixels of the analyzed frame. */
 export interface AABB {
   x: number;
@@ -25,6 +31,8 @@ export interface Candidate {
   rect: Rect;
   score: number;
   cls: number;
+  /** Four predicted corners in frame pixels when the detector outputs quads. */
+  quad?: Quad;
 }
 
 /** An axis-aligned box as a `Rect` (angle 0). */

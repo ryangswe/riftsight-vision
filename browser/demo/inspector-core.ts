@@ -6,8 +6,9 @@
 // debug-viewer, or opt-in ?debug=1 tools) without adding a single byte to @cardvision/core
 // or shipping extension bundles.
 
-import type { AABB } from "../src/boxes.js";
+import type { AABB, Quad } from "../src/boxes.js";
 import type { Frame } from "../src/detector/detector.js";
+import { pointInQuad, polygonArea, quadTiltDeg, warpQuadRgba } from "../src/detector/quad.js";
 import type { GeometricEvidence, VerifiedJson } from "../src/geometric/fusion.js";
 import type { BoxResult, DroppedBoxReason, DroppedBoxResult, FaceResult, FrameAnalysis } from "../src/pipeline.js";
 import { type PreprocessingContract, rotateTensor90, toContractTensor } from "../src/preprocess.js";
@@ -72,6 +73,8 @@ export interface InspectedBox {
   sourceKind: "active" | "dropped";
   /** `[x, y, width, height]` in analysis-frame pixels. */
   box: [number, number, number, number];
+  /** Predicted 4-corner quad in analysis-frame pixels when the detector outputs quads, else null. */
+  quad: Quad | null;
   detectorScore: number;
   cls: number;
   className: string;
@@ -270,11 +273,13 @@ export function buildFrameInspection(
 
     const hoverInfo = hoverByBox.get(i);
     const rotationDeg =
-      hoverInfo?.rotation !== undefined
-        ? hoverInfo.rotation
-        : item.face?.tilted !== undefined
-          ? item.face.tilted.tilt
-          : null;
+      item.quad !== undefined
+        ? quadTiltDeg(item.quad)
+        : hoverInfo?.rotation !== undefined
+          ? hoverInfo.rotation
+          : item.face?.tilted !== undefined
+            ? item.face.tilted.tilt
+            : null;
 
     let trackState: InspectorTrackState;
     let trackLabel: string;
@@ -308,6 +313,7 @@ export function buildFrameInspection(
       activeIndex: i,
       sourceKind: "active",
       box: item.box,
+      quad: item.quad ?? null,
       detectorScore: item.score,
       cls: item.cls,
       className: item.className,
@@ -344,10 +350,11 @@ export function buildFrameInspection(
       activeIndex: null,
       sourceKind: "dropped",
       box: d.box,
+      quad: d.quad ?? null,
       detectorScore: d.score,
       cls: d.cls,
       className: d.className,
-      rotationDeg: null,
+      rotationDeg: d.quad !== undefined ? quadTiltDeg(d.quad) : null,
       cardId: null,
       name: null,
       topId: null,
@@ -402,6 +409,7 @@ export function reconstructModelInputRgba(
   box: readonly [number, number, number, number],
   orientation: Orientation,
   contract: PreprocessingContract,
+  quad?: Quad | null,
 ): {
   raw: { rgba: Uint8ClampedArray; width: number; height: number };
   modelInput: { rgba: Uint8ClampedArray; width: number; height: number };
@@ -413,7 +421,8 @@ export function reconstructModelInputRgba(
   if (raw.width === 0 || raw.height === 0) {
     return { raw, modelInput: { rgba: out, width: size, height: size } };
   }
-  const upright = toContractTensor(raw.rgba, raw.width, raw.height, contract);
+  const srcCrop = quad ? warpQuadRgba(frame, quad, size, true) : raw;
+  const upright = toContractTensor(srcCrop.rgba, srcCrop.width, srcCrop.height, contract);
   const tensor = rotateTensor90(upright, orientation, size);
   const plane = size * size;
   const unitRange = contract.range === "01";
@@ -439,10 +448,15 @@ export function pickBoxAtPoint(boxes: readonly InspectedBox[], x: number, y: num
   let bestDropped: number | null = null;
   let bestDroppedArea = Infinity;
   for (let i = 0; i < boxes.length; i++) {
-    const [bx, by, bw, bh] = boxes[i]!.box;
-    if (x < bx || y < by || x > bx + bw || y > by + bh) continue;
-    const area = Math.max(0, bw) * Math.max(0, bh);
-    if (boxes[i]!.sourceKind === "active") {
+    const item = boxes[i]!;
+    const [bx, by, bw, bh] = item.box;
+    if (item.quad !== null) {
+      if (!pointInQuad(x, y, item.quad)) continue;
+    } else if (x < bx || y < by || x > bx + bw || y > by + bh) {
+      continue;
+    }
+    const area = item.quad !== null ? polygonArea(item.quad) : Math.max(0, bw) * Math.max(0, bh);
+    if (item.sourceKind === "active") {
       if (area < bestActiveArea) {
         bestActive = i;
         bestActiveArea = area;
@@ -514,6 +528,7 @@ export function inspectedBoxToJson(box: InspectedBox): Record<string, unknown> {
     index: box.index,
     sourceKind: box.sourceKind,
     box: box.box.map((v) => Math.round(v * 1000) / 1000),
+    ...(box.quad !== null ? { quad: box.quad.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]) } : {}),
     detectorScore: Math.round(box.detectorScore * 1e6) / 1e6,
     cls: box.cls,
     className: box.className,
