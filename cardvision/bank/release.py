@@ -438,7 +438,7 @@ def _detector_errors(det: Mapping[str, Any], model: ModelInfo | None) -> list[st
     nms = decode["nms"]
     nms_keys = set(nms) if isinstance(nms, Mapping) else set()
     allowed_nms_keys = {"iou", "classAgnostic", "greedy", "polygon"} if is_quad else {"iou", "classAgnostic", "greedy"}
-    polygon_ok = (not isinstance(nms, Mapping)) or ("polygon" not in nms) or isinstance(nms.get("polygon"), bool)
+    polygon_ok = (not isinstance(nms, Mapping)) or ("polygon" not in nms) or nms.get("polygon") is True
     if not isinstance(nms, Mapping) or not {"iou", "classAgnostic", "greedy"} <= nms_keys or not nms_keys <= allowed_nms_keys \
             or not _is_number(nms["iou"]) or not 0 < nms["iou"] <= 1 \
             or not isinstance(nms["classAgnostic"], bool) or nms["greedy"] is not True or not polygon_ok:

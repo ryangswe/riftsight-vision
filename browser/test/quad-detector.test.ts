@@ -20,6 +20,7 @@ import {
 } from "../src/detector/quad.js";
 import type { BatchEmbedder } from "../src/embedder.js";
 import type { EmbeddingBank } from "../src/bank.js";
+import { computeCardQuad } from "../src/hover-geometry.js";
 import { IdentityMap } from "../src/identity.js";
 import { Pipeline } from "../src/pipeline.js";
 import { PREPROCESSING } from "../src/preprocess.js";
@@ -63,11 +64,40 @@ describe("quad geometry & polygon NMS", () => {
     expect(e12).toBeCloseTo(88, 5);
   });
 
-  it("tracks continuous tilt angle across (-45, 45]", () => {
+  it("tracks continuous tilt angle across (-45, 45] and orients tapped/landscape hitboxes properly", () => {
     for (const deg of [-32, -14.5, 0, 12, 27.5, 42]) {
       const q = rotatedCardQuad(200, 200, 63, 88, deg);
       expect(quadTiltDeg(q)).toBeCloseTo(deg, 3);
-      expect(quadRect(q).angle).toBeCloseTo(deg, 3);
+      const r = quadRect(q);
+      expect(r.angle).toBeCloseTo(deg, 3);
+      expect(r.w).toBeCloseTo(63, 3);
+      expect(r.h).toBeCloseTo(88, 3);
+    }
+
+    // 90° (tapped horizontal), 105° (tapped + tilted), and -45° (folded to +45°):
+    // computeCardQuad corners must match the rotated card's actual corners (within 0.5px)!
+    for (const deg of [90, 105, -45]) {
+      const q = rotatedCardQuad(200, 200, 63, 88, deg);
+      const r = quadRect(q);
+      expect(r.w).toBeCloseTo(88, 3);
+      expect(r.h).toBeCloseTo(63, 3);
+      const stage = { width: 400, height: 400 };
+      const cardQuad = computeCardQuad(
+        {
+          bounds: { x: (r.cx - r.w / 2) / stage.width, y: (r.cy - r.h / 2) / stage.height, width: r.w / stage.width, height: r.h / stage.height },
+          localWidth: r.w / stage.width,
+          localHeight: r.h / stage.height,
+          rotation: r.angle,
+        },
+        stage,
+      );
+      const got: Quad = [
+        [cardQuad.points[0].x, cardQuad.points[0].y],
+        [cardQuad.points[1].x, cardQuad.points[1].y],
+        [cardQuad.points[2].x, cardQuad.points[2].y],
+        [cardQuad.points[3].x, cardQuad.points[3].y],
+      ];
+      expect(quadIou(q, got)).toBeGreaterThan(0.99);
     }
   });
 
@@ -215,6 +245,9 @@ describe("quad decode, release schema, pipeline, and inspector", () => {
       expect(parsedQuad.release.detector.settings.handClass).toBe(2);
     }
 
+    const badQuadFalse = parseRelease(makeDoc(true, false));
+    expect("error" in badQuadFalse).toBe(true);
+
     const badAabb = parseRelease(makeDoc(false, true));
     expect("error" in badAabb).toBe(true);
   });
@@ -249,6 +282,18 @@ describe("quad decode, release schema, pipeline, and inspector", () => {
     const scored = await recognizeFrame(frame, embedder, recognizer, await detector.propose(frame), 24, null, null, true);
     expect(scored.proposals[0]!.accepted).toBe(true);
     expect(scored.proposals[0]!.outline?.angle).toBeCloseTo(22, 3);
+
+    // Direct recognizeFrame call rejects tiny quad below minCropPx before warping
+    const tinyQ = rotatedCardQuad(50, 50, 10, 14, 15);
+    const tinyScored = await recognizeFrame(
+      frame,
+      embedder,
+      recognizer,
+      [{ aabb: quadAabb(tinyQ), rect: quadRect(tinyQ), score: 0.9, cls: 0, quad: tinyQ }],
+      24,
+    );
+    expect(tinyScored.proposals).toHaveLength(0);
+    expect(tinyScored.embeddings).toBe(0);
 
     const pipe = new Pipeline({
       detector,

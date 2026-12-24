@@ -9,6 +9,13 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Added
+
+- **4-corner quad detector support, Polygon NMS, and pure projective homography warp (Python, `@cardvision/core`, & Vision Debug Inspector):**
+  - Strictly additive `13 + C` quad detector output contract (`cx, cy, w, h, x0..y3, obj, cls_*`, optional `cls_hand` and `nms.polygon: true`) under `arm: "yolox"`, leaving existing 2-class AABB releases and hashes untouched.
+  - Pure-NumPy (`cardvision/detect/quad.py`) and pure-TypeScript (`browser/src/detector/quad.ts`) 4-corner canonicalization, Sutherland–Hodgman Polygon NMS (keeping hands separate from card suppression), and 8×8 projective homography crop rectification (`warp_quad_rgb` / `warpQuadRgba`, zero OpenCV dependency).
+  - Updated `Detector`, `Pipeline`, `recognizeFrame`, `release.py`/`release.ts`, Python `inspect_frame_record`, and the Vision Debug Inspector (4-corner polygon overlays, exact `pointInQuad` hit-testing, and de-skewed `quad-warp` Crop Trio).
+
 ## [0.19.0] - 2026-12-24
 
 Vision Admin/Debug Inspector (wide stage, live hover card preview, zoom/pan, `CropDiffCache` live

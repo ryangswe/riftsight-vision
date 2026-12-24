@@ -4,7 +4,7 @@
 // In Python: cardvision/recognize (crops.py, accept.py, recognizer.py).
 
 import { type AABB, type Candidate, iou, nonMaxSuppression, type Rect } from "./boxes.js";
-import { DEFAULT_MIN_CROP_PX } from "./detector/decode.js";
+import { DEFAULT_MIN_CROP_PX, validBox } from "./detector/decode.js";
 import type { Frame } from "./detector/detector.js";
 import { warpQuadRgba } from "./detector/quad.js";
 import type { BatchEmbedder, SpatialBatchResult } from "./embedder.js";
@@ -394,6 +394,7 @@ export async function recognizeFrame(
   const kept: Candidate[] = [];
   const crops: Array<{ rgba: Uint8ClampedArray; width: number; height: number }> = [];
   for (const face of allKept) {
+    if (face.quad !== undefined && !validBox(face.aabb, frame.width, frame.height, minCropPx)) continue;
     const crop = face.quad !== undefined ? warpQuadRgba(frame, face.quad, n, true) : cropRgba(frame, face.aabb);
     const { rgba, width, height } = crop;
     if (width < minCropPx || height < minCropPx) continue;

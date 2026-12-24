@@ -157,7 +157,7 @@ function detectorSettings(d: Obj): DetectorSettings | string {
     !(nms.iou > 0 && nms.iou <= 1) ||
     nms.classAgnostic !== true ||
     nms.greedy !== true ||
-    (nms.polygon !== undefined && (!isQuad || typeof nms.polygon !== "boolean"))
+    (nms.polygon !== undefined && (!isQuad || nms.polygon !== true))
   ) {
     return "detector.decode.nms must give an iou above 0 and at most 1, with classAgnostic and greedy both true";
   }

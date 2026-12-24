@@ -22,7 +22,9 @@ from cardvision.detect import (
     solve_homography,
     warp_quad_rgb,
 )
+from cardvision.infer.inspector import inspect_frame_record
 from cardvision.infer.pipeline import Pipeline, card_json
+from cardvision.recognize.accept import AcceptRule
 from cardvision.recognize.recognizer import Recognition
 
 
@@ -97,10 +99,18 @@ def test_warp_quad_rgb_rectifies_rotated_pattern_and_handles_degenerate() -> Non
     assert warped[48, 48, 2] > 200 and warped[48, 48, 0] < 60
     assert warped[48, 16, 0] > 200 and warped[48, 16, 1] > 200 and warped[48, 16, 2] < 60
 
-    # Degenerate collapsed quad falls back cleanly without raising
+    # Degenerate collapsed quad (both in-frame and out-of-frame) falls back cleanly without raising
     degen = ((50.0, 50.0), (50.0, 50.0), (50.0, 50.0), (50.0, 50.0))
     fallback = warp_quad_rgb(frame, degen, out_size=32)
     assert fallback.shape == (32, 32, 3)
+
+    oof_degen = ((500.0, 500.0), (500.0, 500.0), (500.0, 500.0), (500.0, 500.0))
+    oof_fallback = warp_quad_rgb(frame, oof_degen, out_size=32)
+    assert oof_fallback.shape == (32, 32, 3)
+
+    neg_degen = ((-40.0, -40.0), (-40.0, -40.0), (-40.0, -40.0), (-40.0, -40.0))
+    neg_fallback = warp_quad_rgb(frame, neg_degen, out_size=32)
+    assert neg_fallback.shape == (32, 32, 3)
 
 
 def test_decode_quad_and_pipeline_warps_quad_crops() -> None:
@@ -121,11 +131,13 @@ def test_decode_quad_and_pipeline_warps_quad_crops() -> None:
             return dets, 0.874
 
     seen_shapes: list[tuple[int, ...]] = []
+    seen_tilted_arg: list[bool] = []
 
     class _FakeRecognizer:
-        tilted = None
+        tilted = object()  # non-None to prove quad faces skip Sobel tilted retry
 
         def recognize(self, crops, **kwargs):
+            seen_tilted_arg.append("tilted" in kwargs)
             for c in crops:
                 seen_shapes.append(c.shape)
             return [
@@ -143,15 +155,24 @@ def test_decode_quad_and_pipeline_warps_quad_crops() -> None:
     assert len(res.cards) == 2
     assert res.cards[0].quad == dets[0].quad
     assert res.cards[1].class_name == "hand" and res.cards[1].recognition is None
-    # Quad face crop was warped to square 224x224x3 (default recognizer size)
+    # Quad face crop was warped to square 224x224x3 and skipped Sobel tilted-retry context
     assert seen_shapes == [(224, 224, 3)]
+    assert seen_tilted_arg == [False]
     j0 = card_json(res.cards[0])
     assert "quad" in j0 and len(j0["quad"]) == 4
 
+    # Python inspector record serializes quad and rotationDeg for parity with browser inspector-core
+    insp = inspect_frame_record(res, AcceptRule(tau=0.56, delta=0.05))
+    assert "quad" in insp["boxes"][0] and "rotationDeg" in insp["boxes"][0]
 
-def test_release_detector_errors_accepts_quad_and_rejects_aabb_polygon_flag() -> None:
+
+def test_release_detector_errors_accepts_quad_and_rejects_invalid_polygon_flag() -> None:
     qdet = {"version": "yolox-s-quad", **default_quad_detector(960, 544)}
     assert _detector_errors(qdet, None) == []
+
+    qdet_false = {"version": "yolox-s-quad", **default_quad_detector(960, 544)}
+    qdet_false["decode"]["nms"]["polygon"] = False
+    assert _detector_errors(qdet_false, None) != []
 
     # AABB release stays valid without polygon flag, and rejects polygon flag on AABB
     adet = {"version": "yolox-nano", **default_detector(640, 384)}

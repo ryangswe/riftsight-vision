@@ -531,7 +531,9 @@ class Pipeline:
         )
         crops = list(cut.crops.values())
         context: dict[str, Any] = {} if source_type is None else {"source_type": source_type}
-        if self.recognizer.tilted is not None:
+        # Skip Sobel tilted-retry when faces were already homography-rectified from 4-corner quads.
+        has_quad_faces = any(cut.detections[i].quad is not None for i in cut.crops)
+        if self.recognizer.tilted is not None and not has_quad_faces:
             context.update(frame=cut.analyzed, boxes=list(cut.boxes.values()), tilted=tilted)
         if allowlist is not None:
             context.update(

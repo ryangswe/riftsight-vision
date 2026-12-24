@@ -86,12 +86,21 @@ export function quadRect(quad: Quad): Rect {
   const e12 = Math.hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]);
   const e23 = Math.hypot(q[3][0] - q[2][0], q[3][1] - q[2][1]);
   const e30 = Math.hypot(q[0][0] - q[3][0], q[0][1] - q[3][1]);
+  const angle = quadTiltDeg(q);
+  const rad = (angle * Math.PI) / 180;
+  const ca = Math.cos(rad);
+  const sa = Math.sin(rad);
+  const dx = q[2][0] - q[1][0];
+  const dy = q[2][1] - q[1][1];
+  const longIsHorizontal = Math.abs(dx * ca + dy * sa) > Math.abs(-dx * sa + dy * ca);
+  const shortLen = 0.5 * (e01 + e23);
+  const longLen = 0.5 * (e12 + e30);
   return {
     cx,
     cy,
-    w: 0.5 * (e01 + e23),
-    h: 0.5 * (e12 + e30),
-    angle: quadTiltDeg(q),
+    w: longIsHorizontal ? longLen : shortLen,
+    h: longIsHorizontal ? shortLen : longLen,
+    angle,
   };
 }
 

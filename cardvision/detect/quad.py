@@ -264,8 +264,10 @@ def warp_quad_rgb(
         h0, h1, h2, h3, h4, h5, h6, h7, h8 = solve_homography(dst_sq, canon)
     except ValueError:
         x0, y0, bw, bh = quad_aabb(canon)
-        cx0, cy0 = max(0, int(x0)), max(0, int(y0))
-        cx1, cy1 = min(w, max(cx0 + 1, int(x0 + bw))), min(h, max(cy0 + 1, int(y0 + bh)))
+        cx0 = max(0, min(w - 1, int(math.floor(x0))))
+        cy0 = max(0, min(h - 1, int(math.floor(y0))))
+        cx1 = min(w, max(cx0 + 1, int(math.floor(x0 + bw))))
+        cy1 = min(h, max(cy0 + 1, int(math.floor(y0 + bh))))
         crop = rgb[cy0:cy1, cx0:cx1]
         ys = np.linspace(0, max(0, crop.shape[0] - 1), out_size).round().astype(np.int64)
         xs = np.linspace(0, max(0, crop.shape[1] - 1), out_size).round().astype(np.int64)
