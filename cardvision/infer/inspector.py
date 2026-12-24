@@ -19,6 +19,7 @@ from PIL import Image
 
 from cardvision.core.onnx import Preprocess
 from cardvision.core.preprocess import is_unit_range_preprocess, rot4
+from cardvision.detect.quad import quad_tilt_deg
 from cardvision.infer.pipeline import Card, FrameResult, reported_box
 from cardvision.recognize.accept import AcceptRule
 from cardvision.recognize.looks import NO_OTHER_IDENTITY
@@ -131,8 +132,12 @@ def inspect_frame_record(
             "retried": rec.retried if rec is not None else False,
             "topK": top_k_out,
         }
+        if card.quad is not None:
+            entry_box["quad"] = [[round(float(x), 3), round(float(y), 3)] for x, y in card.quad]
+            entry_box["rotationDeg"] = round(float(quad_tilt_deg(card.quad)), 2)
         if rec is not None and rec.tilted is not None:
-            entry_box["rotationDeg"] = round(float(rec.tilted.tilt), 2)
+            if "rotationDeg" not in entry_box:
+                entry_box["rotationDeg"] = round(float(rec.tilted.tilt), 2)
             entry_box["tilted"] = rec.tilted.to_json()
         if rec is not None and rec.geometric is not None:
             entry_box["stage"] = rec.geometric.to_json()
@@ -149,7 +154,7 @@ def inspect_frame_record(
             dropped_excluded += 1
         else:
             dropped_small += 1
-        dropped_out.append({
+        dropped_entry: dict[str, Any] = {
             "index": offset,
             "sourceKind": "dropped",
             "box": reported_box(dropped.box),
@@ -167,7 +172,11 @@ def inspect_frame_record(
             "look": None,
             "retried": False,
             "topK": [],
-        })
+        }
+        if dropped.quad is not None:
+            dropped_entry["quad"] = [[round(float(x), 3), round(float(y), 3)] for x, y in dropped.quad]
+            dropped_entry["rotationDeg"] = round(float(quad_tilt_deg(dropped.quad)), 2)
+        dropped_out.append(dropped_entry)
 
     return {
         "schemaVersion": 1,

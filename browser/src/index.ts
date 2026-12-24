@@ -110,14 +110,28 @@ export {
   type PixelBox,
   type TrackSnapshot,
 } from "./board-graph.js";
-export { type AABB, type Candidate, iou, nonMaxSuppression, type Rect } from "./boxes.js";
+export { type AABB, type Candidate, iou, nonMaxSuppression, type Point, type Quad, type Rect } from "./boxes.js";
 export { type EmbeddingBank, parseBank } from "./bank.js";
 export { languageName, viewerLanguage } from "./language.js";
 export { type AnalysisMode, cadenceMs, type GeometricScope, type MeasuredPacingOption, type SessionMode } from "./cadence.js";
 export { analysisSize, captureFrame, type FrameSource, MAX_ANALYSIS_WIDTH, MIN_ANALYSIS_WIDTH } from "./capture.js";
-export { type DecodeSettings, decodeDetections, DEFAULT_DECODE, validBox } from "./detector/decode.js";
+export { type DecodeSettings, decodeDetections, decodeQuadDetections, DEFAULT_DECODE, validBox, validQuadDetections } from "./detector/decode.js";
 export { Detector, type DetectorSettings, type Frame, type FrameDetector } from "./detector/detector.js";
 export { DEFAULT_LETTERBOX, letterboxBgr, letterboxGeometry, type LetterboxSettings, toDetectorTensor } from "./detector/letterbox.js";
+export {
+  canonicalizeQuad,
+  pointInQuad,
+  polygonArea,
+  QUAD_BOX_COLUMNS,
+  QUAD_CORNER_COLUMNS,
+  quadAabb,
+  quadIou,
+  quadNms,
+  quadRect,
+  quadTiltDeg,
+  solveHomography,
+  warpQuadRgba,
+} from "./detector/quad.js";
 export {
   type BatchEmbedder,
   Embedder,

@@ -4,8 +4,9 @@
 // In Python: cardvision/recognize (crops.py, accept.py, recognizer.py).
 
 import { type AABB, type Candidate, iou, nonMaxSuppression, type Rect } from "./boxes.js";
-import { DEFAULT_MIN_CROP_PX } from "./detector/decode.js";
+import { DEFAULT_MIN_CROP_PX, validBox } from "./detector/decode.js";
 import type { Frame } from "./detector/detector.js";
+import { warpQuadRgba } from "./detector/quad.js";
 import type { BatchEmbedder, SpatialBatchResult } from "./embedder.js";
 import { rotateTensor90, toContractTensor } from "./preprocess.js";
 import { evidenceToJson, fuseRow, type GeometricEvidence } from "./geometric/fusion.js";
@@ -393,7 +394,8 @@ export async function recognizeFrame(
   const kept: Candidate[] = [];
   const crops: Array<{ rgba: Uint8ClampedArray; width: number; height: number }> = [];
   for (const face of allKept) {
-    const crop = cropRgba(frame, face.aabb);
+    if (face.quad !== undefined && !validBox(face.aabb, frame.width, frame.height, minCropPx)) continue;
+    const crop = face.quad !== undefined ? warpQuadRgba(frame, face.quad, n, true) : cropRgba(frame, face.aabb);
     const { rgba, width, height } = crop;
     if (width < minCropPx || height < minCropPx) continue;
     tensors.push(toContractTensor(rgba, width, height, contract));
@@ -572,7 +574,12 @@ export async function recognizeFrame(
       const { scales, maxFacesPerFrame } = tilted.settings;
       const current = (i: number): ScoredMatch => fusedLooks.get(i)?.match ?? choices[i]!.match;
       const ordered = tiltedOrder(
-        kept.map((face, i) => ({ aabb: face.aabb, similarity: choices[i]!.match.similarity, accepted: unverified.has(i) || lookAccepted(current(i), rule) })),
+        kept.map((face, i) => ({
+          aabb: face.aabb,
+          similarity: choices[i]!.match.similarity,
+          // Quad faces were already perspective-rectified by the detector's 4 corners.
+          accepted: face.quad !== undefined || unverified.has(i) || lookAccepted(current(i), rule),
+        })),
         // A stage that failed on this frame leaves the frame answered as with the option off.
         geometricFocus !== undefined && group === null ? null : (tilted.focus ?? null),
       );
@@ -625,10 +632,14 @@ export async function recognizeFrame(
   const outlineOf = (i: number): Rect => {
     let rect = outlines.get(i);
     if (rect === undefined) {
-      const { aabb } = kept[i]!;
-      const crop = crops[i]!;
-      const { tilt, w, h } = outlineRect({ data: crop.rgba, width: crop.width, height: crop.height }, aabb.width, aabb.height);
-      rect = { cx: aabb.x + aabb.width / 2, cy: aabb.y + aabb.height / 2, w, h, angle: tilt };
+      if (kept[i]!.quad !== undefined) {
+        rect = kept[i]!.rect;
+      } else {
+        const { aabb } = kept[i]!;
+        const crop = crops[i]!;
+        const { tilt, w, h } = outlineRect({ data: crop.rgba, width: crop.width, height: crop.height }, aabb.width, aabb.height);
+        rect = { cx: aabb.x + aabb.width / 2, cy: aabb.y + aabb.height / 2, w, h, angle: tilt };
+      }
       outlines.set(i, rect);
     }
     return rect;

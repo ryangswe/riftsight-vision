@@ -37,7 +37,7 @@ import numpy as np
 from cardvision.core.catalog import Catalog
 from cardvision.core.constants import DETECTOR_FACE_CLASS, DETECTOR_MIN_CROP_PX
 from cardvision.core.onnx import DEFAULT_PROVIDERS
-from cardvision.detect import Detection, Detector, class_name
+from cardvision.detect import Detection, Detector, Quad, class_name, warp_quad_rgb
 from cardvision.infer.frames import MAX_ANALYSIS_WIDTH, MIN_ANALYSIS_WIDTH, Frame, analysis_frame
 from cardvision.recognize import AcceptRule, Look, Recognition, Recognizer, crop_truncated, large_enough
 from cardvision.recognize.recognizer import DEFAULT_ALLOWLIST_BOOST
@@ -65,6 +65,8 @@ class Card:
     cls: int
     recognition: Recognition | None = None
     crop: np.ndarray | None = field(default=None, compare=False, repr=False)
+    quad: Quad | None = None
+    label: str | None = None
 
     @property
     def is_face(self) -> bool:
@@ -72,7 +74,7 @@ class Card:
 
     @property
     def class_name(self) -> str:
-        return class_name(self.cls)
+        return self.label if self.label is not None else class_name(self.cls)
 
 
 @dataclass(frozen=True)
@@ -83,10 +85,12 @@ class DroppedBox:
     score: float
     cls: int
     reason: str
+    quad: Quad | None = None
+    label: str | None = None
 
     @property
     def class_name(self) -> str:
-        return class_name(self.cls)
+        return self.label if self.label is not None else class_name(self.cls)
 
 
 @dataclass(frozen=True)
@@ -137,13 +141,16 @@ class FrameResult:
 
 def dropped_box_json(item: DroppedBox) -> dict[str, Any]:
     """One dropped detector box serialized with the same keys as the browser runtime."""
-    return {
+    out: dict[str, Any] = {
         "box": reported_box(item.box),
         "score": round(item.score, 6),
         "cls": item.cls,
         "className": item.class_name,
         "reason": item.reason,
     }
+    if item.quad is not None:
+        out["quad"] = [[round(float(x), 3), round(float(y), 3)] for x, y in item.quad]
+    return out
 
 
 def card_json(card: Card) -> dict[str, Any]:
@@ -154,6 +161,8 @@ def card_json(card: Card) -> dict[str, Any]:
         "score": round(card.score, 6),
         "class": card.class_name,
     }
+    if card.quad is not None:
+        out["quad"] = [[round(float(x), 3), round(float(y), 3)] for x, y in card.quad]
     found = card.recognition
     if found is not None:
         out.update({
@@ -208,6 +217,30 @@ def frame_box(detection: Detection, scale_x: float, scale_y: float, frame_width:
     return (x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
 
 
+def frame_quad(quad: Quad | None, scale_x: float, scale_y: float) -> Quad | None:
+    """Scale a 4-corner quad from analysis pixels to original frame pixels."""
+    if quad is None:
+        return None
+    if scale_x == 1.0 and scale_y == 1.0:
+        return quad
+    return (
+        (quad[0][0] * scale_x, quad[0][1] * scale_y),
+        (quad[1][0] * scale_x, quad[1][1] * scale_y),
+        (quad[2][0] * scale_x, quad[2][1] * scale_y),
+        (quad[3][0] * scale_x, quad[3][1] * scale_y),
+    )
+
+
+def _recognizer_input_size(recognizer: Any) -> int:
+    session = getattr(recognizer, "session", None)
+    if session is not None and hasattr(session, "get_inputs"):
+        inputs = session.get_inputs()
+        shape = getattr(inputs[0], "shape", None) if inputs else None
+        if isinstance(shape, (list, tuple)) and len(shape) == 4 and isinstance(shape[-1], int):
+            return int(shape[-1])
+    return 224
+
+
 def reported_box(box: Sequence[float]) -> list[float]:
     """A box as it is printed and written: its four numbers rounded to three decimals.
 
@@ -248,6 +281,8 @@ class _Cut:
                 cls=detection.cls,
                 recognition=recognitions.get(index),
                 crop=crops.get(index),
+                quad=frame_quad(detection.quad, scale_x, scale_y),
+                label=detection.label,
             )
             for index, detection in enumerate(self.detections)
         )
@@ -257,6 +292,8 @@ class _Cut:
                 score=detection.score,
                 cls=detection.cls,
                 reason=reason,
+                quad=frame_quad(detection.quad, scale_x, scale_y),
+                label=detection.label,
             )
             for detection, reason in self.dropped
         )
@@ -435,13 +472,20 @@ class Pipeline:
                     if not _excluded_by_rects(d.box, analysis_width, analysis_height, exclude_rects, exclude_overlap)
                 ]
 
-        # A face is cut from its box in the analysis frame, clipped to that frame and not rounded.
+        # A face is cut from its box in the analysis frame (or homography-rectified when the
+        # detector outputs 4-corner quads).
         crops: dict[int, np.ndarray] = {}
         boxes: dict[int, Box] = {}
+        warp_size: int | None = None
         for index, detection in enumerate(detections):
             if detection.cls == DETECTOR_FACE_CLASS:
                 boxes[index] = frame_box(detection, 1.0, 1.0, analysis_width, analysis_height)
-                crops[index] = crop_truncated(analyzed, boxes[index])
+                if detection.quad is not None:
+                    if warp_size is None:
+                        warp_size = _recognizer_input_size(self.recognizer)
+                    crops[index] = warp_quad_rgb(analyzed, detection.quad, out_size=warp_size, is_card=True)
+                else:
+                    crops[index] = crop_truncated(analyzed, boxes[index])
         return _Cut(
             frame_width,
             frame_height,
@@ -490,7 +534,9 @@ class Pipeline:
         )
         crops = list(cut.crops.values())
         context: dict[str, Any] = {} if source_type is None else {"source_type": source_type}
-        if self.recognizer.tilted is not None:
+        # Skip Sobel tilted-retry when faces were already homography-rectified from 4-corner quads.
+        has_quad_faces = any(cut.detections[i].quad is not None for i in cut.crops)
+        if self.recognizer.tilted is not None and not has_quad_faces:
             context.update(frame=cut.analyzed, boxes=list(cut.boxes.values()), tilted=tilted)
         if allowlist is not None:
             context.update(

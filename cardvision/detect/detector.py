@@ -10,8 +10,19 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from cardvision.core.onnx import DEFAULT_PROVIDERS, create_session
-from cardvision.detect.decode import MAX_DETECTIONS, NMS_IOU, SCORE_THRESHOLD, Detection, best_score, decode
+from cardvision.detect.decode import (
+    CLASS_NAMES,
+    MAX_DETECTIONS,
+    NMS_IOU,
+    SCORE_THRESHOLD,
+    Detection,
+    best_quad_score,
+    best_score,
+    decode,
+    decode_quad,
+)
 from cardvision.detect.letterbox import INPUT_HEIGHT, INPUT_WIDTH, PAD_VALUE, letterbox_bgr, to_input_tensor
+from cardvision.detect.quad import QUAD_BOX_COLUMNS, QUAD_CLASS_NAMES
 
 if TYPE_CHECKING:
     import onnxruntime as ort
@@ -28,12 +39,23 @@ def model_input_size(session: ort.InferenceSession) -> tuple[int, int]:
     return width, height
 
 
+def model_output_columns(session: ort.InferenceSession) -> int | None:
+    """Column width of the model's output rows, or ``None`` if dynamic."""
+    outputs = session.get_outputs()
+    if not outputs:
+        return None
+    shape = outputs[0].shape
+    if len(shape) == 3 and isinstance(shape[2], int):
+        return int(shape[2])
+    return None
+
+
 class Detector:
     """A detector model and its operating point.
 
     The model takes one ``(1, 3, height, width)`` float32 tensor (see
-    ``cardvision.detect.letterbox``) and returns ``(1, anchors, 5 + classes)`` decoded rows
-    (see ``cardvision.detect.decode``).
+    ``cardvision.detect.letterbox``) and returns either ``(1, anchors, 5 + classes)`` AABB rows
+    or ``(1, anchors, 13 + classes)`` 4-corner quad rows (see ``cardvision.detect.decode``).
     """
 
     def __init__(
@@ -44,6 +66,8 @@ class Detector:
         nms_iou: float = NMS_IOU,
         max_detections: int = MAX_DETECTIONS,
         pad: int = PAD_VALUE,
+        quad_output: bool | None = None,
+        classes: Sequence[str] | None = None,
     ) -> None:
         self.session = session
         self.threshold = threshold
@@ -52,6 +76,18 @@ class Detector:
         self.pad = pad
         self.input_name = session.get_inputs()[0].name
         self.input_width, self.input_height = model_input_size(session)
+        out_cols = model_output_columns(session)
+        if quad_output is None:
+            self.quad_output = out_cols is not None and out_cols >= QUAD_BOX_COLUMNS + 2
+        else:
+            self.quad_output = quad_output
+        if classes is not None:
+            self.classes = tuple(classes)
+        elif self.quad_output:
+            n_cls = (out_cols - QUAD_BOX_COLUMNS) if out_cols is not None and out_cols > QUAD_BOX_COLUMNS else len(QUAD_CLASS_NAMES)
+            self.classes = QUAD_CLASS_NAMES[:n_cls] if n_cls <= len(QUAD_CLASS_NAMES) else (*QUAD_CLASS_NAMES, *(str(i) for i in range(len(QUAD_CLASS_NAMES), n_cls)))
+        else:
+            self.classes = CLASS_NAMES
 
     @classmethod
     def open(cls, model_path: str | Path, *, providers: Sequence[str] = DEFAULT_PROVIDERS, **settings) -> Detector:
@@ -59,10 +95,15 @@ class Detector:
         return cls(create_session(model_path, providers=providers), **settings)
 
     def raw(self, rgb: np.ndarray) -> tuple[np.ndarray, float]:
-        """The model's rows for one RGB frame, ``(anchors, 5 + classes)``, and the letterbox ratio."""
+        """The model's rows for one RGB frame and the letterbox ratio."""
         canvas, ratio = letterbox_bgr(rgb, self.input_width, self.input_height, self.pad)
         rows = self.session.run(None, {self.input_name: to_input_tensor(canvas)})[0][0]
         return rows, ratio
+
+    def _decode(self, rows: np.ndarray, ratio: float, threshold: float) -> list[Detection]:
+        if self.quad_output:
+            return decode_quad(rows, ratio, threshold, self.nms_iou, self.max_detections, classes=self.classes)
+        return decode(rows, ratio, threshold, self.nms_iou, self.max_detections)
 
     def look(self, rgb: np.ndarray, threshold: float | None = None) -> tuple[list[Detection], float]:
         """``detect`` and, from the same model run, the highest score of any row before the threshold.
@@ -71,8 +112,9 @@ class Detector:
         it from one where the detector came close (``cardvision.detect.decode.best_score``).
         """
         rows, ratio = self.raw(rgb)
-        found = decode(rows, ratio, self.threshold if threshold is None else threshold, self.nms_iou, self.max_detections)
-        return found, best_score(rows)
+        found = self._decode(rows, ratio, self.threshold if threshold is None else threshold)
+        best = best_quad_score(rows) if self.quad_output else best_score(rows)
+        return found, best
 
     def detect(self, rgb: np.ndarray, threshold: float | None = None) -> list[Detection]:
         """Detections for one ``(H, W, 3)`` uint8 RGB frame, in that frame's pixels, best first.
@@ -81,4 +123,4 @@ class Detector:
         frame and none is dropped for being small; the caller decides what is worth cropping.
         """
         rows, ratio = self.raw(rgb)
-        return decode(rows, ratio, self.threshold if threshold is None else threshold, self.nms_iou, self.max_detections)
+        return self._decode(rows, ratio, self.threshold if threshold is None else threshold)
