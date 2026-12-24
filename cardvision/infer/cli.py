@@ -67,7 +67,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="restrict or boost recognition to card IDs listed in FILE (JSON array of strings or "
                              "one ID per line; blank lines and '#' comments ignored)")
     parser.add_argument("--allowlist-mode", choices=("filter", "boost"), default="filter",
-                        help="how --allowlist is applied: 'filter' (default) masks other cards out, 'boost' adds "
+                        help="how --allowlist is applied: 'filter' (default) masks other cards out for strictly closed "
+                             "sets; 'boost' (recommended for decklists/priors where off-list cards may appear) adds "
                              "--allowlist-boost to allowed cards before ranking")
     parser.add_argument("--allowlist-boost", type=float, default=0.06, metavar="DELTA",
                         help="additive score prior for --allowlist-mode boost (default 0.06)")

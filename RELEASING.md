@@ -60,6 +60,25 @@ workflow installs the new version from the index in a fresh environment and prin
 
 Steps 1, 3 and 4. A patch never breaks the public surface.
 
+## Publishing `@cardvision/core` to npm
+
+The standalone `@cardvision/core` package is staged from `browser/` by
+`npm --prefix browser run pack:core` (version synced from `pyproject.toml`, keeping
+`onnxruntime-web` pinned in `dependencies`) and published to npm by hand via
+[`.github/workflows/publish-npm.yml`](.github/workflows/publish-npm.yml) using GitHub Actions
+OIDC Trusted Publishing (no static npm token):
+
+1. After `vX.Y.Z` is tagged, run **Actions → Publish npm → Run workflow** from tag `vX.Y.Z` with
+   `target: npm` (or via `gh workflow run publish-npm.yml --ref vX.Y.Z -f target=npm`).
+2. Approve the pending deployment in the protected `npm` environment.
+3. The workflow checks that the tag matches the package version, runs the isolated tarball smoke
+   test (`browser/test/pack-core.test.ts`), publishes with `--access public --provenance`
+   (`--tag next` automatically for `rc` pre-releases), and verifies `npm install @cardvision/core@X.Y.Z`
+   and ESM imports of `@cardvision/core` and `@cardvision/core/wasm` in a fresh directory.
+
+Use the default `target: dry-run` at any time on a branch to verify packing and the consumer smoke
+test without touching npm.
+
 ## A release with new weights
 
 Publish its measured numbers beside the previous release's, and make sure

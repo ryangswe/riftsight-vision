@@ -24,6 +24,12 @@ break the public surface; this file names each break and how to migrate.
     npm Trusted Publishing (OIDC with `--provenance` and post-publish install verification, zero
     static `NPM_TOKEN` secret).
 
+### Changed
+
+- Documented `allowlistMode: "boost"` (`0.06`) as the recommended mode over `"filter"` for
+  decklists and match priors in `browser/CORE_README.md` and `cardvision infer --allowlist-mode`
+  help text, and documented `@cardvision/core` npm releases in `RELEASING.md`.
+
 ## [0.18.0] - 2026-12-24
 
 Candidate-set restriction (`allowlist` and `topK`), debounced card-appearance scanning
