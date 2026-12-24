@@ -9,6 +9,24 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-23
+
+A leaner, faster browser runtime and a compact zero-OpenCV verification stage: focus-only pointer
+recognition (`focusOnly`), 8×6 Tile-Max MAD static-frame skipping, 16×16 crop-diff caching,
+`PushHoverController`, a single `jsep.wasm` ONNX Runtime Web binary (`-13.3 MiB` under
+`--runtime all`), FP16 weight conversion (`convert-release --weights fp16`), version-targeted
+`releases[]` CDN pointers, shared viewer-language helpers (`viewerLanguage`, `languageName`), and
+the experimental `spatial.bin` mid-layer spatial-patch booster (`cardvision build-spatial`, lazy
+HTTP 206 Range loading in the browser, worker/session/host wiring, and `cardvision cdn` support).
+Nothing is removed or renamed, existing single-output models and OpenCV geometric indices continue
+to work unchanged, and the two-frame contract's `PROTOCOL_VERSION` stays 2. Changes that may need
+action:
+
+- `--runtime all` now copies only `ort-wasm-simd-threaded.jsep.{mjs,wasm}` for both WebGPU and
+  CPU WebAssembly (dropping the separate non-JSEP `ort-wasm-simd-threaded.{mjs,wasm}` pair). An
+  extension build or package check that hard-codes both WASM file names should read `ort.files`
+  from `cardvision-vendor.json` or list only the `jsep` pair.
+
 ### Added
 
 - **Zero-OpenCV `spatial.bin` spatial-patch booster (experimental):**
@@ -2269,7 +2287,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.1...HEAD
+[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.1...v0.17.0
 [0.16.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.14.1...v0.15.0
