@@ -9,6 +9,21 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Added
+
+- **Standalone `@cardvision/core` npm packaging and OIDC publish workflow:**
+  - `browser/scripts/pack-core.mjs` (`npm run pack:core`) stages a standalone publishable
+    `@cardvision/core` package in `browser/dist/npm-core/` (version synced from `pyproject.toml`,
+    exact `onnxruntime-web` pin kept external in `dependencies`, `.` and `./wasm` ESM exports,
+    isolated consumer declarations without `@webgpu/types`, license/notice files, and
+    `browser/CORE_README.md`) without changing `cardvision-browser` or `npm run vendor`.
+  - `browser/test/pack-core.test.ts` packs a real `.tgz`, verifies strict consumer `tsc` with
+    `types: []` and `@ts-expect-error` probes, and checks Node ESM imports of both
+    `@cardvision/core` and `@cardvision/core/wasm`.
+  - `.github/workflows/publish-npm.yml` provides manual-dispatch dry-run packing and tag-gated
+    npm Trusted Publishing (OIDC with `--provenance` and post-publish install verification, zero
+    static `NPM_TOKEN` secret).
+
 ## [0.18.0] - 2026-12-24
 
 Candidate-set restriction (`allowlist` and `topK`), debounced card-appearance scanning

@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Builds the standalone `@cardvision/core` npm package and publishes it to npm via Trusted
+# Publishing (OIDC). No password or static token is stored anywhere: npm trusts this workflow
+# file on this repository, and the `npm` job runs in the protected `npm` environment requiring
+# a maintainer's approval on `v*` tags.
+#
+# It runs only by dispatch (Actions -> Publish npm -> Run workflow); publishing a GitHub release
+# uploads nothing automatically.
+#
+# - Target `dry-run` (the default) packs `@cardvision/core`, runs the isolated consumer
+#   TypeScript and Node ESM smoke test, and uploads the staged package artifact. Nothing reaches
+#   the npm registry.
+# - Target `npm` publishes `@cardvision/core` to npm from the `npm` environment on a `v*` tag
+#   matching `pyproject.toml`'s version, with automatic provenance attestations.
+#   Note: npm Trusted Publishing requires the package to exist on npm first (one initial manual
+#   `npm publish --access public`, then add GitHub Actions as the Trusted Publisher on npmjs.com).
+name: Publish npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Where to run: dry-run (pack and verify only) or npm (publish @cardvision/core)"
+        type: choice
+        options: [dry-run, npm]
+        default: dry-run
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify @cardvision/core
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      name: ${{ steps.meta.outputs.name }}
+      version: ${{ steps.meta.outputs.version }}
+      dist-tag: ${{ steps.meta.outputs.dist-tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: browser/package-lock.json
+      - name: Install locked browser dependencies
+        working-directory: browser
+        run: npm ci
+      - name: Pack @cardvision/core
+        working-directory: browser
+        run: npm run pack:core
+      - name: Read package metadata
+        id: meta
+        run: |
+          name="$(node -p "JSON.parse(require('fs').readFileSync('browser/dist/npm-core/package.json', 'utf8')).name")"
+          version="$(node -p "JSON.parse(require('fs').readFileSync('browser/dist/npm-core/package.json', 'utf8')).version")"
+          dist_tag="latest"
+          case "$version" in
+            *-*) dist_tag="next" ;;
+          esac
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "dist-tag=${dist_tag}" >> "$GITHUB_OUTPUT"
+      - name: The tag must match the package version
+        if: inputs.target == 'npm'
+        run: |
+          expected_tag="v${{ steps.meta.outputs.version }}"
+          raw_tag="v$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
+          if [ "${GITHUB_REF_NAME}" != "$expected_tag" ] && [ "${GITHUB_REF_NAME}" != "$raw_tag" ]; then
+            echo "The tag is ${GITHUB_REF_NAME}, but @cardvision/core is version ${{ steps.meta.outputs.version }} (pyproject.toml: ${raw_tag})." >&2
+            exit 1
+          fi
+      - name: Run the packed tarball smoke test
+        working-directory: browser
+        run: npx vitest run test/pack-core.test.ts
+      - name: Verify npm pack produces one tarball
+        working-directory: browser/dist/npm-core
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm-tarball"
+          npm pack --pack-destination "$RUNNER_TEMP/npm-tarball"
+          ls -lh "$RUNNER_TEMP/npm-tarball"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-core
+          path: browser/dist/npm-core/
+          if-no-files-found: error
+
+  npm:
+    name: Publish @cardvision/core to npm
+    if: inputs.target == 'npm' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-core
+          path: npm-core/
+      - name: Verify npm CLI supports OIDC trusted publishing (>= 11.5.1)
+        run: |
+          node -e '
+            const v = require("child_process").execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const [maj, min, pat] = v.split(".").map(Number);
+            if (maj < 11 || (maj === 11 && (min < 5 || (min === 5 && pat < 1)))) {
+              console.error(`npm ${v} is older than 11.5.1 required for OIDC trusted publishing`);
+              process.exit(1);
+            }
+            console.log(`npm ${v}`);
+          '
+      - name: Publish with OIDC provenance
+        working-directory: npm-core
+        env:
+          DIST_TAG: ${{ needs.build.outputs.dist-tag }}
+        run: npm publish --access public --provenance --tag "$DIST_TAG"
+
+  installed:
+    name: The uploaded version installs from npm
+    if: inputs.target == 'npm' && github.ref_type == 'tag'
+    needs: [build, npm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install the version from npm in a fresh folder and verify imports
+        env:
+          PKG_NAME: ${{ needs.build.outputs.name }}
+          PKG_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          mkdir -p /tmp/fresh-npm
+          cd /tmp/fresh-npm
+          printf '{"name":"verify-install","private":true,"type":"module"}\n' > package.json
+          for attempt in 1 2 3 4 5; do
+            if npm install --no-audit --no-fund "${PKG_NAME}@${PKG_VERSION}"; then
+              installed="$(node -p "JSON.parse(require('fs').readFileSync('node_modules/${PKG_NAME}/package.json', 'utf8')).version")"
+              node --input-type=module -e '
+                const core = await import("@cardvision/core");
+                const wasm = await import("@cardvision/core/wasm");
+                if (typeof core.CardAppearanceScanner !== "function" || typeof wasm.loadRelease !== "function") process.exit(1);
+                console.log("Verified ESM imports:", core.ortWebVersion(), wasm.ortWebVersion());
+              '
+              echo "Installed ${PKG_NAME}@${installed} from npm."
+              if [ "$installed" = "$PKG_VERSION" ]; then exit 0; fi
+              break
+            fi
+            echo "Attempt ${attempt} of 5 failed; npm may not list ${PKG_NAME}@${PKG_VERSION} yet." >&2
+            if [ "$attempt" -lt 5 ]; then sleep 60; fi
+          done
+          message="The upload of ${PKG_NAME}@${PKG_VERSION} succeeded; only this check failed. The version cannot be uploaded again: re-run only this job, not the workflow."
+          echo "$message" >&2
+          echo "$message" >> "$GITHUB_STEP_SUMMARY"
+          exit 1
