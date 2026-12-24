@@ -11,6 +11,18 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **Vision Debug Inspector wide layout, live hover card preview, zoom/pan & fast live caching (`browser/demo/inspect.*`):**
+  - Redesigned the Inspector to a full-width video stage (`76dvh`) with a flat, non-scrolling
+    horizontal detail dock below (optional **Dock right** toggle `D`), eliminating nested
+    scrollbars and crop/table clipping; locked stage aspect ratio + `containedMediaRect` mapping
+    so overlay outlines stay pixel-aligned at every viewport aspect ratio and zoom level.
+  - Added a live floating **Hover card** preview (showing reference card art, status, similarity,
+    margin, and `BoardGraph` track state right beside hovered outlines without clicking),
+    pointer-anchored zoom (`100%–400%`) & 2D drag-pan, keyboard shortcuts
+    (`+`/`-`/`0`/`D`/`[`/`]`/`Space`), and a **Labels** density selector (`Compact` default).
+  - Added a **Fast live (reuse unchanged crops)** toggle (`CropDiffCache` + static-frame `TileMadGate`
+    and adaptive chained playback loop) so live video playback only re-embeds changed cards while manual
+    **Analyze frame** / **Re-analyze frozen frame** runs a fresh full pass.
 - **Layer-2 persistent tabletop `BoardGraph` (opt-in Python, `@cardvision/core`, CLI, & Inspector):**
   - Strictly additive, opt-in cross-frame tabletop tracker (`cardvision/infer/board_graph.py` and
     `browser/src/board-graph.ts`, exported from `@cardvision/core` with zero DOM/OpenCV/extension

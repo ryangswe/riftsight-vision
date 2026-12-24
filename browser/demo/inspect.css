@@ -3,14 +3,23 @@
    theme.css so the local developer workstation stays visually consistent with demo.css. */
 
 body.inspector-body {
-  max-inline-size: 1480px;
-  padding-inline: var(--space-5);
-  padding-block: var(--space-4) var(--space-7);
+  max-inline-size: none;
+  inline-size: 100%;
+  padding-inline: var(--space-4);
+  padding-block: var(--space-3) var(--space-6);
+}
+
+body.inspector-body .page-head {
+  margin-block-end: var(--space-3);
+}
+
+body.inspector-body .page-head .lede {
+  margin-block-start: var(--space-1);
 }
 
 .inspector-toolbar {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border: var(--line) solid var(--border);
   border-radius: var(--radius-lg);
@@ -54,16 +63,23 @@ body.inspector-body {
   font: inherit;
 }
 
-/* Primary 2-column workbench: interactive stage left, selected-box deep-dive right. */
+/* Primary workbench: default full-width stage + flat horizontal inspector dock below (zero nested scrollbars).
+   Optional Dock right mode places the inspector beside the stage on ultra-wide displays without nested scroll traps. */
 .workbench {
+  --stage-max-h: 76dvh;
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(340px, 1fr);
-  gap: var(--space-4);
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
   align-items: start;
 }
 
-@media (max-width: 1040px) {
-  .workbench {
+.workbench[data-layout="side"] {
+  --stage-max-h: 74dvh;
+  grid-template-columns: minmax(0, 1fr) minmax(440px, 500px);
+}
+
+@media (max-width: 1280px) {
+  .workbench[data-layout="side"] {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -78,11 +94,12 @@ body.inspector-body {
   position: relative;
   display: grid;
   place-items: center;
-  min-block-size: 300px;
+  min-block-size: 360px;
   border: var(--line) solid var(--border);
   border-radius: var(--radius-xl);
   background: var(--bg-deep);
   overflow: clip;
+  user-select: none;
 }
 
 .inspect-stage[data-holds="drop"] {
@@ -96,11 +113,23 @@ body.inspector-body {
   background: var(--wash-accent);
 }
 
+.inspect-stage[data-zoomed="true"] {
+  cursor: grab;
+  touch-action: none;
+}
+
+.inspect-stage[data-dragging="true"] {
+  cursor: grabbing;
+}
+
 .inspect-picture {
   position: relative;
-  inline-size: 100%;
-  max-block-size: 66dvh;
+  /* Strictly lock the picture container to the media's aspect ratio so <video>/<canvas> stay 1:1 aligned. */
+  inline-size: min(100%, calc(var(--stage-max-h, 76dvh) * var(--ratio, 1.7778)));
+  max-block-size: var(--stage-max-h, 76dvh);
   aspect-ratio: var(--ratio, 1.7778);
+  transform-origin: center center;
+  will-change: transform;
 }
 
 .inspect-picture > video,
@@ -109,6 +138,7 @@ body.inspector-body {
   inline-size: 100%;
   block-size: 100%;
   object-fit: contain;
+  pointer-events: none;
 }
 
 #inspect-canvas {
@@ -118,6 +148,68 @@ body.inspector-body {
   inline-size: 100%;
   block-size: 100%;
   cursor: crosshair;
+}
+
+.inspect-stage[data-zoomed="true"] #inspect-canvas {
+  cursor: grab;
+}
+
+.inspect-stage[data-dragging="true"] #inspect-canvas {
+  cursor: grabbing;
+}
+
+/* Floating card hover preview rendered directly over the stage beside the hovered outline. */
+.hover-preview {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  z-index: 5;
+  inline-size: 224px;
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: var(--line-strong) solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: rgba(11, 14, 22, 0.96);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+}
+
+.hover-preview[hidden] {
+  display: none;
+}
+
+.hover-preview-img {
+  display: block;
+  inline-size: 100%;
+  aspect-ratio: 63 / 88;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: var(--bg-deep);
+}
+
+.hover-preview-img[hidden] {
+  display: none;
+}
+
+.hover-preview-meta {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.hover-preview-title {
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--ink-strong);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.hover-preview-stats {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .playback-bar {
@@ -130,6 +222,50 @@ body.inspector-body {
   border-radius: var(--radius-md);
   background: var(--panel);
   font-size: var(--text-small);
+}
+
+.playback-bar .sep {
+  inline-size: 1px;
+  block-size: 18px;
+  border-inline-start: var(--line) solid var(--border);
+}
+
+.stage-view-toolbar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: safe center;
+  gap: var(--space-1);
+}
+
+.stage-view-toolbar [role="group"] {
+  display: inline-flex;
+  align-items: safe center;
+  gap: var(--space-1);
+}
+
+.stage-view-toolbar button {
+  min-inline-size: 28px;
+  min-block-size: 28px;
+}
+
+.stage-view-toolbar button.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  min-inline-size: 52px;
+}
+
+.stage-view-toolbar button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--wash-accent);
+  color: var(--ink-strong);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+@media (pointer: coarse) {
+  .stage-view-toolbar button {
+    min-inline-size: 40px;
+    min-block-size: 40px;
+  }
 }
 
 .playback-bar .time-readout {
@@ -172,7 +308,7 @@ body.inspector-body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Right column: Selected box deep-dive card. */
+/* Selected box inspector: flat, non-scrolling card with horizontal multi-column layout in wide mode. */
 .detail-panel {
   display: grid;
   gap: var(--space-3);
@@ -181,10 +317,37 @@ body.inspector-body {
   border-radius: var(--radius-xl);
   background: var(--panel);
   min-inline-size: 0;
-  max-block-size: 82dvh;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+
+.detail-body {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+}
+
+.detail-body[hidden] {
+  display: none;
+}
+
+.detail-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+@container (min-width: 900px) {
+  .detail-columns {
+    grid-template-columns: minmax(380px, 460px) minmax(0, 1fr);
+  }
+}
+
+.detail-col-visual,
+.detail-col-tables {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
 }
 
 .detail-empty {
@@ -256,10 +419,10 @@ body.inspector-body {
   color: var(--accent-soft);
 }
 
-/* Exact crop comparison strip: Raw Detector Crop vs Exact ONNX Input vs Matched Reference Art. */
+/* Exact crop comparison strip: responsive cells that never clip or trigger horizontal scrollbars. */
 .crop-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
   gap: var(--space-2);
 }
 
@@ -271,6 +434,7 @@ body.inspector-body {
   border: var(--line) solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-deep);
+  min-inline-size: 0;
 }
 
 .crop-card figcaption {
@@ -278,13 +442,15 @@ body.inspector-body {
   color: var(--muted);
   text-align: center;
   font-family: var(--font-mono);
+  overflow-wrap: anywhere;
 }
 
 .crop-card canvas,
 .crop-card img {
   display: block;
-  inline-size: 128px;
-  block-size: 128px;
+  inline-size: 100%;
+  max-inline-size: 128px;
+  aspect-ratio: 1;
   object-fit: contain;
   border: var(--line) solid var(--border);
   border-radius: var(--radius-xs);
@@ -338,16 +504,25 @@ body.inspector-body {
   color: var(--muted);
 }
 
-/* Responsive tables (Modern Web Guidance: sticky headers + scrollable keyboard-focusable region + container query). */
+/* Responsive tables: flat (no internal scrollbars) inside the detail inspector; single scroll region only for long raw detection lists. */
 .table-wrapper {
-  overflow: auto;
+  overflow-x: auto;
   max-inline-size: 100%;
-  max-block-size: min(360px, 46dvh);
   border: var(--line) solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-deep);
   container-type: inline-size;
   overscroll-behavior: contain;
+}
+
+.table-wrapper.flat-table {
+  overflow: visible;
+  max-block-size: none;
+}
+
+.diag-section .table-wrapper {
+  overflow: auto;
+  max-block-size: min(440px, 52dvh);
 }
 
 .table-wrapper table.inspect-table {

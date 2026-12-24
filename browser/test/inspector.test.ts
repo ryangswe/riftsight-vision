@@ -7,12 +7,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildFrameInspection,
+  clampStageTransform,
   classifyBoxReason,
+  containedMediaRect,
   frameInspectionToJson,
+  labelForBox,
   parseAllowlistText,
   parseExcludeRectsText,
   pickBoxAtPoint,
   reconstructModelInputRgba,
+  zoomAroundPoint,
 } from "../demo/inspector-core.js";
 import type { EmbeddingBank } from "../src/bank.js";
 import type { Candidate } from "../src/boxes.js";
@@ -311,5 +315,60 @@ describe("inspector-core classification, crop reconstruction, hit-testing, and p
     });
     expect(parseExcludeRectsText("0.0,0.0,0.25").error).toContain("expected x,y,w,h");
     expect(parseExcludeRectsText("0.0,0.0,-0.1,0.2").error).toContain("positive width and height");
+  });
+
+  it("clamps stage zoom/pan bounds, anchors pointer zoom, and formats box labels by density", () => {
+    expect(clampStageTransform({ zoom: 0.5, panX: 50, panY: -20 }, 1000, 600)).toEqual({ zoom: 1, panX: 0, panY: 0 });
+    expect(clampStageTransform({ zoom: 10, panX: 9999, panY: -9999 }, 1000, 600)).toEqual({ zoom: 4, panX: 1500, panY: -900 });
+
+    const z2 = zoomAroundPoint({ zoom: 1, panX: 0, panY: 0 }, 2, 750, 150, 1000, 600);
+    expect(z2.zoom).toBe(2);
+    expect(z2.panX).toBeCloseTo(-250, 3);
+    expect(z2.panY).toBeCloseTo(150, 3);
+
+    const analysis: FrameAnalysis = {
+      frame: { width: 200, height: 200 },
+      boxes: [
+        {
+          box: [10, 10, 80, 110],
+          score: 0.94,
+          cls: 0,
+          className: "face",
+          face: {
+            topId: "OGS-021",
+            topName: "Lux, Lady of Luminosity",
+            similarity: 0.934,
+            margin: 0.415,
+            tauPassed: true,
+            accepted: true,
+            cardId: "OGS-021",
+            name: "Lux, Lady of Luminosity",
+            kept: true,
+            look: 1,
+            retried: true,
+          },
+        },
+      ],
+      hover: { selection: "accepted-nms", cards: [] },
+      tracks: { shown: false, cards: [] },
+      discontinuity: false,
+      retried: 1,
+      embeddings: 2,
+      timings: { detectorMs: 10, recognizeMs: 20, analyzeMs: 30 },
+    };
+    const [box] = buildFrameInspection(analysis, accept).boxes;
+    expect(labelForBox(box!, "compact", { isSelected: false, isHovered: false })).toBe("#1");
+    expect(labelForBox(box!, "compact", { isSelected: false, isHovered: true })).toBe("#1 Lux, Lady of Luminosity · 0.93");
+    expect(labelForBox(box!, "all", { isSelected: false, isHovered: false })).toBe("#1 Lux, Lady of Luminosity");
+    expect(labelForBox(box!, "focus", { isSelected: false, isHovered: false })).toBeNull();
+    expect(labelForBox(box!, "focus", { isSelected: true, isHovered: false })).toBe("#1 Lux, Lady of Luminosity · 0.93");
+    expect(labelForBox(box!, "off", { isSelected: true, isHovered: true })).toBeNull();
+
+    // Pillarboxed 16:9 media inside wider 1800x720 container centers at 1280x720 with x=260 offset.
+    expect(containedMediaRect(1800, 720, 1920, 1080)).toEqual({ x: 260, y: 0, width: 1280, height: 720 });
+    // Letterboxed 16:9 media inside taller 960x720 container centers at 960x540 with y=90 offset.
+    expect(containedMediaRect(960, 720, 1920, 1080)).toEqual({ x: 0, y: 90, width: 960, height: 540 });
+    // Exact aspect match fills the container with zero offset.
+    expect(containedMediaRect(1280, 720, 1920, 1080)).toEqual({ x: 0, y: 0, width: 1280, height: 720 });
   });
 });
