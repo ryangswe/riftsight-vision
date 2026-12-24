@@ -619,6 +619,26 @@ def test_publish_installs_the_uploaded_version_from_the_index_with_read_only_pow
     assert all(re.search(r"uses: \S+@[0-9a-f]{40} # v", line) for line in job.splitlines() if "uses: " in line)
 
 
+def test_publish_npm_runs_only_by_hand_uses_oidc_and_verifies_install():
+    """Publishing `@cardvision/core` to npm mirrors `publish.yml`: manual dispatch only, dry-run
+    by default, real publish only on a `v*` tag inside the protected `npm` environment via OIDC
+    trusted publishing (zero static secrets), and a read-only post-publish install check."""
+    text = (WORKFLOWS / "publish-npm.yml").read_text(encoding="utf-8")
+    trigger = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert trigger.startswith("  workflow_dispatch:\n") and "release" not in trigger
+    assert "push:" not in trigger and "pull_request" not in trigger and "schedule" not in trigger
+    assert "options: [dry-run, npm]\n        default: dry-run\n" in trigger
+    assert "secrets." not in text and "NODE_AUTH_TOKEN" not in text and "NPM_TOKEN" not in text
+    assert "    if: inputs.target == 'npm' && github.ref_type == 'tag'\n" in text
+    assert "    environment: npm\n    permissions:\n      id-token: write\n" in text
+    assert "npm publish --access public --provenance" in text
+    installed = text.split("\n  installed:\n", 1)[1]
+    assert "    needs: [build, npm]\n" in installed
+    assert "    permissions:\n      contents: read\n" in installed
+    for forbidden in ("id-token", "environment:", "secrets.", "contents: write"):
+        assert forbidden not in installed
+
+
 # ---------------------------------------------------------------------------------- browser.yml
 def test_the_host_browser_job_runs_the_harness_on_the_fixture_with_pinned_tools_and_no_secrets():
     """The job builds the fixture twice, runs the hover browser test and the rollback check on

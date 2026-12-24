@@ -29,6 +29,7 @@
     "lint": "oxlint --type-aware --deny-warnings",
     "test": "tsc --noEmit && vitest run",
     "build": "node scripts/build.mjs",
+    "pack:core": "node scripts/pack-core.mjs",
     "vendor": "node scripts/vendor.mjs",
     "vendor-check": "node scripts/vendor-check.mjs",
     "demo": "node scripts/build.mjs && node scripts/demo-server.mjs",
