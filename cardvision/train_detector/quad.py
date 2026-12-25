@@ -40,6 +40,7 @@ from cardvision.train_detector.model import CACHE_ENV, PRETRAINED_SHA256 as NANO
 QUAD_NUM_CLASSES = len(QUAD_CLASS_NAMES)
 QUAD_RECORD_FORMAT = "cardvision-train-detector-quad"
 QUAD_RECORD_VERSION = 1
+S_PRETRAINED_SHA256 = "f55ded7181e1b0c13285c56e7790b8f0e8f8db590fe4edb37f0b7f345c913a30"
 
 QUAD_ARCHS: dict[str, dict[str, Any]] = {
     "yolox-s": {
@@ -49,7 +50,7 @@ QUAD_ARCHS: dict[str, dict[str, Any]] = {
         "url": "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.pth",
         "ckpt_name": "yolox_s.pth",
         "expected_bytes": 72_089_125,
-        "sha256": None,
+        "sha256": S_PRETRAINED_SHA256,
     },
     "yolox-nano": {
         "exp_name": "yolox-nano",

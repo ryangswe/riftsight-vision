@@ -122,6 +122,29 @@ def _clip_edge(
     return out
 
 
+def is_convex_quad(quad: Sequence[Sequence[float]], *, min_area: float = 1e-3) -> bool:
+    """Return True iff the 4 corners are finite, strictly convex, and have area >= ``min_area``."""
+    pts = [(float(quad[i][0]), float(quad[i][1])) for i in range(4)]
+    for x, y in pts:
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return False
+    pos = neg = 0
+    for i in range(4):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % 4]
+        x2, y2 = pts[(i + 2) % 4]
+        cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+        if cross > 1e-6:
+            pos += 1
+        elif cross < -1e-6:
+            neg += 1
+        else:
+            return False
+    if pos != 4 and neg != 4:
+        return False
+    return polygon_area(pts) >= min_area
+
+
 def _ensure_cw(quad: Sequence[Sequence[float]]) -> list[Point]:
     pts = [(float(quad[i][0]), float(quad[i][1])) for i in range(4)]
     if _signed_area2(pts) < 0.0:
@@ -129,8 +152,26 @@ def _ensure_cw(quad: Sequence[Sequence[float]]) -> list[Point]:
     return pts
 
 
+def _order_cw_safe(quad: Sequence[Sequence[float]]) -> list[Point] | None:
+    """Return a CW vertex ordering, repairing self-crossing bowties radially around centroid."""
+    pts = [(float(quad[i][0]), float(quad[i][1])) for i in range(4)]
+    for x, y in pts:
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return None
+    if is_convex_quad(pts, min_area=1e-6):
+        return _ensure_cw(pts)
+    cx = 0.25 * sum(p[0] for p in pts)
+    cy = 0.25 * sum(p[1] for p in pts)
+    ordered = sorted(pts, key=lambda p: math.atan2(p[1] - cy, p[0] - cx))
+    if _signed_area2(ordered) < 0.0:
+        ordered.reverse()
+    return ordered if is_convex_quad(ordered, min_area=1e-6) else None
+
+
 def point_in_quad(x: float, y: float, quad: Sequence[Sequence[float]]) -> bool:
-    """Whether ``(x, y)`` lies inside (or on the boundary of) a convex quad."""
+    """Whether ``(x, y)`` lies inside (or on the boundary of) a strictly convex quad."""
+    if not (math.isfinite(x) and math.isfinite(y)) or not is_convex_quad(quad, min_area=1e-6):
+        return False
     pts = _ensure_cw(quad)
     for i in range(4):
         ax, ay = pts[i]
@@ -141,19 +182,21 @@ def point_in_quad(x: float, y: float, quad: Sequence[Sequence[float]]) -> bool:
 
 
 def quad_iou(q1: Sequence[Sequence[float]], q2: Sequence[Sequence[float]]) -> float:
-    """Exact intersection over union of two convex quads via Sutherland-Hodgman clipping."""
-    x1_min = min(float(p[0]) for p in q1)
-    x1_max = max(float(p[0]) for p in q1)
-    y1_min = min(float(p[1]) for p in q1)
-    y1_max = max(float(p[1]) for p in q1)
-    x2_min = min(float(p[0]) for p in q2)
-    x2_max = max(float(p[0]) for p in q2)
-    y2_min = min(float(p[1]) for p in q2)
-    y2_max = max(float(p[1]) for p in q2)
+    """Exact intersection over union of two quads via Sutherland-Hodgman clipping."""
+    p1 = _order_cw_safe(q1)
+    p2 = _order_cw_safe(q2)
+    if p1 is None or p2 is None:
+        return 0.0
+    x1_min = min(p[0] for p in p1)
+    x1_max = max(p[0] for p in p1)
+    y1_min = min(p[1] for p in p1)
+    y1_max = max(p[1] for p in p1)
+    x2_min = min(p[0] for p in p2)
+    x2_max = max(p[0] for p in p2)
+    y2_min = min(p[1] for p in p2)
+    y2_max = max(p[1] for p in p2)
     if x1_max <= x2_min or x2_max <= x1_min or y1_max <= y2_min or y2_max <= y1_min:
         return 0.0
-    p1 = _ensure_cw(q1)
-    p2 = _ensure_cw(q2)
     a1 = polygon_area(p1)
     a2 = polygon_area(p2)
     if a1 <= 1e-6 or a2 <= 1e-6:
@@ -169,6 +212,38 @@ def quad_iou(q1: Sequence[Sequence[float]], q2: Sequence[Sequence[float]]) -> fl
     return float(inter / max(1e-9, a1 + a2 - inter))
 
 
+def quad_cover_frac(
+    target_quad: Sequence[Sequence[float]],
+    occluder_quad: Sequence[Sequence[float]],
+) -> float:
+    """Fraction of ``target_quad`` area covered by ``occluder_quad`` via Sutherland-Hodgman."""
+    p1 = _order_cw_safe(target_quad)
+    p2 = _order_cw_safe(occluder_quad)
+    if p1 is None or p2 is None:
+        return 0.0
+    x1_min = min(p[0] for p in p1)
+    x1_max = max(p[0] for p in p1)
+    y1_min = min(p[1] for p in p1)
+    y1_max = max(p[1] for p in p1)
+    x2_min = min(p[0] for p in p2)
+    x2_max = max(p[0] for p in p2)
+    y2_min = min(p[1] for p in p2)
+    y2_max = max(p[1] for p in p2)
+    if x1_max <= x2_min or x2_max <= x1_min or y1_max <= y2_min or y2_max <= y1_min:
+        return 0.0
+    a1 = polygon_area(p1)
+    if a1 <= 1e-6:
+        return 0.0
+    clipped = p1
+    for i in range(4):
+        ax, ay = p2[i]
+        bx, by = p2[(i + 1) % 4]
+        clipped = _clip_edge(clipped, ax, ay, bx, by)
+        if len(clipped) < 3:
+            return 0.0
+    return float(max(0.0, min(1.0, polygon_area(clipped) / a1)))
+
+
 def quad_nms(
     quads: np.ndarray,
     scores: np.ndarray,
@@ -177,17 +252,26 @@ def quad_nms(
     iou: float = 0.45,
     max_detections: int = 80,
     hand_class: int | None = None,
+    max_hand_detections: int = 16,
 ) -> list[int]:
-    """Greedy polygon NMS in descending score order.
+    """Greedy polygon NMS in descending score order with separate card and hand caps.
 
-    Cards suppress each other across classes (face/back); when ``hand_class`` is given, hands
-    suppress only hands and never suppress cards (and vice versa).
+    Cards suppress each other across classes (face/back) up to ``max_detections``; when
+    ``hand_class`` is given, hands suppress only hands up to ``max_hand_detections`` and never
+    suppress or evict cards (and vice versa).
     """
     order = np.argsort(-np.asarray(scores, dtype=np.float32), kind="stable").tolist()
     keep: list[int] = []
+    card_count = 0
+    hand_count = 0
     for idx in order:
         ci = int(classes[idx])
         is_hand_i = hand_class is not None and ci == hand_class
+        if is_hand_i:
+            if hand_count >= max_hand_detections:
+                continue
+        elif card_count >= max_detections:
+            continue
         suppressed = False
         for kept_idx in keep:
             cj = int(classes[kept_idx])
@@ -199,7 +283,11 @@ def quad_nms(
                 break
         if not suppressed:
             keep.append(idx)
-            if len(keep) >= max_detections:
+            if is_hand_i:
+                hand_count += 1
+            else:
+                card_count += 1
+            if card_count >= max_detections and (hand_class is None or hand_count >= max_hand_detections):
                 break
     return keep
 
@@ -271,9 +359,17 @@ def warp_quad_rgb(
     canon = canonicalize_quad(quad, is_card=is_card)
     hi = float(max(1, out_size - 1))
     dst_sq: Quad = ((0.0, 0.0), (hi, 0.0), (hi, hi), (0.0, hi))
-    try:
-        h0, h1, h2, h3, h4, h5, h6, h7, h8 = solve_homography(dst_sq, canon)
-    except ValueError:
+    h_vals: tuple[float, ...] | None = None
+    if is_convex_quad(canon, min_area=1.0):
+        try:
+            cand_h = solve_homography(dst_sq, canon)
+            h6, h7, h8 = cand_h[6], cand_h[7], cand_h[8]
+            corner_denoms = (h8, h6 * hi + h8, h6 * hi + h7 * hi + h8, h7 * hi + h8)
+            if all(math.isfinite(d) and d > 1e-3 for d in corner_denoms):
+                h_vals = cand_h
+        except ValueError:
+            h_vals = None
+    if h_vals is None:
         x0, y0, bw, bh = quad_aabb(canon)
         cx0 = max(0, min(w - 1, int(math.floor(x0))))
         cy0 = max(0, min(h - 1, int(math.floor(y0))))
@@ -283,6 +379,7 @@ def warp_quad_rgb(
         ys = np.linspace(0, max(0, crop.shape[0] - 1), out_size).round().astype(np.int64)
         xs = np.linspace(0, max(0, crop.shape[1] - 1), out_size).round().astype(np.int64)
         return np.ascontiguousarray(crop[np.ix_(ys, xs)])
+    h0, h1, h2, h3, h4, h5, h6, h7, h8 = h_vals
 
     grid = np.arange(out_size, dtype=np.float64)
     u, v = np.meshgrid(grid, grid)  # (out_size, out_size)

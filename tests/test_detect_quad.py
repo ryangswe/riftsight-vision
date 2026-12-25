@@ -180,3 +180,84 @@ def test_release_detector_errors_accepts_quad_and_rejects_invalid_polygon_flag()
     adet_bad = {"version": "yolox-nano", **default_detector(640, 384)}
     adet_bad["decode"]["nms"]["polygon"] = True
     assert _detector_errors(adet_bad, None) != []
+
+    # Optional decode.handThreshold accepted on quad (with hand class) and rejected on 2-class AABB
+    qdet_hand = {"version": "yolox-s-quad", **default_quad_detector(960, 544)}
+    qdet_hand["decode"]["handThreshold"] = 0.55
+    assert _detector_errors(qdet_hand, None) == []
+    qdet_hand_bad = {"version": "yolox-s-quad", **default_quad_detector(960, 544)}
+    qdet_hand_bad["decode"]["handThreshold"] = 1.5
+    assert _detector_errors(qdet_hand_bad, None) != []
+    adet_hand = {"version": "yolox-nano", **default_detector(640, 384)}
+    adet_hand["decode"]["handThreshold"] = 0.55
+    assert _detector_errors(adet_hand, None) != []
+
+
+def test_quad_convexity_bowtie_hand_cap_and_hand_threshold() -> None:
+    from cardvision.detect.decode import decode_quad
+    from cardvision.detect.quad import (
+        QUAD_BOX_COLUMNS,
+        is_convex_quad,
+        point_in_quad,
+        quad_cover_frac,
+        quad_iou,
+        quad_nms,
+        warp_quad_rgb,
+    )
+
+    rect = ((10.0, 10.0), (50.0, 10.0), (50.0, 70.0), (10.0, 70.0))
+    bowtie = ((10.0, 10.0), (50.0, 70.0), (50.0, 10.0), (10.0, 70.0))
+    coincident = ((50.0, 50.0), (50.0, 50.0), (50.0, 50.0), (50.0, 50.0))
+
+    assert is_convex_quad(rect) is True
+    assert is_convex_quad(bowtie) is False
+    assert is_convex_quad(coincident) is False
+    assert point_in_quad(50.0, 50.0, coincident) is False
+    assert point_in_quad(30.0, 40.0, bowtie) is False
+    assert quad_iou(rect, bowtie) == pytest.approx(1.0, abs=1e-6)
+    assert quad_cover_frac(rect, ((10.0, 40.0), (50.0, 40.0), (50.0, 70.0), (10.0, 70.0))) == pytest.approx(0.5, abs=1e-5)
+
+    # Bowtie warp falls back cleanly to AABB without crashing or distorting
+    img = np.full((100, 100, 3), 120, dtype=np.uint8)
+    warped = warp_quad_rgb(img, bowtie, 32)
+    assert warped.shape == (32, 32, 3)
+
+    # Separate hand cap in quad_nms: 20 high-scoring hands never evict cards!
+    quads = []
+    scores = []
+    classes = []
+    for k in range(20):
+        x = float(k * 30)
+        quads.append(((x, 0.0), (x + 20.0, 0.0), (x + 20.0, 20.0), (x, 20.0)))
+        scores.append(0.99 - k * 0.001)
+        classes.append(2)
+    for k in range(4):
+        x = float(k * 50)
+        quads.append(((x, 50.0), (x + 40.0, 50.0), (x + 40.0, 100.0), (x, 100.0)))
+        scores.append(0.70 - k * 0.01)
+        classes.append(0)
+    keep = quad_nms(
+        np.asarray(quads, dtype=np.float32),
+        np.asarray(scores, dtype=np.float32),
+        np.asarray(classes, dtype=np.int64),
+        max_detections=3,
+        hand_class=2,
+        max_hand_detections=5,
+    )
+    kept_cards = [i for i in keep if classes[i] == 0]
+    kept_hands = [i for i in keep if classes[i] == 2]
+    assert len(kept_cards) == 3
+    assert len(kept_hands) == 5
+
+    # Per-class hand_threshold filters weak hand detections without dropping cards
+    rows = np.array(
+        [
+            [100, 120, 60, 80, 70, 80, 130, 80, 130, 160, 70, 160, 0.90, 0.50, 0.01, 0.01],  # card score 0.45
+            [200, 120, 60, 80, 170, 80, 230, 80, 230, 160, 170, 160, 0.90, 0.01, 0.01, 0.50],  # hand score 0.45
+            [300, 120, 60, 80, 270, 80, 330, 80, 330, 160, 270, 160, 0.95, 0.01, 0.01, 0.80],  # hand score 0.76
+        ],
+        dtype=np.float32,
+    )
+    assert rows.shape[1] == QUAD_BOX_COLUMNS + 3
+    dets = decode_quad(rows, ratio=1.0, threshold=0.30, hand_threshold=0.60)
+    assert [d.cls for d in dets] == [2, 0]

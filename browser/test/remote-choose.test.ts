@@ -155,5 +155,48 @@ describe("chooseRelease", () => {
     // Singular release with requiresWebGpu: true -> bundled (webgpu-required) when webGpuAvailable is omitted.
     const tSingle = setup({ field: gpuPtr, routes: gpuRoutes });
     expect(await chooseRelease(tSingle.deps, hooks)).toMatchObject({ source: "bundled", reason: "webgpu-required" });
+
+    // Tier-1 WebGPU skip-listed or load failure cascades to Tier-2 WASM remote instead of dropping to bundled!
+    const tSkippedGpu = setup({
+      field: null,
+      releases: [pointer, gpuPtr],
+      webGpuAvailable: true,
+      routes: gpuRoutes,
+      stored: { [SKIP_KEY]: { id: GPU_ID, sha256: gpuPtr.sha256, reason: "runtime:webgpu-oom", at: Date.now() } },
+    });
+    const cCascadeSkip = await chooseRelease(tSkippedGpu.deps, hooks);
+    expect(cCascadeSkip.source).toBe("remote");
+    if (cCascadeSkip.source === "remote") expect(cCascadeSkip.pointer.id).toBe(ID);
+
+    const tBrokenGpu = setup({
+      field: null,
+      releases: [pointer, gpuPtr],
+      webGpuAvailable: true,
+      routes: {
+        ...gpuRoutes,
+        [`https://cdn.test/vision/releases/${GPU_ID}/release.json`]: () => new Response("{bad}"),
+      },
+    });
+    const cCascadeFail = await chooseRelease(tBrokenGpu.deps, hooks);
+    expect(cCascadeFail.source).toBe("remote");
+    if (cCascadeFail.source === "remote") expect(cCascadeFail.pointer.id).toBe(ID);
+    expect(tBrokenGpu.data[SKIP_KEY]).toMatchObject({ id: GPU_ID, sha256: gpuPtr.sha256, reason: "doc-sha" });
+
+    // Finding 2 regression: when BOTH Tier-1 WebGPU and Tier-2 WASM fail with recordable errors,
+    // both stay skip-listed (no ping-pong retrying on subsequent page loads!).
+    const tBothBroken = setup({
+      field: null,
+      releases: [pointer, gpuPtr],
+      webGpuAvailable: true,
+      routes: {
+        ...gpuRoutes,
+        [`https://cdn.test/vision/releases/${GPU_ID}/release.json`]: () => new Response("{bad-gpu}"),
+        [`https://cdn.test/vision/releases/${ID}/release.json`]: () => new Response("{bad-wasm}"),
+      },
+    });
+    expect(await chooseRelease(tBothBroken.deps, hooks)).toMatchObject({ source: "bundled", reason: "doc-sha" });
+    const afterFirst = tBothBroken.calls.length;
+    expect(await chooseRelease(tBothBroken.deps, hooks)).toMatchObject({ source: "bundled", reason: "skipped:doc-sha" });
+    expect(tBothBroken.calls.slice(afterFirst).filter((u) => u.startsWith("https://"))).toEqual([]);
   });
 });

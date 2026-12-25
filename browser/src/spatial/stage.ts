@@ -29,11 +29,13 @@ for (let i = 0; i < 256; i++) {
 
 export interface SpatialConfig {
   readonly embeddingTopK: number;
+  readonly maskedEmbeddingTopK?: number;
   readonly topKCells: number;
   readonly topKFraction: number;
   readonly neighborhoodRadius: number;
   readonly minEvidence: number;
   readonly fullEvidence: number;
+  readonly minRawScore?: number;
   readonly weight: number;
   readonly penalty: number;
   readonly baseline: "median" | "none";
@@ -42,13 +44,15 @@ export interface SpatialConfig {
   readonly sources: readonly string[] | null;
 }
 
-export const DEFAULT_SPATIAL_CONFIG: Readonly<SpatialConfig> = Object.freeze({
+export const DEFAULT_SPATIAL_CONFIG: Readonly<Required<SpatialConfig>> = Object.freeze({
   embeddingTopK: 5,
+  maskedEmbeddingTopK: 20,
   topKCells: 32,
   topKFraction: 0.5,
   neighborhoodRadius: 1,
   minEvidence: 0.032,
   fullEvidence: 0.09,
+  minRawScore: 0.0,
   weight: 0.1,
   penalty: 0.0,
   baseline: "median",
@@ -75,11 +79,14 @@ export function parseSpatialConfig(raw: unknown): SpatialConfig {
   const sources = Array.isArray(gate.sources) ? gate.sources.map(String) : null;
   const cfg: SpatialConfig = {
     embeddingTopK: typeof cand.embeddingTopK === "number" ? cand.embeddingTopK : DEFAULT_SPATIAL_CONFIG.embeddingTopK,
+    maskedEmbeddingTopK:
+      typeof cand.maskedEmbeddingTopK === "number" ? cand.maskedEmbeddingTopK : DEFAULT_SPATIAL_CONFIG.maskedEmbeddingTopK,
     topKCells: typeof match.topKCells === "number" ? match.topKCells : DEFAULT_SPATIAL_CONFIG.topKCells,
     topKFraction: typeof match.topKFraction === "number" ? match.topKFraction : DEFAULT_SPATIAL_CONFIG.topKFraction,
     neighborhoodRadius: typeof match.neighborhoodRadius === "number" ? match.neighborhoodRadius : DEFAULT_SPATIAL_CONFIG.neighborhoodRadius,
     minEvidence: typeof fusion.minEvidence === "number" ? fusion.minEvidence : DEFAULT_SPATIAL_CONFIG.minEvidence,
     fullEvidence: typeof fusion.fullEvidence === "number" ? fusion.fullEvidence : DEFAULT_SPATIAL_CONFIG.fullEvidence,
+    minRawScore: typeof fusion.minRawScore === "number" ? fusion.minRawScore : DEFAULT_SPATIAL_CONFIG.minRawScore,
     weight: typeof fusion.weight === "number" ? fusion.weight : DEFAULT_SPATIAL_CONFIG.weight,
     penalty: typeof fusion.penalty === "number" ? fusion.penalty : DEFAULT_SPATIAL_CONFIG.penalty,
     baseline,
@@ -87,7 +94,15 @@ export function parseSpatialConfig(raw: unknown): SpatialConfig {
     belowAccept: typeof gate.belowAccept === "boolean" ? gate.belowAccept : DEFAULT_SPATIAL_CONFIG.belowAccept,
     sources,
   };
-  if (cfg.embeddingTopK < 1 || cfg.topKCells < 1 || !(cfg.topKFraction > 0 && cfg.topKFraction <= 1) || cfg.neighborhoodRadius < 0 || cfg.fullEvidence <= 0) {
+  if (
+    cfg.embeddingTopK < 1 ||
+    (cfg.maskedEmbeddingTopK ?? 20) < 1 ||
+    cfg.topKCells < 1 ||
+    !(cfg.topKFraction > 0 && cfg.topKFraction <= 1) ||
+    cfg.neighborhoodRadius < 0 ||
+    cfg.fullEvidence <= 0 ||
+    (cfg.minRawScore ?? 0) < 0
+  ) {
     throw new Error("invalid spatial stage numeric settings");
   }
   return cfg;
@@ -152,11 +167,18 @@ export class SpatialStage {
     return sourceType !== null && this.config.sources.some((pat) => globMatch(sourceType, pat));
   }
 
-  fusedScore(cosine: number, evidence: number): number {
-    if (evidence >= this.config.minEvidence) {
+  fusedScore(cosine: number, evidence: number, rawScore?: number): number {
+    const minRaw = this.config.minRawScore ?? 0;
+    if (evidence >= this.config.minEvidence && (rawScore === undefined || rawScore >= minRaw)) {
       return cosine + (this.config.weight * Math.min(evidence, this.config.fullEvidence)) / this.config.fullEvidence;
     }
     return cosine - this.config.penalty;
+  }
+
+  private hasAnyVisible(mask: Float32Array | Uint8Array | null): boolean {
+    if (mask === null) return true;
+    for (let i = 0; i < mask.length; i++) if (mask[i]! >= 0.5) return true;
+    return false;
   }
 
   /**
@@ -172,10 +194,12 @@ export class SpatialStage {
     srcGridW?: number,
     visibilityMask?: Float32Array | Uint8Array | null,
   ): Promise<StageResult> {
-    if (this.store.ensurePositions) {
+    const mask = visibilityMask ?? null;
+    if (this.store.ensurePositions && this.hasAnyVisible(mask)) {
       const seen = new Map<string, number>();
       for (const { cardId, cosine } of ranked) if (!seen.has(cardId)) seen.set(cardId, cosine);
-      const chosen = [...seen.keys()].sort((a, b) => seen.get(b)! - seen.get(a)!).slice(0, this.config.embeddingTopK);
+      const limit = mask !== null ? Math.max(this.config.embeddingTopK, this.config.maskedEmbeddingTopK ?? 20) : this.config.embeddingTopK;
+      const chosen = [...seen.keys()].sort((a, b) => seen.get(b)! - seen.get(a)!).slice(0, limit);
       const positions: number[] = [];
       for (const cid of chosen) {
         const pos = this.position.get(cid);
@@ -189,8 +213,8 @@ export class SpatialStage {
   /**
    * Verify the top-K ranked cards using a single crop's `[C, H, W]` spatial feature map
    * (starting at `offset` inside a batched Float32Array). Supports both v1 single-scale and
-   * v2 multi-scale indices (pooling `[srcGridH, srcGridW]` evenly to each scale) as well as an
-   * optional `visibilityMask` (`srcGridH * srcGridW` values >= 0.5 indicating unoccluded cells).
+   * v2 multi-scale indices (with masked pooling to each scale) as well as a tri-state
+   * `visibilityMask` (`null` = unmasked, all-zeros = insufficient visibility abstain).
    */
   verifyFeatures(
     spatialChw: Float32Array,
@@ -208,7 +232,32 @@ export class SpatialStage {
     const seen = new Map<string, number>();
     for (const { cardId, cosine } of ranked) if (!seen.has(cardId)) seen.set(cardId, cosine);
     const order = [...seen.keys()].sort((a, b) => seen.get(b)! - seen.get(a)!);
-    const chosen = order.slice(0, this.config.embeddingTopK);
+
+    const mask = visibilityMask ?? null;
+    if (mask !== null) {
+      if (mask.length !== qH * qW) {
+        throw new Error(`visibilityMask length ${mask.length} does not match spatial grid ${qH}x${qW}`);
+      }
+      if (!this.hasAnyVisible(mask)) {
+        const abstain: Verified[] = order.slice(0, this.config.embeddingTopK).map((cardId) => ({
+          cardId,
+          cosine: seen.get(cardId)!,
+          foundBy: EMBEDDING,
+          votes: 0,
+          matches: 0,
+          inliers: 0,
+          evidence: 0,
+          fused: seen.get(cardId)!,
+          indexed: this.position.has(cardId),
+          rawScore: 0,
+        }));
+        const ms = Math.round((nowMs() - t0) * 1000) / 1000;
+        return { candidates: abstain, cropKeypoints: this.cellsCount, ms };
+      }
+    }
+
+    const limit = mask !== null ? Math.max(this.config.embeddingTopK, this.config.maskedEmbeddingTopK ?? 20) : this.config.embeddingTopK;
+    const chosen = order.slice(0, limit);
 
     const indexedIds: string[] = [];
     const payloads: Uint8Array[] = [];
@@ -223,16 +272,38 @@ export class SpatialStage {
       }
     }
 
-    const rawScores = this.scoreCandidates(queryCells, qH, qW, payloads, visibilityMask ?? null);
+    const rawScores = this.scoreCandidates(queryCells, qH, qW, payloads, mask);
+    if (rawScores === null) {
+      const abstain: Verified[] = order.slice(0, this.config.embeddingTopK).map((cardId) => ({
+        cardId,
+        cosine: seen.get(cardId)!,
+        foundBy: EMBEDDING,
+        votes: 0,
+        matches: 0,
+        inliers: 0,
+        evidence: 0,
+        fused: seen.get(cardId)!,
+        indexed: this.position.has(cardId),
+        rawScore: 0,
+      }));
+      const ms = Math.round((nowMs() - t0) * 1000) / 1000;
+      return { candidates: abstain, cropKeypoints: this.cellsCount, ms };
+    }
     const rawMap = new Map<string, number>();
     indexedIds.forEach((cid, i) => rawMap.set(cid, rawScores[i]!));
-    const base = this.config.baseline === "median" && rawScores.length > 0 ? median(rawScores) : 0;
+    const minRaw = this.config.minRawScore ?? 0;
+    const base =
+      this.config.baseline === "median" && rawScores.length > 0
+        ? rawScores.length === 1
+          ? minRaw
+          : median(rawScores)
+        : 0;
 
     const candidates: Verified[] = chosen.map((cardId) => {
       const cosine = seen.get(cardId)!;
       const score = rawMap.get(cardId);
       if (score === undefined) {
-        return { cardId, cosine, foundBy: EMBEDDING, votes: 0, matches: 0, inliers: 0, evidence: 0, fused: cosine, indexed: false };
+        return { cardId, cosine, foundBy: EMBEDDING, votes: 0, matches: 0, inliers: 0, evidence: 0, fused: cosine, indexed: false, rawScore: 0 };
       }
       const evidence = Math.max(0, score - base);
       return {
@@ -243,45 +314,87 @@ export class SpatialStage {
         matches: this.cellsCount,
         inliers: Math.round(evidence * 1000),
         evidence,
-        fused: this.fusedScore(cosine, evidence),
+        fused: this.fusedScore(cosine, evidence, score),
         indexed: true,
+        rawScore: score,
       };
     });
     const ms = Math.round((nowMs() - t0) * 1000) / 1000;
     return { candidates, cropKeypoints: this.cellsCount, ms };
   }
 
-  private poolVisibilityMask(
+  private poolQueryAndMask(
+    queryCells: Float32Array,
     mask: Float32Array | Uint8Array | null,
     srcH: number,
     srcW: number,
     dstH: number,
     dstW: number,
-  ): Uint8Array | null {
-    if (mask === null) return null;
+    channels: number,
+  ): { cells: Float32Array; vis: Uint8Array | null; supported: boolean } {
+    if (mask === null) {
+      return { cells: poolSpatialCells(queryCells, srcH, srcW, dstH, dstW, channels), vis: null, supported: true };
+    }
     if (mask.length !== srcH * srcW) {
       throw new Error(`visibilityMask length ${mask.length} does not match spatial grid ${srcH}x${srcW}`);
     }
-    const out = new Uint8Array(dstH * dstW);
-    const stepH = srcH / dstH;
-    const stepW = srcW / dstW;
-    const inv = 1 / (stepH * stepW);
-    let any = 0;
-    for (let dr = 0; dr < dstH; dr++) {
-      for (let dc = 0; dc < dstW; dc++) {
-        let sum = 0;
-        for (let sr = dr * stepH; sr < (dr + 1) * stepH; sr++) {
-          for (let sc = dc * stepW; sc < (dc + 1) * stepW; sc++) {
-            sum += mask[sr * srcW + sc]!;
-          }
-        }
-        if (sum * inv >= 0.5) {
-          out[dr * dstW + dc] = 1;
+    if (srcH === dstH && srcW === dstW) {
+      const vis = new Uint8Array(dstH * dstW);
+      let any = 0;
+      for (let i = 0; i < vis.length; i++) {
+        if (mask[i]! >= 0.5) {
+          vis[i] = 1;
           any += 1;
         }
       }
+      return { cells: queryCells, vis, supported: any > 0 };
     }
-    return any > 0 ? out : null;
+    if (srcH % dstH !== 0 || srcW % dstW !== 0) {
+      throw new Error(`spatial grid ${srcH}x${srcW} is not divisible by scale ${dstH}x${dstW}`);
+    }
+    const stepH = srcH / dstH;
+    const stepW = srcW / dstW;
+    const totalSub = stepH * stepW;
+    const vis = new Uint8Array(dstH * dstW);
+    const pooled = new Float32Array(dstH * dstW * channels);
+    let any = 0;
+    for (let dr = 0; dr < dstH; dr++) {
+      for (let dc = 0; dc < dstW; dc++) {
+        let visSub = 0;
+        const dstBase = (dr * dstW + dc) * channels;
+        for (let sr = dr * stepH; sr < (dr + 1) * stepH; sr++) {
+          for (let sc = dc * stepW; sc < (dc + 1) * stepW; sc++) {
+            if (mask[sr * srcW + sc]! >= 0.5) {
+              visSub += 1;
+              const srcBase = (sr * srcW + sc) * channels;
+              for (let ch = 0; ch < channels; ch++) {
+                pooled[dstBase + ch] = pooled[dstBase + ch]! + queryCells[srcBase + ch]!;
+              }
+            }
+          }
+        }
+        if (visSub / totalSub >= 0.75) {
+          vis[dr * dstW + dc] = 1;
+          any += 1;
+        }
+        if (visSub > 0) {
+          let sumSq = 0;
+          for (let ch = 0; ch < channels; ch++) {
+            const v = pooled[dstBase + ch]! / visSub;
+            pooled[dstBase + ch] = v;
+            sumSq += v * v;
+          }
+          const norm = Math.sqrt(sumSq);
+          if (norm > 1e-12) {
+            const inv = 1 / norm;
+            for (let ch = 0; ch < channels; ch++) pooled[dstBase + ch] = pooled[dstBase + ch]! * inv;
+          } else {
+            for (let ch = 0; ch < channels; ch++) pooled[dstBase + ch] = 0;
+          }
+        }
+      }
+    }
+    return { cells: pooled, vis, supported: any > 0 };
   }
 
   private scoreScale(
@@ -308,15 +421,16 @@ export class SpatialStage {
         }
         const vCount = visible.length;
         if (vCount === 0) return 0;
-        if (vCount <= topK) {
+        const visK = vCount >= 8 ? Math.max(1, Math.min(topK, Math.round(vCount * 0.75))) : vCount;
+        if (vCount <= visK) {
           let sum = 0;
           for (let i = 0; i < vCount; i++) sum += visible[i]!;
           return sum / vCount;
         }
         visible.sort((a, b) => a - b);
         let sum = 0;
-        for (let i = vCount - topK; i < vCount; i++) sum += visible[i]!;
-        return sum / topK;
+        for (let i = vCount - visK; i < vCount; i++) sum += visible[i]!;
+        return sum / visK;
       }
       cellBest.sort();
       let sum = 0;
@@ -388,23 +502,26 @@ export class SpatialStage {
     srcW: number,
     payloads: readonly Uint8Array[],
     visibilityMask: Float32Array | Uint8Array | null,
-  ): number[] {
+  ): number[] | null {
     if (payloads.length === 0) return [];
     if (this.scales.length === 1) {
       const sc = this.scales[0]!;
-      const qS = poolSpatialCells(queryCells, srcH, srcW, sc.gridH, sc.gridW, sc.channels);
-      const visS = this.poolVisibilityMask(visibilityMask, srcH, srcW, sc.gridH, sc.gridW);
+      const { cells: qS, vis: visS, supported } = this.poolQueryAndMask(queryCells, visibilityMask, srcH, srcW, sc.gridH, sc.gridW, sc.channels);
+      if (!supported) return null;
       return this.scoreScale(0, sc, qS, payloads, visS);
     }
     const totals = new Array<number>(payloads.length).fill(0);
+    let activeW = 0;
     for (let s = 0; s < this.scales.length; s++) {
       const sc = this.scales[s]!;
-      const qS = poolSpatialCells(queryCells, srcH, srcW, sc.gridH, sc.gridW, sc.channels);
-      const visS = this.poolVisibilityMask(visibilityMask, srcH, srcW, sc.gridH, sc.gridW);
+      const { cells: qS, vis: visS, supported } = this.poolQueryAndMask(queryCells, visibilityMask, srcH, srcW, sc.gridH, sc.gridW, sc.channels);
+      if (!supported) continue;
       const scScores = this.scoreScale(s, sc, qS, payloads, visS);
-      const w = sc.weight / this.weightSum;
-      for (let i = 0; i < payloads.length; i++) totals[i] = totals[i]! + w * scScores[i]!;
+      for (let i = 0; i < payloads.length; i++) totals[i] = totals[i]! + sc.weight * scScores[i]!;
+      activeW += sc.weight;
     }
+    if (activeW <= 0) return null;
+    for (let i = 0; i < payloads.length; i++) totals[i] = totals[i]! / activeW;
     return totals;
   }
 }

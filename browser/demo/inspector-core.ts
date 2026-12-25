@@ -38,6 +38,7 @@ export type InspectorTrackState =
   | "VISIBLE"
   | "MOVING"
   | "OCCLUDED_BY"
+  | "MISSING"
   | "TENTATIVE"
   | "REMOVED"
   | "CONFIRMED"
@@ -46,7 +47,7 @@ export type InspectorTrackState =
 
 /** Optional BoardGraph / scanner track hint attached by callers that maintain cross-frame memory. */
 export interface BoardTrackHint {
-  state: "VISIBLE" | "MOVING" | "OCCLUDED_BY" | "TENTATIVE" | "REMOVED";
+  state: "VISIBLE" | "MOVING" | "OCCLUDED_BY" | "MISSING" | "TENTATIVE" | "REMOVED";
   trackId?: string;
   occludedBy?: string | null;
   movingDebounced?: boolean;

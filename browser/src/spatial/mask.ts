@@ -3,7 +3,7 @@
 // Exact mirror of Python `cardvision/spatial/mask.py`.
 
 import type { AABB, Quad } from "../boxes.js";
-import { canonicalizeQuad, pointInQuad, solveHomography } from "../detector/quad.js";
+import { canonicalizeQuad, isConvexQuad, pointInQuad, solveHomography } from "../detector/quad.js";
 import type { Orientation } from "../recognition.js";
 
 /** Minimum fraction of unoccluded grid cells required to activate a hand visibility mask. */
@@ -27,9 +27,12 @@ function boxesOverlap(a: AABB, b: AABB): boolean {
 }
 
 /**
- * Compute a `gridH * gridW` row-major visibility mask (`1` visible, `0` occluded) in the
- * recognizer's oriented spatial grid coordinates, or `null` when no occluder overlaps any cell
- * center or fewer than `minVisibleFraction` of cells remain visible.
+ * Compute a tri-state `gridH * gridW` row-major visibility mask (`1` visible, `0` occluded) in the
+ * recognizer's oriented spatial grid coordinates:
+ * - `null` when no occluder overlaps any cell center (clear / unmasked);
+ * - an all-zeros `Float32Array` when fewer than `minVisibleFraction` of cells remain visible
+ *   (insufficient visibility -> `SpatialStage` abstains instead of scoring occluded pixels);
+ * - a mixed `0`/`1` mask rotated by `orientation` CCW quarter turns otherwise.
  */
 export function computeHandVisibilityMask(
   faceBox: AABB,
@@ -47,15 +50,38 @@ export function computeHandVisibilityMask(
   let H: Float64Array | null = null;
   if (opts.faceQuad !== undefined) {
     const canon = canonicalizeQuad(opts.faceQuad, true);
-    H = solveHomography(
-      [
-        [0, 0],
-        [1, 0],
-        [1, 1],
-        [0, 1],
-      ],
-      canon,
-    );
+    if (isConvexQuad(canon, 1)) {
+      const candH = solveHomography(
+        [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 1],
+        ],
+        canon,
+      );
+      if (candH !== null) {
+        const h6 = candH[6]!;
+        const h7 = candH[7]!;
+        const h8 = candH[8]!;
+        const d00 = h8;
+        const d10 = h6 + h8;
+        const d11 = h6 + h7 + h8;
+        const d01 = h7 + h8;
+        if (
+          Number.isFinite(d00) &&
+          d00 > 1e-3 &&
+          Number.isFinite(d10) &&
+          d10 > 1e-3 &&
+          Number.isFinite(d11) &&
+          d11 > 1e-3 &&
+          Number.isFinite(d01) &&
+          d01 > 1e-3
+        ) {
+          H = candH;
+        }
+      }
+    }
   }
 
   const total = gridH * gridW;
@@ -96,7 +122,8 @@ export function computeHandVisibilityMask(
 
   const minVis = opts.minVisibleFraction ?? DEFAULT_MIN_VISIBLE_FRACTION;
   const visibleCount = total - occludedCount;
-  if (occludedCount === 0 || visibleCount / total < minVis) return null;
+  if (occludedCount === 0) return null;
+  if (visibleCount / total < minVis) return new Float32Array(total);
   if (ori === 0) return upright;
 
   const rotated = new Float32Array(total);

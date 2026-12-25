@@ -223,24 +223,29 @@ def decode_quad(
     max_detections: int = MAX_DETECTIONS,
     *,
     classes: tuple[str, ...] = QUAD_CLASS_NAMES,
+    hand_threshold: float | None = None,
 ) -> list[Detection]:
     """Turn one frame's quad detector rows ``(anchors, 13 + C)`` into quad detections, best first.
 
     Columns are ``cx, cy, w, h, x0, y0, x1, y1, x2, y2, x3, y3, obj, cls_0, ...``.
     Suppression uses exact convex-quad Polygon NMS (cards suppress each other; a ``hand`` class
-    never suppresses cards and vice versa). Each returned ``Detection`` carries both its
-    enclosing AABB and its 4-corner ``quad`` in frame pixels.
+    never suppresses cards and vice versa, with separate card and hand caps). When
+    ``hand_threshold`` is provided, hand detections require ``score >= hand_threshold``.
     """
     rows = _quad_rows(raw)
     per_class = rows[:, 12:13] * rows[:, QUAD_BOX_COLUMNS:]
     best_cls = np.argmax(per_class, axis=1)
     scores = per_class[np.arange(len(rows)), best_cls]
-    passing = scores >= _F32(threshold)
+    hand_class = classes.index("hand") if "hand" in classes else None
+    if hand_class is not None and hand_threshold is not None:
+        thr_arr = np.where(best_cls == hand_class, _F32(hand_threshold), _F32(threshold))
+        passing = scores >= thr_arr
+    else:
+        passing = scores >= _F32(threshold)
     rows, scores, best_cls = rows[passing], scores[passing], best_cls[passing]
     if not len(rows):
         return []
     quads_lb = rows[:, 4:12].reshape(-1, 4, 2)
-    hand_class = classes.index("hand") if "hand" in classes else None
     keep = quad_nms(quads_lb, scores, best_cls, iou=nms_iou, max_detections=max_detections, hand_class=hand_class)
     ratio_f = float(ratio)
     detections: list[Detection] = []

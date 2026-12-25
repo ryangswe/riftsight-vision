@@ -24,11 +24,18 @@ from typing import Any, Literal
 
 import numpy as np
 
-BoardTrackState = Literal["TENTATIVE", "VISIBLE", "MOVING", "OCCLUDED_BY", "REMOVED"]
+from cardvision.detect.quad import Quad, quad_cover_frac, quad_tilt_deg
+
+BoardTrackState = Literal["TENTATIVE", "VISIBLE", "MOVING", "OCCLUDED_BY", "MISSING", "REMOVED"]
+TrackProvenance = Literal["observed", "carried", "backfilled"]
 
 DETECTOR_HAND_CLASS = 2
 DEFAULT_DISCONTINUITY_FORWARD_SEC = 5.0
 _ASSIGN_INF = 1e6
+_MAX_ASSIGN_COST = 1.15
+_LUMA_MAX_W = 160
+_LUMA_MAX_H = 90
+_REF_STEP_DT_SEC = 0.2
 
 
 def box_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
@@ -58,6 +65,43 @@ def box_cover_frac(target: tuple[float, float, float, float], occluder: tuple[fl
 
 def box_center(box: tuple[float, float, float, float]) -> tuple[float, float]:
     return (box[0] + 0.5 * box[2], box[1] + 0.5 * box[3])
+
+
+def _cover_frac(
+    target_box: tuple[float, float, float, float],
+    occluder_box: tuple[float, float, float, float],
+    target_quad: Quad | None = None,
+    occluder_quad: Quad | None = None,
+) -> float:
+    """Polygon cover fraction when both quads are present, else AABB cover fraction."""
+    if target_quad is not None and occluder_quad is not None:
+        return quad_cover_frac(target_quad, occluder_quad)
+    return box_cover_frac(target_box, occluder_box)
+
+
+def solve_gated_assignment(
+    cost: Sequence[Sequence[float]],
+    max_cost: float = _MAX_ASSIGN_COST,
+) -> list[tuple[int, int]]:
+    """Minimum-cost gated assignment padded with per-row unmatched dummy columns at ``max_cost``.
+
+    Padding prevents an infeasible or high-cost edge (``>= max_cost``) on one track from forcing
+    a feasible match on another track to be stolen or dropped. Matches
+    ``browser/src/board-graph.ts#solveGatedAssignment``.
+    """
+    n_rows = len(cost)
+    if n_rows == 0:
+        return []
+    n_cols = len(cost[0])
+    if n_cols == 0:
+        return []
+    padded: list[list[float]] = []
+    for r in range(n_rows):
+        row = [float(cost[r][c]) if float(cost[r][c]) < max_cost else _ASSIGN_INF for c in range(n_cols)]
+        row.extend(_ASSIGN_INF for _ in range(n_rows))
+        row[n_cols + r] = float(max_cost)
+        padded.append(row)
+    return [(r, c) for r, c in solve_assignment(padded) if c < n_cols and float(cost[r][c]) < max_cost]
 
 
 def solve_assignment(cost: Sequence[Sequence[float]]) -> list[tuple[int, int]]:
@@ -129,42 +173,70 @@ def solve_assignment(cost: Sequence[Sequence[float]]) -> list[tuple[int, int]]:
     return pairs
 
 
-def _rgb_to_luma(rgb: np.ndarray) -> np.ndarray:
-    """Convert ``(H, W, 3)`` RGB uint8/float to ``(H, W)`` float32 luma (0..255)."""
+@dataclass(frozen=True)
+class _LumaImage:
+    width: int
+    height: int
+    src_width: int
+    src_height: int
+    data: np.ndarray
+
+
+def _rgb_to_luma(rgb: np.ndarray) -> _LumaImage:
+    """Downsample ``(H, W, 3)`` RGB into at most ``160x90`` float32 luma (0..255)."""
     arr = np.asarray(rgb, dtype=np.float32)
-    if arr.ndim == 2:
-        return arr
-    return 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    src_h, src_w = int(arr.shape[0]), int(arr.shape[1])
+    dw = min(src_w, _LUMA_MAX_W)
+    dh = min(src_h, _LUMA_MAX_H)
+    if dw <= 0 or dh <= 0:
+        return _LumaImage(0, 0, src_w, src_h, np.zeros((0, 0), dtype=np.float32))
+    ys = (np.arange(dh) * src_h) // dh
+    xs = (np.arange(dw) * src_w) // dw
+    sub = arr[np.ix_(ys, xs)]
+    if sub.ndim == 2:
+        data = sub.astype(np.float32, copy=True)
+    else:
+        data = (0.299 * sub[:, :, 0] + 0.587 * sub[:, :, 1] + 0.114 * sub[:, :, 2]).astype(np.float32)
+    return _LumaImage(dw, dh, src_w, src_h, data)
+
+
+def _luma_bounds(box: tuple[float, float, float, float], luma: _LumaImage) -> tuple[int, int, int, int]:
+    sx = luma.width / max(1, luma.src_width)
+    sy = luma.height / max(1, luma.src_height)
+    x0 = max(0, min(luma.width, int(round(box[0] * sx))))
+    y0 = max(0, min(luma.height, int(round(box[1] * sy))))
+    x1 = max(0, min(luma.width, int(round((box[0] + box[2]) * sx))))
+    y1 = max(0, min(luma.height, int(round((box[1] + box[3]) * sy))))
+    return x0, y0, x1, y1
 
 
 def _box_motion_luma(
     box: tuple[float, float, float, float],
-    prev_luma: np.ndarray | None,
-    cur_luma: np.ndarray | None,
+    prev_luma: _LumaImage | None,
+    cur_luma: _LumaImage | None,
 ) -> float:
-    if prev_luma is None or cur_luma is None or prev_luma.shape != cur_luma.shape:
+    if (
+        prev_luma is None
+        or cur_luma is None
+        or prev_luma.width != cur_luma.width
+        or prev_luma.height != cur_luma.height
+        or cur_luma.width <= 0
+        or cur_luma.height <= 0
+    ):
         return 0.0
-    h, w = cur_luma.shape[:2]
-    x0 = max(0, int(round(box[0])))
-    y0 = max(0, int(round(box[1])))
-    x1 = min(w, int(round(box[0] + box[2])))
-    y1 = min(h, int(round(box[1] + box[3])))
-    if x1 <= x0 + 2 or y1 <= y0 + 2:
+    x0, y0, x1, y1 = _luma_bounds(box, cur_luma)
+    if x1 <= x0 or y1 <= y0:
         return 0.0
-    return float(np.abs(cur_luma[y0:y1, x0:x1] - prev_luma[y0:y1, x0:x1]).mean())
+    return float(np.abs(cur_luma.data[y0:y1, x0:x1] - prev_luma.data[y0:y1, x0:x1]).mean())
 
 
-def _box_thumb_8x8(box: tuple[float, float, float, float], luma: np.ndarray | None) -> np.ndarray | None:
-    if luma is None:
+def _box_thumb_8x8(box: tuple[float, float, float, float], luma: _LumaImage | None) -> np.ndarray | None:
+    if luma is None or luma.width <= 0 or luma.height <= 0:
         return None
-    h, w = luma.shape[:2]
-    x0 = max(0, int(round(box[0])))
-    y0 = max(0, int(round(box[1])))
-    x1 = min(w, int(round(box[0] + box[2])))
-    y1 = min(h, int(round(box[1] + box[3])))
-    if x1 <= x0 + 3 or y1 <= y0 + 3:
+    x0, y0, x1, y1 = _luma_bounds(box, luma)
+    if x1 <= x0 or y1 <= y0:
         return None
-    roi = luma[y0:y1, x0:x1]
+    roi = luma.data[y0:y1, x0:x1]
     rh, rw = roi.shape
     ys = np.minimum(rh - 1, (np.arange(8) * rh) // 8)
     xs = np.minimum(rw - 1, (np.arange(8) * rw) // 8)
@@ -188,7 +260,10 @@ class BoardObservation:
     det_index: int
     box: tuple[float, float, float, float]
     det_score: float
-    cls: int = 0  # 0 = face, 1 = back
+    cls: int = 0  # 0 = face, 1 = back, 2 = hand
+    quad: Quad | None = None
+    tilt_deg: float | None = None
+    orientation: int | None = None
     top_candidates: tuple[BoardCandidate, ...] = ()
     top1_sim: float = 0.0
     margin: float = 0.0
@@ -244,6 +319,7 @@ class BoardGraphConfig:
     partial_occ_thresh: float = 0.28
     buried_cover_thresh: float = 0.22
     max_card_occluded_sec: float = 25.0
+    replacement_clear_sec: float = 3.0
     max_hand_occluded_sec: float = 5.0
     empty_remove_sec: float = 1.4
     blink_max_sec: float = 2.0
@@ -253,9 +329,17 @@ class BoardGraphConfig:
     decklist_boost: float = 0.05
     decklist_offlist_penalty: float = 0.0
     zone_priors: tuple[ZonePrior, ...] = ()
+    max_total_prior_boost: float = 0.08
+    min_raw_sim_for_lock: float = 0.48
+    include_backs: bool = False
+    clear_match_seen_on_discontinuity: bool = True
     discontinuity_forward_sec: float = DEFAULT_DISCONTINUITY_FORWARD_SEC
     record_history: bool = False
     max_removed_tracks: int = 256
+
+    def __post_init__(self) -> None:
+        if self.max_removed_tracks < 0:
+            raise ValueError(f"max_removed_tracks must be >= 0, got {self.max_removed_tracks}")
 
 
 @dataclass
@@ -282,19 +366,32 @@ class TrackSnapshot:
     motion_score: float
     propagated_backward: bool = False
     det_index: int | None = None
+    cls: int = 0
+    quad: Quad | None = None
+    provenance: TrackProvenance = "observed"
+    occluded_by_track_ids: tuple[str, ...] = ()
+    occlusion_reasons: tuple[str, ...] = ()
+    raw_confidence: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
         return {
+            "schemaVersion": 1,
             "frameIndex": self.frame_index,
             "tSec": round(self.t_sec, 4),
             "trackId": self.track_id,
+            "cls": self.cls,
             "state": self.state,
+            "provenance": self.provenance,
             "box": [round(v, 3) for v in self.box],
+            "quad": [[round(float(x), 3), round(float(y), 3)] for x, y in self.quad] if self.quad is not None else None,
             "occludedBy": list(self.occluded_by),
+            "occludedByTrackIds": list(self.occluded_by_track_ids),
+            "occlusionReasons": list(self.occlusion_reasons),
             "lockedCardId": self.locked_card_id,
             "lockedName": self.locked_name,
             "lockedIdentity": self.locked_identity,
             "lockConfidence": round(self.lock_confidence, 4),
+            "rawConfidence": round(self.raw_confidence, 4),
             "confirmed": self.confirmed,
             "movingDebounced": self.moving_debounced,
             "rawTopId": self.raw_top_id,
@@ -346,8 +443,12 @@ class _BoardTrack:
     box: tuple[float, float, float, float]
     settled_box: tuple[float, float, float, float]
     cls: int
+    quad: Quad | None = None
+    settled_quad: Quad | None = None
     state: BoardTrackState = "TENTATIVE"
     occluded_by: list[str] = field(default_factory=list)
+    occluded_by_track_ids: list[str] = field(default_factory=list)
+    occlusion_reasons: list[str] = field(default_factory=list)
     age_frames: int = 1
     seen_frames: int = 1
     settled_streak: int = 0
@@ -360,6 +461,7 @@ class _BoardTrack:
     settled_thumb: np.ndarray | None = None
     belief_weight: dict[str, float] = field(default_factory=lambda: defaultdict(float))
     belief_max_sim: dict[str, float] = field(default_factory=dict)
+    belief_raw_max_sim: dict[str, float] = field(default_factory=dict)
     belief_best_margin: dict[str, float] = field(default_factory=dict)
     belief_meta: dict[str, tuple[str, str | None]] = field(default_factory=dict)
     settled_obs_count: int = 0
@@ -369,8 +471,11 @@ class _BoardTrack:
     lock_confidence: float = 0.0
     challenger_identity: str | None = None
     challenger_streak: int = 0
+    challenger_since_t: float | None = None
+    flip_epoch: int = 0
     unstacked_above: set[str] = field(default_factory=set)
     history: list[TrackSnapshot] = field(default_factory=list)
+    history_epochs: list[int] = field(default_factory=list)
 
 
 def observations_from_frame_result(
@@ -387,11 +492,13 @@ def observations_from_frame_result(
         margin = 0.0
         raw_acc = False
         used_spatial = False
+        orientation: int | None = None
         if rec is not None:
             top1_sim = float(rec.similarity)
             margin = float(rec.margin)
             raw_acc = bool(rec.accepted)
             used_spatial = rec.geometric is not None
+            orientation = int(rec.orientation) if getattr(rec, "orientation", None) is not None else None
             if rec.top_k:
                 for cand in rec.top_k:
                     ident = identities.get(cand.card_id, cand.card_id) if identities else cand.card_id
@@ -399,12 +506,17 @@ def observations_from_frame_result(
             elif rec.top_id:
                 ident = identities.get(rec.top_id, rec.top_id) if identities else rec.top_id
                 cands.append(BoardCandidate(identity=ident, card_id=rec.top_id, name=rec.top_name, similarity=top1_sim))
+        quad = getattr(card, "quad", None)
+        tilt = quad_tilt_deg(quad) if quad is not None else None
         out.append(
             BoardObservation(
                 det_index=int(card.index),
                 box=tuple(float(v) for v in card.box),  # type: ignore[arg-type]
                 det_score=float(card.score),
                 cls=int(card.cls),
+                quad=quad,
+                tilt_deg=tilt,
+                orientation=orientation,
                 top_candidates=tuple(cands),
                 top1_sim=top1_sim,
                 margin=margin,
@@ -424,7 +536,7 @@ class BoardGraph:
         self._next_id = 1
         self._frame_index = 0
         self._last_t: float | None = None
-        self._prev_luma: np.ndarray | None = None
+        self._prev_luma: _LumaImage | None = None
         self._match_seen: set[str] = set()
         self._decklist_identities: frozenset[str] = (
             frozenset(self.config.decklist_identities) if self.config.decklist_identities else frozenset()
@@ -434,7 +546,7 @@ class BoardGraph:
         self._zone_priors: tuple[ZonePrior, ...] = tuple(self.config.zone_priors)
         self._removed_order: list[int] = []
         # Opt-in VOD buffers (strictly empty when record_history=False)
-        self._frame_all_boxes: dict[int, list[tuple[tuple[float, float, float, float], str]]] = {}
+        self._frame_all_boxes: dict[int, list[tuple[tuple[float, float, float, float], Quad | None, str]]] = {}
         self._frame_times: dict[int, float] = {}
         self._discontinuity_frames: set[int] = set()
 
@@ -455,6 +567,10 @@ class BoardGraph:
     def set_zone_priors(self, priors: Sequence[ZonePrior]) -> None:
         """Hot-swap Layer-3 spatial zone soft priors."""
         self._zone_priors = tuple(priors)
+
+    def reset_match_memory(self) -> None:
+        """Clear accumulated match-seen prior identities without dropping active tracks."""
+        self._match_seen.clear()
 
     def reset(self) -> None:
         """Clear all live tracks, match memory, and recorded VOD history."""
@@ -479,6 +595,8 @@ class BoardGraph:
             return
         tr.state = "REMOVED"
         tr.occluded_by = []
+        tr.occluded_by_track_ids = []
+        tr.occlusion_reasons = []
         if not self.config.record_history:
             self._removed_order.append(tr.num_id)
             while len(self._removed_order) > self.config.max_removed_tracks:
@@ -489,10 +607,14 @@ class BoardGraph:
         self,
         ro: _ResolvedObs,
         frame_size: tuple[int, int] | None = None,
-    ) -> tuple[list[BoardCandidate], float, float]:
+    ) -> tuple[list[BoardCandidate], float, float, float]:
         obs = ro.obs
         if not obs.top_candidates:
-            return [], 0.0, 0.0
+            return [], 0.0, 0.0, 0.0
+        raw_by_ident: dict[str, float] = {}
+        for c in obs.top_candidates:
+            if c.identity not in raw_by_ident or c.similarity > raw_by_ident[c.identity]:
+                raw_by_ident[c.identity] = float(c.similarity)
         ambiguous = (
             ro.overlap_frac >= 0.15
             or obs.glare_frac >= 0.12
@@ -510,8 +632,10 @@ class BoardGraph:
                     active_zones.append(zp)
 
         if mem_boost <= 0.0 and not has_deck and not active_zones:
-            return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin)
+            top1_raw = raw_by_ident.get(obs.top_candidates[0].identity, float(obs.top1_sim))
+            return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), top1_raw
 
+        max_boost = max(0.0, float(self.config.max_total_prior_boost))
         adj: list[BoardCandidate] = []
         for c in obs.top_candidates:
             delta = 0.0
@@ -521,6 +645,8 @@ class BoardGraph:
                 delta += self._decklist_boost if c.identity in self._decklist_identities else -self._decklist_offlist_penalty
             for zp in active_zones:
                 delta += zp.boost if c.identity in zp.identities else -zp.offlist_penalty
+            if delta > max_boost:
+                delta = max_boost
             adj.append(
                 BoardCandidate(
                     identity=c.identity,
@@ -532,19 +658,21 @@ class BoardGraph:
         adj.sort(key=lambda c: (-c.similarity, c.identity))
         top1 = adj[0]
         rival = next((c.similarity for c in adj[1:] if c.identity != top1.identity), top1.similarity - obs.margin)
-        return adj, float(top1.similarity), float(top1.similarity - rival)
+        top1_raw = raw_by_ident.get(top1.identity, float(obs.top1_sim))
+        return adj, float(top1.similarity), float(top1.similarity - rival), top1_raw
 
     def _update_belief(
         self,
         tr: _BoardTrack,
         ro: _ResolvedObs,
+        t_sec: float,
         frame_size: tuple[int, int] | None = None,
         newly_seen: set[str] | None = None,
     ) -> None:
         obs = ro.obs
         if tr.cls != 0 or not obs.top_candidates:
             return
-        cands, top1_s, margin = self._apply_match_prior(ro, frame_size)
+        cands, top1_s, margin, top1_raw = self._apply_match_prior(ro, frame_size)
         top1 = cands[0]
 
         if tr.locked_identity is not None and top1.identity != tr.locked_identity:
@@ -553,22 +681,34 @@ class BoardGraph:
                 if (obs.embedding is not None and tr.appearance_ema is not None)
                 else 0.0
             )
-            strong_new = (
+            strong_visual = (
                 ro.quality_score >= 0.55
                 and ro.overlap_frac < 0.18
                 and top1_s >= self.config.tau_single
                 and margin >= self.config.delta_single
-                and (obs.embedding is None or tr.appearance_ema is None or app_cos < 0.62)
+                and top1_raw >= self.config.min_raw_sim_for_lock
             )
-            if strong_new:
+            app_dissimilar = obs.embedding is None or tr.appearance_ema is None or app_cos < 0.62
+            if strong_visual:
                 if tr.challenger_identity == top1.identity:
                     tr.challenger_streak += 1
                 else:
                     tr.challenger_identity = top1.identity
                     tr.challenger_streak = 1
-                if tr.challenger_streak >= 3:
+                    tr.challenger_since_t = t_sec
+                allow_break = (
+                    (app_dissimilar and tr.challenger_streak >= 3)
+                    or (
+                        not app_dissimilar
+                        and tr.challenger_streak >= 3
+                        and tr.challenger_since_t is not None
+                        and (t_sec - tr.challenger_since_t) >= 0.4 - 1e-6
+                    )
+                )
+                if allow_break:
                     tr.belief_weight.clear()
                     tr.belief_max_sim.clear()
+                    tr.belief_raw_max_sim.clear()
                     tr.belief_best_margin.clear()
                     tr.settled_obs_count = 0
                     tr.locked_identity = top1.identity
@@ -579,6 +719,7 @@ class BoardGraph:
                         tr.appearance_ema = obs.embedding.astype(np.float32, copy=True)
                     tr.challenger_identity = None
                     tr.challenger_streak = 0
+                    tr.challenger_since_t = None
                     if newly_seen is not None:
                         newly_seen.add(top1.identity)
                     else:
@@ -586,22 +727,36 @@ class BoardGraph:
                     return
             else:
                 tr.challenger_streak = max(0, tr.challenger_streak - 1)
+                if tr.challenger_streak == 0:
+                    tr.challenger_identity = None
+                    tr.challenger_since_t = None
             return
         else:
             tr.challenger_identity = None
             tr.challenger_streak = 0
+            tr.challenger_since_t = None
 
         w = max(0.05, ro.quality_score) * (1.0 + 4.0 * max(0.0, margin))
         tr.settled_obs_count += 1
         tr.belief_weight[top1.identity] += w * max(0.1, top1_s)
         tr.belief_max_sim[top1.identity] = max(tr.belief_max_sim.get(top1.identity, 0.0), top1_s)
+        tr.belief_raw_max_sim[top1.identity] = max(tr.belief_raw_max_sim.get(top1.identity, 0.0), top1_raw)
         tr.belief_best_margin[top1.identity] = max(tr.belief_best_margin.get(top1.identity, 0.0), margin)
         tr.belief_meta[top1.identity] = (top1.card_id, top1.name)
 
+        raw_lookup: dict[str, float] = {}
+        for c in obs.top_candidates:
+            sim_c = float(c.similarity)
+            if c.identity not in raw_lookup or sim_c > raw_lookup[c.identity]:
+                raw_lookup[c.identity] = sim_c
         for cand in cands[1:4]:
             if cand.identity != top1.identity and (top1_s - cand.similarity) < 0.04:
                 tr.belief_weight[cand.identity] += 0.35 * w * max(0.1, cand.similarity)
                 tr.belief_max_sim[cand.identity] = max(tr.belief_max_sim.get(cand.identity, 0.0), cand.similarity)
+                tr.belief_raw_max_sim[cand.identity] = max(
+                    tr.belief_raw_max_sim.get(cand.identity, 0.0),
+                    raw_lookup.get(cand.identity, cand.similarity),
+                )
                 tr.belief_meta.setdefault(cand.identity, (cand.card_id, cand.name))
 
         if obs.embedding is not None and ro.quality_score >= 0.45:
@@ -617,6 +772,7 @@ class BoardGraph:
         tot_w = sum(v for _, v in ranked)
         share = best_w / max(1e-6, tot_w)
         best_sim = tr.belief_max_sim.get(best_id, 0.0)
+        best_raw_sim = tr.belief_raw_max_sim.get(best_id, 0.0)
         best_m = tr.belief_best_margin.get(best_id, 0.0)
 
         single_lock = (
@@ -624,12 +780,14 @@ class BoardGraph:
             and top1.identity == best_id
             and top1_s >= self.config.tau_single
             and margin >= self.config.delta_single
+            and top1_raw >= self.config.min_raw_sim_for_lock
         )
         consensus_lock = (
             tr.settled_obs_count >= self.config.min_consensus_obs
             and share >= 0.62
             and best_w >= 1.5 * max(1e-6, second_w)
             and best_sim >= self.config.tau_consensus
+            and best_raw_sim >= self.config.min_raw_sim_for_lock
             and best_m >= self.config.delta_consensus
         )
         if single_lock or consensus_lock:
@@ -646,9 +804,9 @@ class BoardGraph:
     def _resolve_observations(
         self,
         observations: Sequence[BoardObservation],
-        hand_boxes: Sequence[tuple[float, float, float, float]],
-        prev_luma: np.ndarray | None,
-        cur_luma: np.ndarray | None,
+        hand_regions: Sequence[tuple[tuple[float, float, float, float], Quad | None]],
+        prev_luma: _LumaImage | None,
+        cur_luma: _LumaImage | None,
     ) -> list[_ResolvedObs]:
         resolved: list[_ResolvedObs] = []
         for i, obs in enumerate(observations):
@@ -661,7 +819,7 @@ class BoardGraph:
                 for j, other in enumerate(observations):
                     if i == j:
                         continue
-                    cov = box_cover_frac(obs.box, other.box)
+                    cov = _cover_frac(obs.box, other.box, obs.quad, other.quad)
                     if cov > 0.08:
                         ov_list.append(other.det_index)
                     if cov > max_cov:
@@ -669,7 +827,10 @@ class BoardGraph:
                 ov_frac = max_cov if obs.overlap_frac is None else float(obs.overlap_frac)
                 ov_idxs = tuple(ov_list) if obs.overlap_det_indices is None else tuple(obs.overlap_det_indices)
 
-            hand_cov = max((box_cover_frac(obs.box, hb) for hb in hand_boxes), default=0.0)
+            hand_cov = max(
+                (_cover_frac(obs.box, hb, obs.quad, hq) for hb, hq in hand_regions),
+                default=0.0,
+            )
             motion = (
                 float(obs.motion_score)
                 if obs.motion_score is not None
@@ -711,7 +872,7 @@ class BoardGraph:
         resolved_frame_size = (
             frame_size
             if frame_size is not None
-            else ((int(cur_luma.shape[1]), int(cur_luma.shape[0])) if cur_luma is not None else None)
+            else ((cur_luma.src_width, cur_luma.src_height) if cur_luma is not None else None)
         )
         discontinuity = self._is_discontinuity(t_sec)
         if discontinuity:
@@ -719,16 +880,18 @@ class BoardGraph:
                 if tr.state != "REMOVED":
                     self._mark_removed(tr)
             self._prev_luma = None
+            if self.config.clear_match_seen_on_discontinuity:
+                self._match_seen.clear()
             if self.config.record_history:
                 self._discontinuity_frames.add(frame_idx)
 
         prev_luma = self._prev_luma
         card_obs = [o for o in observations if o.cls != DETECTOR_HAND_CLASS]
-        all_hands: list[tuple[float, float, float, float]] = [
-            o.box for o in observations if o.cls == DETECTOR_HAND_CLASS
+        all_hands: list[tuple[tuple[float, float, float, float], Quad | None]] = [
+            (o.box, o.quad) for o in observations if o.cls == DETECTOR_HAND_CLASS
         ]
         if hand_boxes:
-            all_hands.extend(tuple(float(v) for v in hb) for hb in hand_boxes)  # type: ignore[arg-type]
+            all_hands.extend((tuple(float(v) for v in hb), None) for hb in hand_boxes)  # type: ignore[misc]
         resolved = self._resolve_observations(card_obs, all_hands, prev_luma, cur_luma)
         active_ids = sorted(tid for tid, tr in self._tracks.items() if tr.state != "REMOVED")
 
@@ -736,7 +899,7 @@ class BoardGraph:
         det_to_tid: dict[int, int] = {}
         frame_newly_seen: set[str] = set()
 
-        # 1. Exact Kuhn-Munkres association with Z-Stack Appearance Gate + Z-Unstack Identity Bonus
+        # 1. Exact Kuhn-Munkres association with dummy unmatched columns + Z-Stack Gate + Z-Unstack Bonus
         if active_ids and resolved:
             cost = [[_ASSIGN_INF] * len(resolved) for _ in range(len(active_ids))]
             for ti, tid in enumerate(active_ids):
@@ -752,7 +915,7 @@ class BoardGraph:
                         continue
                     ocx, ocy = box_center(obs.box)
                     dist_norm = math.hypot(ocx - tcx, ocy - tcy) / t_scale
-                    max_dist = 1.6 if tr.state in ("MOVING", "OCCLUDED_BY") else 1.15
+                    max_dist = 1.6 if tr.state in ("MOVING", "OCCLUDED_BY", "MISSING") else 1.15
                     if best_iou < 0.08 and dist_norm > max_dist:
                         continue
 
@@ -782,17 +945,16 @@ class BoardGraph:
                     # Z-Unstack identity re-association bonus: when a buried OCCLUDED_BY track is
                     # revealed again, prefer re-attaching its exact original track!
                     unstack_bonus = 0.0
-                    if tr.state == "OCCLUDED_BY" and tr.locked_identity is not None and obs_top_ident == tr.locked_identity:
+                    if tr.state in ("OCCLUDED_BY", "MISSING") and tr.locked_identity is not None and obs_top_ident == tr.locked_identity:
                         if best_iou >= 0.15 or dist_norm <= 0.75:
                             unstack_bonus = 0.25
 
                     cost[ti][oi] = (1.0 - best_iou) + 0.35 * dist_norm - app_bonus - unstack_bonus
 
-            for ti, oi in solve_assignment(cost):
-                if cost[ti][oi] < 1.15:
-                    tid = active_ids[ti]
-                    matched_oids.add(oi)
-                    det_to_tid[resolved[oi].obs.det_index] = tid
+            for ti, oi in solve_gated_assignment(cost, _MAX_ASSIGN_COST):
+                tid = active_ids[ti]
+                matched_oids.add(oi)
+                det_to_tid[resolved[oi].obs.det_index] = tid
 
         # 2. Spawn new tracks for unmatched detections
         for oi, ro in enumerate(resolved):
@@ -809,6 +971,8 @@ class BoardGraph:
                 box=obs.box,
                 settled_box=obs.box,
                 cls=obs.cls,
+                quad=obs.quad,
+                settled_quad=obs.quad,
                 state="TENTATIVE",
                 last_seen_frame=frame_idx,
                 last_seen_t=t_sec,
@@ -823,12 +987,14 @@ class BoardGraph:
             ):
                 tr.settled_streak = 1
                 tr.settled_thumb = _box_thumb_8x8(obs.box, cur_luma)
-                self._update_belief(tr, ro, resolved_frame_size, frame_newly_seen)
-                if frame_idx == 0 or tr.locked_identity is not None:
+                self._update_belief(tr, ro, t_sec, resolved_frame_size, frame_newly_seen)
+                if frame_idx == 0 or tr.locked_identity is not None or tr.cls != 0:
                     tr.state = "VISIBLE"
             elif ro.hand_cover_frac >= self.config.hand_cover_thresh:
                 tr.state = "OCCLUDED_BY"
                 tr.occluded_by = ["HAND"]
+                tr.occluded_by_track_ids = []
+                tr.occlusion_reasons = ["HAND"]
 
         tid_to_ro: dict[int, _ResolvedObs] = {}
         for ro in resolved:
@@ -856,6 +1022,7 @@ class BoardGraph:
             if ro is None:
                 continue
             obs = ro.obs
+            prev_seen_t = tr.last_seen_t
             tr.age_frames += 1
             tr.seen_frames += 1
             tr.miss_frames = 0
@@ -863,11 +1030,37 @@ class BoardGraph:
             tr.last_seen_frame = frame_idx
             tr.last_seen_t = t_sec
             tr.occluded_since_t = None
+            tr.quad = obs.quad
+
+            # Handle in-place face <-> back flip cleanly: reset face identity & belief.
+            if tr.cls != obs.cls:
+                tr.cls = obs.cls
+                tr.flip_epoch += 1
+                tr.locked_identity = None
+                tr.locked_card_id = None
+                tr.locked_name = None
+                tr.lock_confidence = 0.0
+                tr.belief_weight.clear()
+                tr.belief_max_sim.clear()
+                tr.belief_raw_max_sim.clear()
+                tr.belief_best_margin.clear()
+                tr.belief_meta.clear()
+                tr.settled_obs_count = 0
+                tr.appearance_ema = None
+                tr.challenger_identity = None
+                tr.challenger_streak = 0
+                tr.challenger_since_t = None
+                tr.state = "TENTATIVE"
+                tr.settled_streak = 0
+                tr.occluded_by = []
+                tr.occluded_by_track_ids = []
+                tr.occlusion_reasons = []
 
             tcx, tcy = box_center(tr.box)
             ocx, ocy = box_center(obs.box)
             short_s = max(20.0, min(tr.box[2], tr.box[3]))
-            vel_frac = math.hypot(ocx - tcx, ocy - tcy) / short_s
+            dt_sec = max(0.05, min(2.0, t_sec - prev_seen_t))
+            vel_frac = (math.hypot(ocx - tcx, ocy - tcy) / short_s) / (dt_sec / _REF_STEP_DT_SEC)
             ar_prev = tr.box[2] / max(1.0, tr.box[3])
             ar_now = obs.box[2] / max(1.0, obs.box[3])
             aspect_flip = (ar_prev < 0.92 and ar_now > 1.08) or (ar_prev > 1.08 and ar_now < 0.92)
@@ -892,36 +1085,49 @@ class BoardGraph:
             if is_moving:
                 tr.state = "MOVING"
                 tr.settled_streak = 0
+                tr.occluded_by_track_ids = []
                 if is_hand_covered:
                     tr.occluded_by = ["HAND"]
+                    tr.occlusion_reasons = ["HAND"]
+                elif ro.motion_score >= self.config.motion_hand_thresh:
+                    tr.occluded_by = ["HAND/MOTION"]
+                    tr.occlusion_reasons = ["MOTION"]
                 else:
-                    tr.occluded_by = ["HAND/MOTION"] if ro.motion_score >= self.config.motion_hand_thresh else []
+                    tr.occluded_by = []
+                    tr.occlusion_reasons = []
             elif is_hand_covered:
                 tr.state = "OCCLUDED_BY"
                 tr.occluded_by = ["HAND"]
+                tr.occluded_by_track_ids = []
+                tr.occlusion_reasons = ["HAND"]
                 tr.settled_streak = 0
                 if tr.locked_identity is None and obs.used_spatial_escalation:
-                    self._update_belief(tr, ro, resolved_frame_size, frame_newly_seen)
+                    self._update_belief(tr, ro, t_sec, resolved_frame_size, frame_newly_seen)
             elif is_heavy_overlap:
                 tr.state = "OCCLUDED_BY"
                 tr.occluded_by = occ_neighbors or ["NEIGHBOR"]
+                tr.occluded_by_track_ids = list(occ_neighbors)
+                tr.occlusion_reasons = ["CARD"] if occ_neighbors else ["NEIGHBOR"]
                 tr.settled_streak = 0
                 if tr.locked_identity is None and obs.used_spatial_escalation:
-                    self._update_belief(tr, ro, resolved_frame_size, frame_newly_seen)
+                    self._update_belief(tr, ro, t_sec, resolved_frame_size, frame_newly_seen)
             else:
                 tr.settled_streak += 1
                 tr.occluded_by = []
+                tr.occluded_by_track_ids = []
+                tr.occlusion_reasons = []
                 if tr.settled_streak >= self.config.settle_frames_needed or tr.state == "VISIBLE":
                     tr.state = "VISIBLE"
                     tr.settled_box = tr.box
+                    tr.settled_quad = tr.quad
                     tr.settled_thumb = _box_thumb_8x8(tr.box, cur_luma)
-                    self._update_belief(tr, ro, resolved_frame_size, frame_newly_seen)
+                    self._update_belief(tr, ro, t_sec, resolved_frame_size, frame_newly_seen)
                 elif tr.state == "TENTATIVE":
-                    self._update_belief(tr, ro, resolved_frame_size, frame_newly_seen)
-                    if tr.locked_identity is not None:
+                    self._update_belief(tr, ro, t_sec, resolved_frame_size, frame_newly_seen)
+                    if tr.locked_identity is not None or tr.cls != 0:
                         tr.state = "VISIBLE"
 
-        # 4. Handle unmatched active tracks: OCCLUDED_BY(card) vs OCCLUDED_BY(hand) vs blink vs REMOVED
+        # 4. Handle unmatched active tracks: OCCLUDED_BY(card/hand) vs MISSING(motion/blink/pending) vs REMOVED
         for tid in active_ids:
             if tid in tid_to_ro:
                 continue
@@ -934,16 +1140,31 @@ class BoardGraph:
                 continue
 
             covering_cards: list[str] = []
+            covering_track_ids: list[str] = []
+            directly_replaced = False
             for ro in resolved:
-                if box_cover_frac(tr.settled_box, ro.obs.box) >= self.config.buried_cover_thresh:
+                cov = _cover_frac(tr.settled_box, ro.obs.box, tr.settled_quad, ro.obs.quad)
+                if cov >= self.config.buried_cover_thresh:
                     ntid = det_to_tid.get(ro.obs.det_index)
                     lbl = f"T{ntid}" if ntid is not None else "CARD"
                     if lbl in tr.unstacked_above:
                         continue
                     covering_cards.append(lbl)
+                    if ntid is not None:
+                        covering_track_ids.append(lbl)
+                        other_tr = self._tracks.get(ntid)
+                        if (
+                            cov >= 0.65
+                            and other_tr is not None
+                            and tr.locked_identity is not None
+                            and other_tr.locked_identity is not None
+                            and other_tr.locked_identity != tr.locked_identity
+                        ):
+                            directly_replaced = True
 
             covering_hand = any(
-                box_cover_frac(tr.settled_box, hb) >= self.config.hand_cover_thresh for hb in all_hands
+                _cover_frac(tr.settled_box, hb, tr.settled_quad, hq) >= self.config.hand_cover_thresh
+                for hb, hq in all_hands
             )
 
             local_motion = _box_motion_luma(tr.settled_box, prev_luma, cur_luma)
@@ -958,9 +1179,16 @@ class BoardGraph:
             if covering_cards:
                 if tr.occluded_since_t is None:
                     tr.occluded_since_t = t_sec
-                if (t_sec - tr.occluded_since_t) <= self.config.max_card_occluded_sec:
+                max_occ_sec = (
+                    min(self.config.max_card_occluded_sec, self.config.replacement_clear_sec)
+                    if directly_replaced
+                    else self.config.max_card_occluded_sec
+                )
+                if (t_sec - tr.occluded_since_t) <= max_occ_sec:
                     tr.state = "OCCLUDED_BY"
                     tr.occluded_by = covering_cards
+                    tr.occluded_by_track_ids = covering_track_ids
+                    tr.occlusion_reasons = ["CARD"]
                     tr.empty_since_t = None
                 else:
                     self._mark_removed(tr)
@@ -970,6 +1198,8 @@ class BoardGraph:
                 if (t_sec - tr.occluded_since_t) <= self.config.max_hand_occluded_sec:
                     tr.state = "OCCLUDED_BY"
                     tr.occluded_by = ["HAND"]
+                    tr.occluded_by_track_ids = []
+                    tr.occlusion_reasons = ["HAND"]
                     tr.empty_since_t = None
                 else:
                     self._mark_removed(tr)
@@ -977,16 +1207,20 @@ class BoardGraph:
                 if tr.occluded_since_t is None:
                     tr.occluded_since_t = t_sec
                 if (t_sec - tr.occluded_since_t) <= self.config.max_hand_occluded_sec:
-                    tr.state = "OCCLUDED_BY"
+                    tr.state = "MISSING"
                     tr.occluded_by = ["HAND/MOTION"]
+                    tr.occluded_by_track_ids = []
+                    tr.occlusion_reasons = ["MOTION"]
                     tr.empty_since_t = None
                 else:
                     self._mark_removed(tr)
             elif thumb_now is not None and tr.settled_thumb is not None and patch_diff < self.config.patch_still_thresh and miss_sec <= self.config.blink_max_sec:
                 if tr.occluded_since_t is None:
                     tr.occluded_since_t = t_sec
-                tr.state = "OCCLUDED_BY"
+                tr.state = "MISSING"
                 tr.occluded_by = ["DET_BLINK/GLARE"]
+                tr.occluded_by_track_ids = []
+                tr.occlusion_reasons = ["DET_BLINK"]
                 tr.empty_since_t = None
             else:
                 if tr.empty_since_t is None:
@@ -996,18 +1230,20 @@ class BoardGraph:
                 else:
                     if tr.occluded_since_t is None:
                         tr.occluded_since_t = t_sec
-                    tr.state = "OCCLUDED_BY"
+                    tr.state = "MISSING"
                     tr.occluded_by = ["PENDING_CLEAR"]
+                    tr.occluded_by_track_ids = []
+                    tr.occlusion_reasons = ["PENDING_CLEAR"]
 
         # 5. Z-Unstack Cycle Resolver: break stale or mutual OCCLUDED_BY links cleanly.
         self._resolve_occlusion_cycles(tid_to_ro)
 
-        # 6. Build per-frame snapshots for all active non-removed face tracks
+        # 6. Build per-frame snapshots for all active non-removed tracks (face-only unless include_backs=True)
         snaps: list[TrackSnapshot] = []
         by_det: dict[int, TrackSnapshot] = {}
         for tid in sorted(self._tracks):
             tr = self._tracks[tid]
-            if tr.state == "REMOVED" or tr.cls != 0:
+            if tr.state == "REMOVED" or (not self.config.include_backs and tr.cls != 0):
                 continue
             ro = tid_to_ro.get(tid)
             obs = ro.obs if ro is not None else None
@@ -1032,9 +1268,16 @@ class BoardGraph:
                 motion_score=ro.motion_score if ro is not None else _box_motion_luma(tr.settled_box, prev_luma, cur_luma),
                 propagated_backward=False,
                 det_index=obs.det_index if obs is not None else None,
+                cls=tr.cls,
+                quad=tr.quad if obs is not None else tr.settled_quad,
+                provenance="observed" if obs is not None else "carried",
+                occluded_by_track_ids=tuple(tr.occluded_by_track_ids),
+                occlusion_reasons=tuple(tr.occlusion_reasons),
+                raw_confidence=float(obs.top1_sim) if obs is not None else 0.0,
             )
             if self.config.record_history:
                 tr.history.append(snap)
+                tr.history_epochs.append(tr.flip_epoch)
             snaps.append(snap)
             if obs is not None:
                 by_det[obs.det_index] = snap
@@ -1042,7 +1285,7 @@ class BoardGraph:
         if self.config.record_history:
             self._frame_times[frame_idx] = t_sec
             self._frame_all_boxes[frame_idx] = [
-                (ro.obs.box, f"T{det_to_tid[ro.obs.det_index]}" if ro.obs.det_index in det_to_tid else "CARD")
+                (ro.obs.box, ro.obs.quad, f"T{det_to_tid[ro.obs.det_index]}" if ro.obs.det_index in det_to_tid else "CARD")
                 for ro in resolved
             ]
         if frame_newly_seen:
@@ -1071,9 +1314,6 @@ class BoardGraph:
                 other = by_label.get(ref)
                 if other is None:
                     continue
-                # Break mutual cycle: if A says occluded by B AND B says occluded by A,
-                # only a currently detected (visible on frame) track can occlude an undetected one;
-                # if both are visible or both hidden, only the newer (higher num_id) sits on top.
                 if tr.track_id in other.occluded_by:
                     tr_det = tr.num_id in tid_to_ro
                     other_det = other.num_id in tid_to_ro
@@ -1083,22 +1323,24 @@ class BoardGraph:
                         continue
                 cleaned.append(ref)
             tr.occluded_by = cleaned
+            tr.occluded_by_track_ids = [r for r in cleaned if r.startswith("T")]
 
     def consolidate_bidirectional(self) -> dict[int, list[TrackSnapshot]]:
         """Offline bidirectional VOD propagation (requires ``config.record_history=True``).
 
         1. Within-track backward fill: propagates later locks backward across earlier frames of
-           the same track.
+           the same face-up track (never across a face-down ``cls != 0`` flip).
         2. Pre-emergence buried-stack reconstruction: walks backward from a track's first frame
            while its settled anchor is continuously covered by another card box (never crossing a
-           seek discontinuity).
+           seek discontinuity); synthesized pre-birth rows keep ``confirmed=False`` and
+           ``provenance="backfilled"``.
         """
         if not self.config.record_history:
             raise ValueError("consolidate_bidirectional() requires BoardGraphConfig(record_history=True)")
 
         bidir_frames: dict[int, list[TrackSnapshot]] = defaultdict(list)
         for tr in self._tracks.values():
-            if tr.cls != 0 or not tr.history:
+            if (not self.config.include_backs and tr.cls != 0) or not tr.history:
                 continue
             hist_copy = [
                 TrackSnapshot(
@@ -1122,14 +1364,30 @@ class BoardGraph:
                     motion_score=s.motion_score,
                     propagated_backward=s.propagated_backward,
                     det_index=s.det_index,
+                    cls=s.cls,
+                    quad=s.quad,
+                    provenance=s.provenance,
+                    occluded_by_track_ids=s.occluded_by_track_ids,
+                    occlusion_reasons=s.occlusion_reasons,
+                    raw_confidence=s.raw_confidence,
                 )
                 for s in tr.history
             ]
             future_lock: tuple[str, str | None, str, float] | None = None
+            future_epoch: int | None = None
             for i in range(len(hist_copy) - 1, -1, -1):
                 s = hist_copy[i]
+                ep = tr.history_epochs[i] if i < len(tr.history_epochs) else 0
+                if s.cls != 0:
+                    future_lock = None
+                    future_epoch = None
+                    continue
+                if future_epoch is not None and ep != future_epoch:
+                    future_lock = None
+                    future_epoch = None
                 if s.locked_identity is not None and s.locked_card_id is not None:
                     future_lock = (s.locked_card_id, s.locked_name, s.locked_identity, s.lock_confidence)
+                    future_epoch = ep
                 elif future_lock is not None:
                     s.locked_card_id = future_lock[0]
                     s.locked_name = future_lock[1]
@@ -1137,13 +1395,16 @@ class BoardGraph:
                     s.lock_confidence = future_lock[3]
                     s.confirmed = True
                     s.propagated_backward = True
+                    s.provenance = "backfilled"
 
             for s in hist_copy:
                 bidir_frames[s.frame_index].append(s)
 
             first = hist_copy[0]
-            if first.locked_identity is not None and first.frame_index > 0:
+            first_epoch = tr.history_epochs[0] if tr.history_epochs else 0
+            if first_epoch == 0 and first.cls == 0 and first.locked_identity is not None and first.frame_index > 0:
                 anchor_box = first.box
+                anchor_quad = first.quad
                 for pf in range(first.frame_index - 1, -1, -1):
                     if (pf + 1) in self._discontinuity_frames:
                         break
@@ -1154,8 +1415,8 @@ class BoardGraph:
                         break
                     covers = tuple(
                         lbl
-                        for ob, lbl in self._frame_all_boxes[pf]
-                        if lbl != tr.track_id and box_cover_frac(anchor_box, ob) >= self.config.buried_cover_thresh
+                        for ob, oq, lbl in self._frame_all_boxes[pf]
+                        if lbl != tr.track_id and _cover_frac(anchor_box, ob, anchor_quad, oq) >= self.config.buried_cover_thresh
                     )
                     if not covers:
                         break
@@ -1171,7 +1432,7 @@ class BoardGraph:
                             locked_name=first.locked_name,
                             locked_identity=first.locked_identity,
                             lock_confidence=first.lock_confidence,
-                            confirmed=True,
+                            confirmed=False,
                             moving_debounced=False,
                             raw_top_id=None,
                             raw_top_name=None,
@@ -1181,6 +1442,12 @@ class BoardGraph:
                             motion_score=0.0,
                             propagated_backward=True,
                             det_index=None,
+                            cls=0,
+                            quad=anchor_quad,
+                            provenance="backfilled",
+                            occluded_by_track_ids=tuple(c for c in covers if c.startswith("T")),
+                            occlusion_reasons=("CARD",),
+                            raw_confidence=0.0,
                         )
                     )
 

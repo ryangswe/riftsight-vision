@@ -140,9 +140,12 @@ EXECUTION_PROVIDERS = ("webgpu", "wasm")
 YOLOX_STRIDES = (8, 16, 32)
 
 _TOP_KEYS = ("schemaVersion", "kind", "id", "game", "locale", "detector", "recognizer", "bank", "identity",
-             "catalog", "accept", "hover", "runtime", "tiltedRetry")
-_SETTINGS_KEYS = ("detector", "recognizer", "identity", "hover", "runtime", "tiltedRetry")
-TILTED_RETRY = "tiltedRetry"  # the optional block
+             "catalog", "accept", "hover", "runtime", "tiltedRetry", "calibration")
+_SETTINGS_KEYS = ("detector", "recognizer", "identity", "hover", "runtime", "tiltedRetry", "calibration")
+TILTED_RETRY = "tiltedRetry"  # optional block
+CALIBRATION = "calibration"  # optional block
+_CALIBRATION_KEYS = ("tau", "delta", "minRawScore", "handThreshold")
+_OPTIONAL_DECODE_KEYS = ("handThreshold",)
 _SEAL_KEYS = ("path", "sha256", "bytes")
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _SEMVER = re.compile(r"^\d+\.\d+\.\d+$")
@@ -378,7 +381,8 @@ def _detector_errors(det: Mapping[str, Any], model: ModelInfo | None) -> list[st
     expected = default_detector(size["width"], size["height"])["decode"]
     if not isinstance(decode, Mapping):
         return errors + ["detector.decode must be an object"]
-    missing, unknown = sorted(set(expected) - set(decode)), sorted(set(decode) - set(expected))
+    missing = sorted(set(expected) - set(decode))
+    unknown = sorted(set(decode) - set(expected) - set(_OPTIONAL_DECODE_KEYS))
     if missing or unknown:
         return errors + [f"detector.decode does not have the keys of the {arm} contract "
                          f"(missing {missing}, unknown {unknown})"]
@@ -435,6 +439,11 @@ def _detector_errors(det: Mapping[str, Any], model: ModelInfo | None) -> list[st
     elif decode["threshold"] < DETECTOR_PARITY_SCORE_FLOOR:
         errors.append(f"detector.decode.threshold {decode['threshold']} is below {DETECTOR_PARITY_SCORE_FLOOR}, "
                       "the lowest score at which the detector export checks box parity")
+    if "handThreshold" in decode:
+        if classes is None or "hand" not in classes:
+            errors.append('detector.decode.handThreshold requires "hand" in detector.decode.classes')
+        elif not _is_number(decode["handThreshold"]) or not 0 < decode["handThreshold"] < 1:
+            errors.append("detector.decode.handThreshold must be a number between 0 and 1")
     nms = decode["nms"]
     nms_keys = set(nms) if isinstance(nms, Mapping) else set()
     allowed_nms_keys = {"iou", "classAgnostic", "greedy", "polygon"} if is_quad else {"iou", "classAgnostic", "greedy"}
@@ -588,6 +597,26 @@ def release_errors(doc: Any, root: str | Path) -> list[str]:
     errors += accept_errors(accept)
     if TILTED_RETRY in doc:
         errors += tilted_retry_errors(doc[TILTED_RETRY])
+    if CALIBRATION in doc:
+        cal = doc[CALIBRATION]
+        if not isinstance(cal, Mapping):
+            errors.append("calibration must be a JSON object")
+        else:
+            bad_cal = sorted(set(cal) - set(_CALIBRATION_KEYS))
+            if bad_cal:
+                errors.append(f"calibration has unknown key(s) {bad_cal}")
+            if "tau" in cal and (not _is_number(cal["tau"]) or not 0 < cal["tau"] <= 1):
+                errors.append("calibration.tau must be a number above 0 and at most 1")
+            if "delta" in cal and (not _is_number(cal["delta"]) or not 0 <= cal["delta"] < 1):
+                errors.append("calibration.delta must be a number from 0 to below 1")
+            if "minRawScore" in cal and (not _is_number(cal["minRawScore"]) or not 0 <= cal["minRawScore"] <= 1):
+                errors.append("calibration.minRawScore must be a number from 0 to 1")
+            if "handThreshold" in cal:
+                det_classes = det.get("decode", {}).get("classes") if isinstance(det.get("decode"), Mapping) else None
+                if not isinstance(det_classes, list) or "hand" not in det_classes:
+                    errors.append('calibration.handThreshold requires "hand" in detector.decode.classes')
+                elif not _is_number(cal["handThreshold"]) or not 0 < cal["handThreshold"] < 1:
+                    errors.append("calibration.handThreshold must be a number between 0 and 1")
     hover = doc["hover"]
     if hover.get("selection") not in HOVER_SELECTIONS:
         errors.append(f"hover.selection {hover.get('selection')!r} is not one of {list(HOVER_SELECTIONS)}")
@@ -862,6 +891,7 @@ def compose_release(
         "hover": _merge(defaults["hover"], settings.get("hover", {})),
         "runtime": _merge(defaults["runtime"], settings.get("runtime", {})),
         **({TILTED_RETRY: _merge(TiltedRetry().to_json(), settings[TILTED_RETRY])} if TILTED_RETRY in settings else {}),
+        **({CALIBRATION: copy.deepcopy(dict(settings[CALIBRATION]))} if CALIBRATION in settings else {}),
     })
 
 

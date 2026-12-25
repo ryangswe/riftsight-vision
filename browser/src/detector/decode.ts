@@ -34,6 +34,8 @@ export interface DecodeSettings {
   threshold: number;
   nmsIou: number;
   maxProposals: number;
+  /** Optional separate confidence floor for `hand` detections (`cls === handClass`). */
+  handThreshold?: number;
 }
 
 /** The operating point of the published detector. A release document states its own. */
@@ -166,6 +168,7 @@ export function decodeQuadDetections(
   }
   const rows = out.length / columns;
   const thr = f32(settings.threshold);
+  const handThr = settings.handThreshold !== undefined ? f32(settings.handThreshold) : thr;
 
   const quadsLb: Quad[] = [];
   const scores: number[] = [];
@@ -182,7 +185,8 @@ export function decodeQuadDetections(
         best = c;
       }
     }
-    if (s >= thr) {
+    const rowThr = handClass !== null && best === handClass ? handThr : thr;
+    if (s >= rowThr) {
       quadsLb.push([
         [out[o + 4]!, out[o + 5]!],
         [out[o + 6]!, out[o + 7]!],

@@ -71,6 +71,7 @@ class Spec:
     rule: AcceptRule = AcceptRule()
     selection: str = ACCEPTED_NMS
     threshold: float = SCORE_THRESHOLD
+    hand_threshold: float | None = None
     nms_iou: float = NMS_IOU
     max_detections: int = MAX_DETECTIONS
     pad: int = PAD_VALUE
@@ -173,6 +174,8 @@ def spec_from_release(path: str | Path) -> Spec:
     if problems:
         raise ValueError(f"{path.name}: this release cannot be used here: " + "; ".join(problems))
     widths = doc["runtime"]["analysisWidth"]
+    cal = doc.get("calibration") if isinstance(doc.get("calibration"), dict) else {}
+    raw_hand_thr = decode.get("handThreshold", cal.get("handThreshold") if "hand" in decode.get("classes", []) else None)
     return Spec(
         detector=root / detector["path"],
         recognizer=root / doc["recognizer"]["path"],
@@ -181,6 +184,7 @@ def spec_from_release(path: str | Path) -> Spec:
         rule=parse_accept(doc["accept"], source=f"{path.name}: accept"),
         selection=doc["hover"]["selection"],
         threshold=float(decode["threshold"]),
+        hand_threshold=float(raw_hand_thr) if raw_hand_thr is not None else None,
         nms_iou=float(decode["nms"]["iou"]),
         max_detections=int(decode["maxProposals"]),
         pad=int(decode["letterbox"]["pad"]),
@@ -346,8 +350,8 @@ def open_configuration(spec: Spec) -> Configuration:
             "file": spatial_stage.config.index_path.name,
             "sha256": spatial_stage.config.index_sha256 or file_sha256(spatial_stage.config.index_path),
         }
-    detector = Detector.open(spec.detector, threshold=spec.threshold, nms_iou=spec.nms_iou,
-                             max_detections=spec.max_detections, pad=spec.pad)
+    detector = Detector.open(spec.detector, threshold=spec.threshold, hand_threshold=spec.hand_threshold,
+                             nms_iou=spec.nms_iou, max_detections=spec.max_detections, pad=spec.pad)
     recognizer = Recognizer.open(spec.recognizer, spec.bank, catalog, spec.rule, contract=spec.contract,
                                  geometric=stage, spatial=spatial_stage, identities=identities, tilted=spec.tilted)
     pipeline = Pipeline(detector, recognizer, min_width=spec.min_width, max_width=spec.max_width,

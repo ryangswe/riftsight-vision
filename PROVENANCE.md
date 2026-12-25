@@ -80,6 +80,16 @@ Each row is something published here or as a release asset, and what it starts f
 `cardvision train-detector --download-pretrained` fetches the file above and checks it
 against this hash before use (`cardvision/train_detector/model.py`).
 
+#### YOLOX-S starting checkpoint (for 4-corner quad WebGPU tier)
+
+| | |
+| --- | --- |
+| Starts from | YOLOX-S, pretrained on COCO by Megvii |
+| Exact file | `yolox_s.pth`, from the YOLOX release `0.1.1rc0` |
+| SHA-256 | `f55ded7181e1b0c13285c56e7790b8f0e8f8db590fe4edb37f0b7f345c913a30` |
+| Source | `https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.pth` |
+| Terms as published upstream | Apache-2.0 (`Megvii-BaseDetection/YOLOX`). Same COCO dataset terms note as YOLOX-Nano above. |
+
 ### Recognizer weights
 
 | | |
@@ -93,6 +103,15 @@ against this hash before use (`cardvision/train_detector/model.py`).
 | Released files | `recognizer.onnx` of release v0.1.0 (`201478a00d6ef6ba`), SHA-256 `a65ee03103893c39f8a0bbde9b3d18b8540130205df7883c4467b2673c47fd3b`, at `https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/recognizer.onnx` |
 
 `cardvision train-recognizer --init random` trains without this starting point.
+
+#### DINOv2 ViT-S/14 starting checkpoint (for universal spatial recognizer)
+
+| | |
+| --- | --- |
+| Starts from | Meta Research `dinov2_vits14` (ViT-Small/14 distilled on LVD-142M) |
+| Source | `https://github.com/facebookresearch/dinov2` (`facebookresearch/dinov2`) |
+| Terms as published upstream | Apache-2.0 (Meta Platforms, Inc. and affiliates). |
+| What was changed | Fine-tuned on trading-card images and gameplay crops with occlusion cutout and exported with dual `(embedding, patch_tokens)` outputs under the `dinov2_224` preprocessing contract (`cardvision/train_recognizer/dinov2.py`). |
 
 ### Bank and identity groups
 

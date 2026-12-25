@@ -22,30 +22,39 @@ const tscBin = join(browserRoot, "node_modules", ".bin", "tsc");
 
 const consumerSource = `import {
   analyzeFrame,
-  BoardGraph,
-  boardTrackHintsFromStep,
   CardAppearanceScanner,
   configureOrt,
   CropDiffCache,
   EmbeddingRecognizer,
+  FRAME_EVIDENCE_SCHEMA_VERSION,
   hoverAt,
   loadRelease,
   loadSpatial,
-  observationsFromAnalysis,
   ortWebVersion,
   Pipeline,
   scanVideo,
   TileMadGate,
+  toFrameEvidence,
   type AllowlistOptions,
-  type BoardGraphConfig,
-  type BoardStepResult,
   type CardAppearance,
+  type FrameEvidenceV1,
   type LoadOptions,
   type NormalizedRect,
+  type ReleaseCalibration,
   type ScannerOptions,
   type TopKCandidate,
 } from "@cardvision/core";
 import { CardAppearanceScanner as WasmScanner, loadRelease as loadWasmRelease, ortWebVersion as wasmOrtVersion } from "@cardvision/core/wasm";
+import {
+  BoardGraph,
+  boardTrackHintsFromStep,
+  observationsFromAnalysis,
+  SpatialStage,
+  quadIou,
+  type BoardGraphConfig,
+  type BoardStepResult,
+} from "@cardvision/core/experimental";
+import { letterboxBgr, parseBank } from "@cardvision/core/internal";
 
 const opts: LoadOptions = {
   wasmPaths: {
@@ -62,6 +71,7 @@ const allowlist: AllowlistOptions = {
 const rect: NormalizedRect = { x: 0.1, y: 0.1, width: 0.2, height: 0.2 };
 const scannerOpts: ScannerOptions = { ...allowlist, topK: 3, excludeRects: [rect], confirmFrames: 2 };
 const boardCfg: BoardGraphConfig = { recordHistory: false, maxRemovedTracks: 128 };
+const cal: ReleaseCalibration = { tau: 0.62, delta: 0.05, minRawScore: 0.5, handThreshold: 0.55 };
 
 export async function smoke(pipeline: Pipeline, candidate: TopKCandidate, appearance: CardAppearance): Promise<string> {
   configureOrt(opts);
@@ -71,6 +81,15 @@ export async function smoke(pipeline: Pipeline, candidate: TopKCandidate, appear
   const step: BoardStepResult = graph.step(0, []);
   void boardTrackHintsFromStep(step);
   void observationsFromAnalysis;
+  void SpatialStage;
+  void quadIou;
+  void letterboxBgr;
+  void parseBank;
+  void cal;
+  void FRAME_EVIDENCE_SCHEMA_VERSION;
+  void toFrameEvidence;
+  const _evType: FrameEvidenceV1 | null = null;
+  void _evType;
   void loadRelease;
   void loadWasmRelease;
   void loadSpatial;
@@ -134,7 +153,7 @@ describe("@cardvision/core npm package", () => {
     expect(manifest.sideEffects).toBe(false);
     expect(manifest.publishConfig.access).toBe("public");
     expect(manifest.dependencies).toEqual({ "onnxruntime-web": expectedOrt });
-    expect(Object.keys(manifest.exports)).toEqual([".", "./wasm", "./package.json"]);
+    expect(Object.keys(manifest.exports)).toEqual([".", "./wasm", "./experimental", "./internal", "./package.json"]);
 
     // Verify license files & README are present, and no extension/WASM files leaked in.
     for (const file of [...CORE_LICENSE_FILES, "README.md"]) {
@@ -185,11 +204,15 @@ describe("@cardvision/core npm package", () => {
     expect(info).toBeDefined();
     expect(info!.filename).toBe(`cardvision-core-${expectedVersion}.tgz`);
     expect(info!.size).toBeGreaterThan(10_000);
-    expect(info!.size).toBeLessThan(300_000);
+    expect(info!.size).toBeLessThan(400_000);
     const packedPaths = new Set(info!.files.map((f) => f.path));
     expect(packedPaths.has("dist/core.js")).toBe(true);
     expect(packedPaths.has("dist/wasm/core.js")).toBe(true);
+    expect(packedPaths.has("dist/experimental.js")).toBe(true);
+    expect(packedPaths.has("dist/internal.js")).toBe(true);
     expect(packedPaths.has("dist/core.d.ts")).toBe(true);
+    expect(packedPaths.has("dist/experimental.d.ts")).toBe(true);
+    expect(packedPaths.has("dist/internal.d.ts")).toBe(true);
     expect(packedPaths.has("LICENSE")).toBe(true);
     expect(packedPaths.has("README.md")).toBe(true);
 
@@ -226,7 +249,8 @@ describe("@cardvision/core npm package", () => {
     const typecheck = spawnSync(tscBin, ["-p", join(consumer, "tsconfig.json")], { encoding: "utf-8" });
     expect(typecheck.status, typecheck.stdout + typecheck.stderr).toBe(0);
 
-    // Verify real Node ESM dynamic import of both `@cardvision/core` and `@cardvision/core/wasm`.
+    // Verify real Node ESM dynamic import of all 4 entry points (., ./wasm, ./experimental, ./internal)
+    // and confirm the lean stable entry does NOT leak experimental/internal/session symbols.
     const runtimeCheck = spawnSync(
       process.execPath,
       [
@@ -235,20 +259,31 @@ describe("@cardvision/core npm package", () => {
         [
           'const core = await import("@cardvision/core");',
           'const wasm = await import("@cardvision/core/wasm");',
-          'const required = ["loadRelease", "analyzeFrame", "loadSpatial", "Pipeline", "EmbeddingRecognizer", "CardAppearanceScanner", "scanVideo", "TileMadGate", "CropDiffCache", "BoardGraph", "observationsFromAnalysis", "boardTrackHintsFromStep", "configureOrt", "ortWebVersion", "hoverAt"];',
+          'const exp = await import("@cardvision/core/experimental");',
+          'const internal = await import("@cardvision/core/internal");',
+          'const required = ["loadRelease", "analyzeFrame", "loadSpatial", "Pipeline", "EmbeddingRecognizer", "CardAppearanceScanner", "scanVideo", "TileMadGate", "CropDiffCache", "configureOrt", "ortWebVersion", "hoverAt", "toFrameEvidence"];',
           'for (const name of required) {',
           '  if (typeof core[name] !== "function") throw new Error("core missing " + name);',
           '  if (typeof wasm[name] !== "function") throw new Error("wasm missing " + name);',
           "}",
-          'if (core.createSession !== undefined || wasm.createSession !== undefined) throw new Error("createSession leaked into @cardvision/core");',
-          'console.log(JSON.stringify({ coreOrt: core.ortWebVersion(), wasmOrt: wasm.ortWebVersion() }));',
+          'for (const name of ["BoardGraph", "observationsFromAnalysis", "boardTrackHintsFromStep", "SpatialStage", "LazyRangeSpatialIndex", "quadIou", "warpQuadRgba"]) {',
+          '  if (typeof exp[name] !== "function") throw new Error("experimental missing " + name);',
+          "}",
+          'for (const name of ["letterboxBgr", "parseBank", "Detector", "Embedder", "decodeQuadDetections"]) {',
+          '  if (typeof internal[name] !== "function") throw new Error("internal missing " + name);',
+          "}",
+          'for (const leaked of ["createSession", "BoardGraph", "SpatialStage", "letterboxBgr"]) {',
+          '  if (core[leaked] !== undefined) throw new Error(leaked + " leaked into stable @cardvision/core");',
+          "}",
+          'console.log(JSON.stringify({ coreOrt: core.ortWebVersion(), wasmOrt: wasm.ortWebVersion(), coreKeys: Object.keys(core).length }));',
         ].join("\n"),
       ],
       { cwd: consumer, encoding: "utf-8" },
     );
     expect(runtimeCheck.status, runtimeCheck.stdout + runtimeCheck.stderr).toBe(0);
-    const versions = JSON.parse(runtimeCheck.stdout.trim()) as { coreOrt: string; wasmOrt: string };
+    const versions = JSON.parse(runtimeCheck.stdout.trim()) as { coreOrt: string; wasmOrt: string; coreKeys: number };
     expect(versions.coreOrt).toBe(expectedOrt);
     expect(versions.wasmOrt).toBe(expectedOrt);
+    expect(versions.coreKeys).toBeLessThanOrEqual(45);
   }, 30_000);
 });

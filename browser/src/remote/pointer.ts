@@ -73,8 +73,18 @@ export function parsePointer(raw: unknown): PointerField {
   };
 }
 
-function isBetterPointer(candidate: ReleasePointer, current: ReleasePointer | null): boolean {
+export interface RankedPointer {
+  pointer: ReleasePointer;
+  raw: unknown;
+}
+
+function isBetterPointer(candidate: ReleasePointer, current: ReleasePointer | null, preferWebGpuTier: boolean): boolean {
   if (current === null) return true;
+  if (preferWebGpuTier) {
+    const candGpu = candidate.requiresWebGpu === true ? 1 : 0;
+    const curGpu = current.requiresWebGpu === true ? 1 : 0;
+    if (candGpu !== curGpu) return candGpu > curGpu;
+  }
   const cmp = compareVersions(candidate.minimumExtensionVersion, current.minimumExtensionVersion);
   if (cmp !== 0) return cmp > 0;
   const candGpu = candidate.requiresWebGpu === true ? 1 : 0;
@@ -83,24 +93,34 @@ function isBetterPointer(candidate: ReleasePointer, current: ReleasePointer | nu
   return true;
 }
 
-/** Parse an optional `releases[]` version-targeted array (falling back to singular `release`)
- *  and return the effective pointer for `running` extension version: among valid entries whose
- *  `[minimumExtensionVersion, maximumExtensionVersion)` range includes `running` and whose
- *  `requiresWebGpu` requirement is satisfied (`options.webGpuAvailable === true`), picks the one
- *  with the highest `minimumExtensionVersion` (preferring `requiresWebGpu: true` on equal min
- *  version, then last entry). Falls back to `release` when `releases` is absent, empty, or has
- *  no eligible entry. */
-export function parsePointers(
+interface CollectedPointers {
+  bestGpu: RankedPointer | null;
+  bestWasm: RankedPointer | null;
+  sawMalformed: string | null;
+  listMalformed: boolean;
+}
+
+function isEligibleForRunning(p: ReleasePointer, running: string, webGpuAvailable: boolean): boolean {
+  if (p.requiresWebGpu === true && !webGpuAvailable) return false;
+  if (compareVersions(running, p.minimumExtensionVersion) < 0) return false;
+  if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) return false;
+  return true;
+}
+
+function collectEligiblePointers(
   settings: { release?: unknown; releases?: unknown },
   running: string,
-  options: SelectPointerOptions = {},
-): PointerField {
-  const webGpuAvailable = options.webGpuAvailable === true;
+  webGpuAvailable: boolean,
+): CollectedPointers {
   const list = settings.releases;
+  let bestGpu: RankedPointer | null = null;
+  let bestWasm: RankedPointer | null = null;
+  let sawMalformed: string | null = null;
+
   if (list !== undefined && list !== null) {
-    if (!Array.isArray(list)) return { kind: "malformed", key: "releases" };
-    let matched: ReleasePointer | null = null;
-    let sawMalformed: string | null = null;
+    if (!Array.isArray(list)) {
+      return { bestGpu: null, bestWasm: null, sawMalformed: "releases", listMalformed: true };
+    }
     for (let i = 0; i < list.length; i += 1) {
       const parsed = parsePointer(list[i]);
       if (parsed.kind === "malformed") {
@@ -109,17 +129,72 @@ export function parsePointers(
       }
       if (parsed.kind !== "pointer") continue;
       const p = parsed.pointer;
-      if (p.requiresWebGpu === true && !webGpuAvailable) continue;
-      if (compareVersions(running, p.minimumExtensionVersion) < 0) continue;
-      if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) continue;
-      if (isBetterPointer(p, matched)) {
-        matched = p;
+      if (!isEligibleForRunning(p, running, webGpuAvailable)) continue;
+      if (p.requiresWebGpu === true) {
+        if (isBetterPointer(p, bestGpu?.pointer ?? null, false)) bestGpu = { pointer: p, raw: list[i] };
+      } else if (isBetterPointer(p, bestWasm?.pointer ?? null, false)) {
+        bestWasm = { pointer: p, raw: list[i] };
       }
     }
-    if (matched !== null) return { kind: "pointer", pointer: matched };
-    if (settings.release === undefined || settings.release === null) {
-      return sawMalformed !== null && list.length > 0 ? { kind: "malformed", key: sawMalformed } : { kind: "absent" };
+  }
+
+  return { bestGpu, bestWasm, sawMalformed, listMalformed: false };
+}
+
+/**
+ * Return eligible remote pointers in strict preference order for cascading remote selection:
+ * when `webGpuAvailable` is true, the best matching `requiresWebGpu: true` tier comes first
+ * (regardless of whether a non-WebGPU entry has a higher `minimumExtensionVersion` — retire an
+ * older GPU tier with `maximumExtensionVersion`), followed by the best matching non-WebGPU
+ * fallback tier from `releases[]` (or singular `release`).
+ */
+export function rankPointers(
+  settings: { release?: unknown; releases?: unknown },
+  running: string,
+  options: SelectPointerOptions = {},
+): RankedPointer[] {
+  const webGpuAvailable = options.webGpuAvailable === true;
+  const collected = collectEligiblePointers(settings, running, webGpuAvailable);
+  if (collected.listMalformed) return [];
+  const ranked: RankedPointer[] = [];
+  if (webGpuAvailable && collected.bestGpu !== null) ranked.push(collected.bestGpu);
+  if (collected.bestWasm !== null) {
+    ranked.push(collected.bestWasm);
+  } else {
+    const single = parsePointer(settings.release);
+    if (single.kind === "pointer" && isEligibleForRunning(single.pointer, running, webGpuAvailable)) {
+      const dup = ranked.some((r) => r.pointer.id === single.pointer.id && r.pointer.sha256 === single.pointer.sha256);
+      if (!dup) ranked.push({ pointer: single.pointer, raw: settings.release });
     }
+  }
+  return ranked;
+}
+
+/** Parse an optional `releases[]` version-targeted array (falling back to singular `release`)
+ *  and return the top-ranked pointer for `running` extension version: when `webGpuAvailable` is
+ *  true, eligible `requiresWebGpu: true` tiers outrank non-WebGPU tiers, and within each tier the
+ *  highest `minimumExtensionVersion` (then last entry) wins. Falls back to `release` when
+ *  `releases` is absent, empty, or has no eligible entry. */
+export function parsePointers(
+  settings: { release?: unknown; releases?: unknown },
+  running: string,
+  options: SelectPointerOptions = {},
+): PointerField {
+  const webGpuAvailable = options.webGpuAvailable === true;
+  const collected = collectEligiblePointers(settings, running, webGpuAvailable);
+  if (collected.listMalformed) return { kind: "malformed", key: "releases" };
+  let matched: ReleasePointer | null = null;
+  if (webGpuAvailable && collected.bestGpu !== null) {
+    matched = collected.bestGpu.pointer;
+  } else if (collected.bestWasm !== null) {
+    matched = collected.bestWasm.pointer;
+  }
+  if (matched !== null) return { kind: "pointer", pointer: matched };
+  if (settings.release === undefined || settings.release === null) {
+    const list = settings.releases;
+    return collected.sawMalformed !== null && Array.isArray(list) && list.length > 0
+      ? { kind: "malformed", key: collected.sawMalformed }
+      : { kind: "absent" };
   }
   return parsePointer(settings.release);
 }
@@ -132,21 +207,10 @@ export function selectPointerRaw(
   options: SelectPointerOptions = {},
 ): unknown {
   const webGpuAvailable = options.webGpuAvailable === true;
-  const list = settings.releases;
-  if (Array.isArray(list)) {
-    let matched: { ptr: ReleasePointer; raw: unknown } | null = null;
-    for (let i = 0; i < list.length; i += 1) {
-      const parsed = parsePointer(list[i]);
-      if (parsed.kind !== "pointer") continue;
-      const p = parsed.pointer;
-      if (p.requiresWebGpu === true && !webGpuAvailable) continue;
-      if (compareVersions(running, p.minimumExtensionVersion) < 0) continue;
-      if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) continue;
-      if (isBetterPointer(p, matched?.ptr ?? null)) {
-        matched = { ptr: p, raw: list[i] };
-      }
-    }
-    if (matched !== null) return matched.raw;
+  const collected = collectEligiblePointers(settings, running, webGpuAvailable);
+  if (!collected.listMalformed) {
+    if (webGpuAvailable && collected.bestGpu !== null) return collected.bestGpu.raw;
+    if (collected.bestWasm !== null) return collected.bestWasm.raw;
   }
   return settings.release;
 }
@@ -180,22 +244,62 @@ function skipShape(value: unknown): SkipEntry | null {
   return { id, sha256, reason, at };
 }
 
-/** The skip entry in effect, or null. An entry 24 h old or more, from the future, or malformed is
- *  deleted on read. */
-export async function readSkip(storage: SkipStorage, now: number): Promise<SkipEntry | null> {
+/** Read all valid skip entries in effect (supports both legacy single-object and multi-tier array
+ *  storage under `SKIP_KEY`). Expired, future, or malformed entries are pruned on read. */
+export async function readSkips(storage: SkipStorage, now: number): Promise<SkipEntry[]> {
   const raw = (await storage.get(SKIP_KEY))[SKIP_KEY];
-  if (raw === undefined) return null;
-  const entry = skipShape(raw);
-  if (!entry || now - entry.at >= SKIP_TTL_MS || entry.at > now) {
-    await storage.remove(SKIP_KEY);
-    return null;
+  if (raw === undefined) return [];
+  const rawList = Array.isArray(raw) ? raw : [raw];
+  const valid: SkipEntry[] = [];
+  const seen = new Set<string>();
+  let dirty = false;
+  for (const item of rawList) {
+    const entry = skipShape(item);
+    if (!entry || now - entry.at >= SKIP_TTL_MS || entry.at > now) {
+      dirty = true;
+      continue;
+    }
+    const key = `${entry.id}:${entry.sha256}`;
+    if (seen.has(key)) {
+      dirty = true;
+      continue;
+    }
+    seen.add(key);
+    valid.push(entry);
   }
-  return entry;
+  if (valid.length === 0) {
+    await storage.remove(SKIP_KEY);
+    return [];
+  }
+  if (dirty) {
+    await storage.set({ [SKIP_KEY]: valid.length === 1 ? valid[0]! : valid });
+  }
+  return valid;
 }
 
-/** Record a release not to try again; it replaces any entry. */
+/** The primary skip entry in effect, or null. An entry 24 h old or more, from the future, or
+ *  malformed is deleted on read. */
+export async function readSkip(storage: SkipStorage, now: number): Promise<SkipEntry | null> {
+  const entries = await readSkips(storage, now);
+  return entries[0] ?? null;
+}
+
+/** Record a release not to try again; replaces any prior entry. */
 export async function writeSkip(storage: SkipStorage, entry: SkipEntry): Promise<void> {
   await storage.set({ [SKIP_KEY]: entry });
+}
+
+const MAX_SKIP_ENTRIES = 4;
+
+/** Add or refresh one skip entry while preserving other live entries (for multi-tier cascades so
+ *  two failing remote tiers do not overwrite each other and ping-pong). */
+export async function addSkip(storage: SkipStorage, entry: SkipEntry, now = entry.at): Promise<SkipEntry[]> {
+  const existing = await readSkips(storage, now);
+  const next = existing.filter((e) => !(e.id === entry.id && e.sha256 === entry.sha256));
+  next.push(entry);
+  while (next.length > MAX_SKIP_ENTRIES) next.shift();
+  await storage.set({ [SKIP_KEY]: next.length === 1 ? next[0]! : next });
+  return next;
 }
 
 // ------------------------------------------------------------------ the decision (rules 1-5)
@@ -247,14 +351,35 @@ export async function clearStaleSkip(storage: SkipStorage, field: PointerField, 
 /** Reasons from the frame itself, never the runtime's verdict on the files: not recorded. */
 const FRAME_REASONS = [/^the worker did not start/, /^unexpected error while loading/];
 
+/** Deterministic WebGPU adapter / shader / GPU-OOM refusals after `preparing` that should still
+ *  be skip-listed so a broken GPU tier falls back to Tier-2 WASM instead of crash-looping. */
+const DETERMINISTIC_GPU_REFUSAL = /\b(webgpu|gpu\s*adapter|device[- ]?lost|wgsl|shader\s*compil\w*|out\s*of\s*memory|oom)\b/i;
+
+export interface RefusalRecordedOptions {
+  /** Whether the refusing release pointer has `requiresWebGpu: true`. */
+  requiresWebGpu?: boolean;
+  /** Number of consecutive post-preparing refusals observed for this `(id, sha256)` pointer. */
+  consecutiveFailures?: number;
+}
+
 /**
- * Whether a worker refusal (rule 10) goes on the skip-list: only a refusal that came before the
- * worker said it was preparing the models (the files and their bindings were judged), and never
- * the runtime's catch-all (`unexpected:`, a transient read, crypto or memory failure) or the
- * frame's own errors.
+ * Whether a worker refusal (rule 10) goes on the skip-list:
+ * - Never for the runtime's catch-all (`unexpected:`) or the frame's own errors.
+ * - Always for refusals before the worker said it was preparing the models (files/bindings judged).
+ * - After `sawPreparing`, only for deterministic WebGPU/GPU-OOM errors or repeated consecutive
+ *   refusals (`>= 2` on WebGPU pointers, `>= 3` otherwise) so broken GPU models stop crash-looping.
  */
-export function refusalRecorded(reason: string, sawPreparing: boolean): boolean {
-  if (sawPreparing) return false;
+export function refusalRecorded(
+  reason: string,
+  sawPreparing: boolean,
+  options: RefusalRecordedOptions = {},
+): boolean {
   if (reason.startsWith("unexpected:")) return false;
-  return !FRAME_REASONS.some((re) => re.test(reason));
+  if (FRAME_REASONS.some((re) => re.test(reason))) return false;
+  if (!sawPreparing) return true;
+  if (DETERMINISTIC_GPU_REFUSAL.test(reason)) return true;
+  const failures = options.consecutiveFailures ?? 0;
+  if (options.requiresWebGpu === true && failures >= 2) return true;
+  if (failures >= 3) return true;
+  return false;
 }

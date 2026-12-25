@@ -7,13 +7,20 @@
 // Gate, Z-Unstack Cycle Resolver, seek-discontinuity resets, bounded live memory, opt-in
 // bidirectional VOD consolidation, and JSON schema.
 
+import type { Quad } from "./boxes.js";
 import type { Frame } from "./detector/detector.js";
+import { quadCoverFrac, quadTiltDeg } from "./detector/quad.js";
 import { DISCONTINUITY_FORWARD_SEC, type FrameAnalysis, isDiscontinuity } from "./pipeline.js";
 
-export type BoardTrackState = "TENTATIVE" | "VISIBLE" | "MOVING" | "OCCLUDED_BY" | "REMOVED";
+export type BoardTrackState = "TENTATIVE" | "VISIBLE" | "MOVING" | "OCCLUDED_BY" | "MISSING" | "REMOVED";
+export type TrackProvenance = "observed" | "carried" | "backfilled";
 
 export const DETECTOR_HAND_CLASS = 2;
 const ASSIGN_INF = 1e6;
+const MAX_ASSIGN_COST = 1.15;
+const LUMA_MAX_W = 160;
+const LUMA_MAX_H = 90;
+const REF_STEP_DT_SEC = 0.2;
 
 /** Pixel-space `[x, y, width, height]` bounding box. */
 export type PixelBox = readonly [number, number, number, number];
@@ -30,6 +37,9 @@ export interface BoardObservation {
   readonly box: PixelBox;
   readonly detScore: number;
   readonly cls?: number;
+  readonly quad?: Quad | null;
+  readonly tiltDeg?: number | null;
+  readonly orientation?: number | null;
   readonly topCandidates?: readonly BoardCandidate[];
   readonly top1Sim?: number;
   readonly margin?: number;
@@ -70,6 +80,7 @@ export interface BoardGraphConfig {
   partialOccThresh?: number;
   buriedCoverThresh?: number;
   maxCardOccludedSec?: number;
+  replacementClearSec?: number;
   maxHandOccludedSec?: number;
   emptyRemoveSec?: number;
   blinkMaxSec?: number;
@@ -79,6 +90,10 @@ export interface BoardGraphConfig {
   decklistBoost?: number;
   decklistOfflistPenalty?: number;
   zonePriors?: readonly ZonePrior[];
+  maxTotalPriorBoost?: number;
+  minRawSimForLock?: number;
+  includeBacks?: boolean;
+  clearMatchSeenOnDiscontinuity?: boolean;
   discontinuityForwardSec?: number;
   /** Strictly opt-in VOD history buffering; false (default) keeps bounded O(active) memory. */
   recordHistory?: boolean;
@@ -102,6 +117,7 @@ export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<Omit<BoardGraphConfig
   partialOccThresh: 0.28,
   buriedCoverThresh: 0.22,
   maxCardOccludedSec: 25.0,
+  replacementClearSec: 3.0,
   maxHandOccludedSec: 5.0,
   emptyRemoveSec: 1.4,
   blinkMaxSec: 2.0,
@@ -111,6 +127,10 @@ export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<Omit<BoardGraphConfig
   decklistBoost: 0.05,
   decklistOfflistPenalty: 0.0,
   zonePriors: Object.freeze([]),
+  maxTotalPriorBoost: 0.08,
+  minRawSimForLock: 0.48,
+  includeBacks: false,
+  clearMatchSeenOnDiscontinuity: true,
   discontinuityForwardSec: DISCONTINUITY_FORWARD_SEC,
   recordHistory: false,
   maxRemovedTracks: 256,
@@ -120,13 +140,19 @@ export interface TrackSnapshot {
   readonly frameIndex: number;
   readonly tSec: number;
   readonly trackId: string;
+  readonly cls: number;
   readonly state: BoardTrackState;
+  readonly provenance: TrackProvenance;
   readonly box: readonly [number, number, number, number];
+  readonly quad: Quad | null;
   readonly occludedBy: readonly string[];
+  readonly occludedByTrackIds: readonly string[];
+  readonly occlusionReasons: readonly string[];
   readonly lockedCardId: string | null;
   readonly lockedName: string | null;
   readonly lockedIdentity: string | null;
   readonly lockConfidence: number;
+  readonly rawConfidence: number;
   readonly confirmed: boolean;
   readonly movingDebounced: boolean;
   readonly rawTopId: string | null;
@@ -159,16 +185,23 @@ export interface BoardTrackInspectorHint {
 /** Serialize one `TrackSnapshot` into the Python/TS-aligned JSON schema. */
 export function trackSnapshotToJson(s: TrackSnapshot): Record<string, unknown> {
   return {
+    schemaVersion: 1,
     frameIndex: s.frameIndex,
     tSec: Math.round(s.tSec * 10_000) / 10_000,
     trackId: s.trackId,
+    cls: s.cls,
     state: s.state,
+    provenance: s.provenance,
     box: s.box.map((v) => Math.round(v * 1000) / 1000),
+    quad: s.quad ? s.quad.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]) : null,
     occludedBy: [...s.occludedBy],
+    occludedByTrackIds: [...s.occludedByTrackIds],
+    occlusionReasons: [...s.occlusionReasons],
     lockedCardId: s.lockedCardId,
     lockedName: s.lockedName,
     lockedIdentity: s.lockedIdentity,
     lockConfidence: Math.round(s.lockConfidence * 10_000) / 10_000,
+    rawConfidence: Math.round(s.rawConfidence * 10_000) / 10_000,
     confirmed: s.confirmed,
     movingDebounced: s.movingDebounced,
     rawTopId: s.rawTopId,
@@ -205,6 +238,38 @@ export function boxCoverFrac(target: PixelBox, occluder: PixelBox): number {
 
 function boxCenter(b: PixelBox): readonly [number, number] {
   return [b[0] + 0.5 * b[2], b[1] + 0.5 * b[3]];
+}
+
+function coverFrac(
+  targetBox: PixelBox,
+  occluderBox: PixelBox,
+  targetQuad?: Quad | null,
+  occluderQuad?: Quad | null,
+): number {
+  if (targetQuad && occluderQuad) return quadCoverFrac(targetQuad, occluderQuad);
+  return boxCoverFrac(targetBox, occluderBox);
+}
+
+/** Minimum-cost gated assignment padded with per-row unmatched dummy columns at `maxCost`.
+ *  Matches Python `cardvision.infer.board_graph.solve_gated_assignment`. */
+export function solveGatedAssignment(
+  cost: readonly (readonly number[])[],
+  maxCost = MAX_ASSIGN_COST,
+): Array<[number, number]> {
+  const nRows = cost.length;
+  if (nRows === 0) return [];
+  const nCols = cost[0]!.length;
+  if (nCols === 0) return [];
+  const padded: number[][] = Array.from({ length: nRows }, (_, r) => {
+    const row = new Array<number>(nCols + nRows).fill(ASSIGN_INF);
+    for (let c = 0; c < nCols; c++) {
+      const v = cost[r]![c]!;
+      if (v < maxCost) row[c] = v;
+    }
+    row[nCols + r] = maxCost;
+    return row;
+  });
+  return solveAssignment(padded).filter(([r, c]) => c < nCols && cost[r]![c]! < maxCost);
 }
 
 /** Exact minimum-cost rectangular assignment (Kuhn-Munkres / Jonker-Volgenant potentials).
@@ -282,26 +347,48 @@ export function solveAssignment(cost: readonly (readonly number[])[]): Array<[nu
 interface LumaImage {
   readonly width: number;
   readonly height: number;
+  readonly srcWidth: number;
+  readonly srcHeight: number;
   readonly data: Float32Array;
 }
 
-function frameToLuma(frame: Frame): LumaImage {
-  const { width, height, data } = frame;
-  const out = new Float32Array(width * height);
-  for (let i = 0; i < out.length; i++) {
-    const p = i * 4;
-    out[i] = 0.299 * data[p]! + 0.587 * data[p + 1]! + 0.114 * data[p + 2]!;
+function frameToLuma(frame: Frame, reuse?: Float32Array | null): LumaImage {
+  const srcWidth = frame.width;
+  const srcHeight = frame.height;
+  const width = Math.min(srcWidth, LUMA_MAX_W);
+  const height = Math.min(srcHeight, LUMA_MAX_H);
+  const size = width * height;
+  const out = reuse && reuse.length >= size ? reuse : new Float32Array(size);
+  const { data } = frame;
+  for (let y = 0; y < height; y++) {
+    const sy = Math.floor((y * srcHeight) / height);
+    const srcRow = sy * srcWidth;
+    const dstRow = y * width;
+    for (let x = 0; x < width; x++) {
+      const sx = Math.floor((x * srcWidth) / width);
+      const p = (srcRow + sx) * 4;
+      out[dstRow + x] = 0.299 * data[p]! + 0.587 * data[p + 1]! + 0.114 * data[p + 2]!;
+    }
   }
-  return { width, height, data: out };
+  return { width, height, srcWidth, srcHeight, data: out };
+}
+
+function lumaBounds(box: PixelBox, luma: LumaImage): readonly [number, number, number, number] {
+  const sx = luma.width / Math.max(1, luma.srcWidth);
+  const sy = luma.height / Math.max(1, luma.srcHeight);
+  const x0 = Math.max(0, Math.min(luma.width, Math.round(box[0] * sx)));
+  const y0 = Math.max(0, Math.min(luma.height, Math.round(box[1] * sy)));
+  const x1 = Math.max(0, Math.min(luma.width, Math.round((box[0] + box[2]) * sx)));
+  const y1 = Math.max(0, Math.min(luma.height, Math.round((box[1] + box[3]) * sy)));
+  return [x0, y0, x1, y1];
 }
 
 function boxMotionLuma(box: PixelBox, prev: LumaImage | null, cur: LumaImage | null): number {
-  if (!prev || !cur || prev.width !== cur.width || prev.height !== cur.height) return 0;
-  const x0 = Math.max(0, Math.round(box[0]));
-  const y0 = Math.max(0, Math.round(box[1]));
-  const x1 = Math.min(cur.width, Math.round(box[0] + box[2]));
-  const y1 = Math.min(cur.height, Math.round(box[1] + box[3]));
-  if (x1 <= x0 + 2 || y1 <= y0 + 2) return 0;
+  if (!prev || !cur || prev.width !== cur.width || prev.height !== cur.height || cur.width <= 0 || cur.height <= 0) {
+    return 0;
+  }
+  const [x0, y0, x1, y1] = lumaBounds(box, cur);
+  if (x1 <= x0 || y1 <= y0) return 0;
   let sum = 0;
   let count = 0;
   for (let y = y0; y < y1; y++) {
@@ -315,14 +402,11 @@ function boxMotionLuma(box: PixelBox, prev: LumaImage | null, cur: LumaImage | n
 }
 
 function boxThumb8x8(box: PixelBox, luma: LumaImage | null): Float32Array | null {
-  if (!luma) return null;
-  const x0 = Math.max(0, Math.round(box[0]));
-  const y0 = Math.max(0, Math.round(box[1]));
-  const x1 = Math.min(luma.width, Math.round(box[0] + box[2]));
-  const y1 = Math.min(luma.height, Math.round(box[1] + box[3]));
+  if (!luma || luma.width <= 0 || luma.height <= 0) return null;
+  const [x0, y0, x1, y1] = lumaBounds(box, luma);
   const rw = x1 - x0;
   const rh = y1 - y0;
-  if (rw <= 3 || rh <= 3) return null;
+  if (rw <= 0 || rh <= 0) return null;
   const out = new Float32Array(64);
   for (let r = 0; r < 8; r++) {
     const sy = y0 + Math.min(rh - 1, Math.floor((r * rh) / 8));
@@ -392,9 +476,13 @@ interface InternalTrack {
   createdT: number;
   box: [number, number, number, number];
   settledBox: [number, number, number, number];
+  quad: Quad | null;
+  settledQuad: Quad | null;
   cls: number;
   state: BoardTrackState;
   occludedBy: string[];
+  occludedByTrackIds: string[];
+  occlusionReasons: string[];
   ageFrames: number;
   seenFrames: number;
   settledStreak: number;
@@ -407,6 +495,7 @@ interface InternalTrack {
   settledThumb: Float32Array | null;
   beliefWeight: Map<string, number>;
   beliefMaxSim: Map<string, number>;
+  beliefRawMaxSim: Map<string, number>;
   beliefBestMargin: Map<string, number>;
   beliefMeta: Map<string, { cardId: string; name: string | null }>;
   settledObsCount: number;
@@ -416,8 +505,11 @@ interface InternalTrack {
   lockConfidence: number;
   challengerIdentity: string | null;
   challengerStreak: number;
+  challengerSinceT: number | null;
+  flipEpoch: number;
   unstackedAbove: Set<string>;
   history: TrackSnapshot[];
+  historyEpochs: number[];
 }
 
 /** Build `BoardObservation` items from a `Pipeline.analyze(...)` `FrameAnalysis`. */
@@ -433,11 +525,13 @@ export function observationsFromAnalysis(
     let margin = 0;
     let rawAccepted = false;
     let usedSpatial = false;
+    let orientation: number | null = null;
     if (face) {
       top1Sim = face.similarity;
       margin = face.margin;
       rawAccepted = face.accepted;
       usedSpatial = face.geometric !== undefined;
+      orientation = face.look;
       if (face.topK && face.topK.length > 0) {
         for (const cand of face.topK) {
           cands.push({
@@ -456,11 +550,16 @@ export function observationsFromAnalysis(
         });
       }
     }
+    const quad = boxResult.quad ?? null;
+    const tiltDeg = quad ? quadTiltDeg(quad) : null;
     return {
       detIndex: idx,
       box: boxResult.box,
       detScore: boxResult.score,
       cls: boxResult.cls,
+      quad,
+      tiltDeg,
+      orientation,
       topCandidates: cands,
       top1Sim,
       margin,
@@ -492,18 +591,27 @@ export class BoardGraph {
   private frameIndex = 0;
   private lastT: number | null = null;
   private prevLuma: LumaImage | null = null;
+  private lumaBufs: [Float32Array, Float32Array] = [
+    new Float32Array(LUMA_MAX_W * LUMA_MAX_H),
+    new Float32Array(LUMA_MAX_W * LUMA_MAX_H),
+  ];
+  private lumaSlot = 0;
   private readonly matchSeen = new Set<string>();
   private decklistIdentities: ReadonlySet<string> = new Set();
   private decklistBoost: number;
   private decklistOfflistPenalty: number;
   private zonePriors: NormalizedZonePrior[];
   private readonly removedOrder: number[] = [];
-  private readonly frameAllBoxes = new Map<number, Array<{ box: PixelBox; label: string }>>();
+  private readonly frameAllBoxes = new Map<number, Array<{ box: PixelBox; quad: Quad | null; label: string }>>();
   private readonly frameTimes = new Map<number, number>();
   private readonly discontinuityFrames = new Set<number>();
 
   constructor(config: BoardGraphConfig = {}) {
-    this.config = Object.freeze({ ...DEFAULT_BOARD_GRAPH_CONFIG, ...config });
+    const merged = { ...DEFAULT_BOARD_GRAPH_CONFIG, ...config };
+    if (merged.maxRemovedTracks < 0) {
+      throw new RangeError(`maxRemovedTracks must be >= 0, got ${merged.maxRemovedTracks}`);
+    }
+    this.config = Object.freeze(merged);
     this.decklistIdentities = this.config.decklistIdentities
       ? this.config.decklistIdentities instanceof Set
         ? this.config.decklistIdentities
@@ -529,6 +637,11 @@ export class BoardGraph {
     this.zonePriors = normalizeZonePriors(priors);
   }
 
+  /** Clear accumulated match-seen prior identities without dropping active tracks. */
+  resetMatchMemory(): void {
+    this.matchSeen.clear();
+  }
+
   reset(): void {
     this.tracks.clear();
     this.nextId = 1;
@@ -546,6 +659,8 @@ export class BoardGraph {
     if (tr.state === "REMOVED") return;
     tr.state = "REMOVED";
     tr.occludedBy = [];
+    tr.occludedByTrackIds = [];
+    tr.occlusionReasons = [];
     if (!this.config.recordHistory) {
       this.removedOrder.push(tr.numId);
       while (this.removedOrder.length > this.config.maxRemovedTracks) {
@@ -558,8 +673,13 @@ export class BoardGraph {
   private applyMatchPrior(
     ro: ResolvedObs,
     frameSize: readonly [number, number] | null,
-  ): { cands: BoardCandidate[]; top1Sim: number; margin: number } {
-    if (ro.topCandidates.length === 0) return { cands: [], top1Sim: 0, margin: 0 };
+  ): { cands: BoardCandidate[]; top1Sim: number; margin: number; rawTop1Sim: number } {
+    if (ro.topCandidates.length === 0) return { cands: [], top1Sim: 0, margin: 0, rawTop1Sim: 0 };
+    const rawByIdent = new Map<string, number>();
+    for (const c of ro.topCandidates) {
+      const prev = rawByIdent.get(c.identity);
+      if (prev === undefined || c.similarity > prev) rawByIdent.set(c.identity, c.similarity);
+    }
     const ambiguous = ro.overlapFrac >= 0.15 || ro.glareFrac >= 0.12 || ro.margin < 0.06;
     const memBoost = ambiguous && this.matchSeen.size > 0 ? this.config.matchMemoryBoost : 0;
     const hasDeck =
@@ -576,8 +696,10 @@ export class BoardGraph {
       }
     }
     if (memBoost <= 0 && !hasDeck && activeZones.length === 0) {
-      return { cands: [...ro.topCandidates], top1Sim: ro.top1Sim, margin: ro.margin };
+      const rawTop1Sim = rawByIdent.get(ro.topCandidates[0]!.identity) ?? ro.top1Sim;
+      return { cands: [...ro.topCandidates], top1Sim: ro.top1Sim, margin: ro.margin, rawTop1Sim };
     }
+    const maxBoost = Math.max(0, this.config.maxTotalPriorBoost);
     const adj = ro.topCandidates
       .map((c) => {
         let delta = 0;
@@ -588,6 +710,7 @@ export class BoardGraph {
         for (const zp of activeZones) {
           delta += zp.identities.has(c.identity) ? zp.boost : -zp.offlistPenalty;
         }
+        if (delta > maxBoost) delta = maxBoost;
         return { ...c, similarity: c.similarity + delta };
       })
       .sort((a, b) => b.similarity - a.similarity || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
@@ -599,37 +722,48 @@ export class BoardGraph {
         break;
       }
     }
-    return { cands: adj, top1Sim: top1.similarity, margin: top1.similarity - rival };
+    const rawTop1Sim = rawByIdent.get(top1.identity) ?? ro.top1Sim;
+    return { cands: adj, top1Sim: top1.similarity, margin: top1.similarity - rival, rawTop1Sim };
   }
 
   private updateBelief(
     tr: InternalTrack,
     ro: ResolvedObs,
+    tSec: number,
     frameSize: readonly [number, number] | null,
     newlySeen?: Set<string>,
   ): void {
     if (tr.cls !== 0 || ro.topCandidates.length === 0) return;
-    const { cands, top1Sim, margin } = this.applyMatchPrior(ro, frameSize);
+    const { cands, top1Sim, margin, rawTop1Sim } = this.applyMatchPrior(ro, frameSize);
     const top1 = cands[0]!;
 
     if (tr.lockedIdentity !== null && top1.identity !== tr.lockedIdentity) {
       const emb = ro.obs.embedding;
       const appCos = emb && tr.appearanceEma ? dotVec(tr.appearanceEma, emb) : 0;
-      const strongNew =
+      const strongVisual =
         ro.qualityScore >= 0.55 &&
         ro.overlapFrac < 0.18 &&
         top1Sim >= this.config.tauSingle &&
         margin >= this.config.deltaSingle &&
-        (!emb || !tr.appearanceEma || appCos < 0.62);
-      if (strongNew) {
+        rawTop1Sim >= this.config.minRawSimForLock;
+      const appDissimilar = !emb || !tr.appearanceEma || appCos < 0.62;
+      if (strongVisual) {
         if (tr.challengerIdentity === top1.identity) tr.challengerStreak += 1;
         else {
           tr.challengerIdentity = top1.identity;
           tr.challengerStreak = 1;
+          tr.challengerSinceT = tSec;
         }
-        if (tr.challengerStreak >= 3) {
+        const allowBreak =
+          (appDissimilar && tr.challengerStreak >= 3) ||
+          (!appDissimilar &&
+            tr.challengerStreak >= 3 &&
+            tr.challengerSinceT !== null &&
+            tSec - tr.challengerSinceT >= 0.4 - 1e-6);
+        if (allowBreak) {
           tr.beliefWeight.clear();
           tr.beliefMaxSim.clear();
+          tr.beliefRawMaxSim.clear();
           tr.beliefBestMargin.clear();
           tr.settledObsCount = 0;
           tr.lockedIdentity = top1.identity;
@@ -639,30 +773,46 @@ export class BoardGraph {
           if (emb) tr.appearanceEma = toFloat32Copy(emb);
           tr.challengerIdentity = null;
           tr.challengerStreak = 0;
+          tr.challengerSinceT = null;
           (newlySeen ?? this.matchSeen).add(top1.identity);
           return;
         }
       } else {
         tr.challengerStreak = Math.max(0, tr.challengerStreak - 1);
+        if (tr.challengerStreak === 0) {
+          tr.challengerIdentity = null;
+          tr.challengerSinceT = null;
+        }
       }
       return;
     } else {
       tr.challengerIdentity = null;
       tr.challengerStreak = 0;
+      tr.challengerSinceT = null;
     }
 
     const w = Math.max(0.05, ro.qualityScore) * (1 + 4 * Math.max(0, margin));
     tr.settledObsCount += 1;
     tr.beliefWeight.set(top1.identity, (tr.beliefWeight.get(top1.identity) ?? 0) + w * Math.max(0.1, top1Sim));
     tr.beliefMaxSim.set(top1.identity, Math.max(tr.beliefMaxSim.get(top1.identity) ?? 0, top1Sim));
+    tr.beliefRawMaxSim.set(top1.identity, Math.max(tr.beliefRawMaxSim.get(top1.identity) ?? 0, rawTop1Sim));
     tr.beliefBestMargin.set(top1.identity, Math.max(tr.beliefBestMargin.get(top1.identity) ?? 0, margin));
     tr.beliefMeta.set(top1.identity, { cardId: top1.cardId, name: top1.name });
 
+    const rawLookup = new Map<string, number>();
+    for (const c of ro.topCandidates) {
+      const prev = rawLookup.get(c.identity);
+      if (prev === undefined || c.similarity > prev) rawLookup.set(c.identity, c.similarity);
+    }
     for (let i = 1; i < Math.min(4, cands.length); i++) {
       const c = cands[i]!;
       if (c.identity !== top1.identity && top1Sim - c.similarity < 0.04) {
         tr.beliefWeight.set(c.identity, (tr.beliefWeight.get(c.identity) ?? 0) + 0.35 * w * Math.max(0.1, c.similarity));
         tr.beliefMaxSim.set(c.identity, Math.max(tr.beliefMaxSim.get(c.identity) ?? 0, c.similarity));
+        tr.beliefRawMaxSim.set(
+          c.identity,
+          Math.max(tr.beliefRawMaxSim.get(c.identity) ?? 0, rawLookup.get(c.identity) ?? c.similarity),
+        );
         if (!tr.beliefMeta.has(c.identity)) tr.beliefMeta.set(c.identity, { cardId: c.cardId, name: c.name });
       }
     }
@@ -692,15 +842,21 @@ export class BoardGraph {
     for (const [, val] of ranked) totW += val;
     const share = bestW / Math.max(1e-6, totW);
     const bestSim = tr.beliefMaxSim.get(bestId) ?? 0;
+    const bestRawSim = tr.beliefRawMaxSim.get(bestId) ?? 0;
     const bestM = tr.beliefBestMargin.get(bestId) ?? 0;
 
     const singleLock =
-      ro.qualityScore >= 0.55 && top1.identity === bestId && top1Sim >= this.config.tauSingle && margin >= this.config.deltaSingle;
+      ro.qualityScore >= 0.55 &&
+      top1.identity === bestId &&
+      top1Sim >= this.config.tauSingle &&
+      margin >= this.config.deltaSingle &&
+      rawTop1Sim >= this.config.minRawSimForLock;
     const consensusLock =
       tr.settledObsCount >= this.config.minConsensusObs &&
       share >= 0.62 &&
       bestW >= 1.5 * Math.max(1e-6, secondW) &&
       bestSim >= this.config.tauConsensus &&
+      bestRawSim >= this.config.minRawSimForLock &&
       bestM >= this.config.deltaConsensus;
 
     if (singleLock || consensusLock) {
@@ -715,7 +871,7 @@ export class BoardGraph {
 
   private resolveObservations(
     observations: readonly BoardObservation[],
-    handBoxes: readonly PixelBox[],
+    handRegions: readonly { box: PixelBox; quad: Quad | null }[],
     prevLuma: LumaImage | null,
     curLuma: LumaImage | null,
   ): ResolvedObs[] {
@@ -727,16 +883,17 @@ export class BoardGraph {
         const list: number[] = [];
         for (let j = 0; j < observations.length; j++) {
           if (i === j) continue;
-          const cov = boxCoverFrac(obs.box, observations[j]!.box);
-          if (cov > 0.08) list.push(observations[j]!.detIndex);
+          const other = observations[j]!;
+          const cov = coverFrac(obs.box, other.box, obs.quad, other.quad);
+          if (cov > 0.08) list.push(other.detIndex);
           if (cov > maxCov) maxCov = cov;
         }
         if (ovFrac === undefined) ovFrac = maxCov;
         if (ovIndices === undefined) ovIndices = list;
       }
       let handCov = 0;
-      for (const hb of handBoxes) {
-        const c = boxCoverFrac(obs.box, hb);
+      for (const hr of handRegions) {
+        const c = coverFrac(obs.box, hr.box, obs.quad, hr.quad);
         if (c > handCov) handCov = c;
       }
       const glareFrac = obs.glareFrac ?? 0;
@@ -775,27 +932,32 @@ export class BoardGraph {
   ): BoardStepResult {
     const fIdx = this.frameIndex;
     this.frameIndex += 1;
-    const curLuma = frame ? frameToLuma(frame) : null;
+    let curLuma: LumaImage | null = null;
+    if (frame) {
+      this.lumaSlot = 1 - this.lumaSlot;
+      curLuma = frameToLuma(frame, this.lumaBufs[this.lumaSlot]);
+    }
     const frameSize: readonly [number, number] | null =
-      opts?.frameSize ?? (curLuma ? [curLuma.width, curLuma.height] : null);
+      opts?.frameSize ?? (curLuma ? [curLuma.srcWidth, curLuma.srcHeight] : null);
     const discontinuity = this.lastT !== null && isDiscontinuity(this.lastT, tSec, this.config.discontinuityForwardSec);
     if (discontinuity) {
       for (const tr of this.tracks.values()) {
         if (tr.state !== "REMOVED") this.markRemoved(tr);
       }
       this.prevLuma = null;
+      if (this.config.clearMatchSeenOnDiscontinuity) this.matchSeen.clear();
       if (this.config.recordHistory) this.discontinuityFrames.add(fIdx);
     }
 
     const prevLuma = this.prevLuma;
     const cardObs: BoardObservation[] = [];
-    const allHands: PixelBox[] = [];
+    const allHands: Array<{ box: PixelBox; quad: Quad | null }> = [];
     for (const o of observations) {
-      if ((o.cls ?? 0) === DETECTOR_HAND_CLASS) allHands.push(o.box);
+      if ((o.cls ?? 0) === DETECTOR_HAND_CLASS) allHands.push({ box: o.box, quad: o.quad ?? null });
       else cardObs.push(o);
     }
     if (opts?.handBoxes) {
-      for (const hb of opts.handBoxes) allHands.push(hb);
+      for (const hb of opts.handBoxes) allHands.push({ box: hb, quad: null });
     }
     const resolved = this.resolveObservations(cardObs, allHands, prevLuma, curLuma);
     const activeIds = [...this.tracks.values()]
@@ -807,7 +969,7 @@ export class BoardGraph {
     const detToTid = new Map<number, number>();
     const frameNewlySeen = new Set<string>();
 
-    // 1. Exact Kuhn-Munkres association with Z-Stack Appearance Gate + Z-Unstack Identity Bonus
+    // 1. Exact Kuhn-Munkres association with dummy unmatched columns + Z-Stack Gate + Z-Unstack Bonus
     if (activeIds.length > 0 && resolved.length > 0) {
       const cost: number[][] = Array.from({ length: activeIds.length }, () => new Array<number>(resolved.length).fill(ASSIGN_INF));
       for (let ti = 0; ti < activeIds.length; ti++) {
@@ -821,7 +983,7 @@ export class BoardGraph {
           if (tr.cls !== ro.cls && bestIou < 0.65) continue;
           const [ocx, ocy] = boxCenter(obs.box);
           const distNorm = Math.hypot(ocx - tcx, ocy - tcy) / tScale;
-          const maxDist = tr.state === "MOVING" || tr.state === "OCCLUDED_BY" ? 1.6 : 1.15;
+          const maxDist = tr.state === "MOVING" || tr.state === "OCCLUDED_BY" || tr.state === "MISSING" ? 1.6 : 1.15;
           if (bestIou < 0.08 && distNorm > maxDist) continue;
 
           const obsTopIdent = ro.topCandidates[0]?.identity ?? null;
@@ -845,18 +1007,16 @@ export class BoardGraph {
             appBonus = 0.45 * Math.max(0, dotVec(tr.appearanceEma, obs.embedding));
           }
           let unstackBonus = 0;
-          if (tr.state === "OCCLUDED_BY" && tr.lockedIdentity !== null && obsTopIdent === tr.lockedIdentity) {
+          if ((tr.state === "OCCLUDED_BY" || tr.state === "MISSING") && tr.lockedIdentity !== null && obsTopIdent === tr.lockedIdentity) {
             if (bestIou >= 0.15 || distNorm <= 0.75) unstackBonus = 0.25;
           }
           cost[ti]![oi] = 1 - bestIou + 0.35 * distNorm - appBonus - unstackBonus;
         }
       }
 
-      for (const [ti, oi] of solveAssignment(cost)) {
-        if (cost[ti]![oi]! < 1.15) {
-          matchedOids.add(oi);
-          detToTid.set(resolved[oi]!.obs.detIndex, activeIds[ti]!);
-        }
+      for (const [ti, oi] of solveGatedAssignment(cost, MAX_ASSIGN_COST)) {
+        matchedOids.add(oi);
+        detToTid.set(resolved[oi]!.obs.detIndex, activeIds[ti]!);
       }
     }
 
@@ -873,9 +1033,13 @@ export class BoardGraph {
         createdT: tSec,
         box: [obs.box[0], obs.box[1], obs.box[2], obs.box[3]],
         settledBox: [obs.box[0], obs.box[1], obs.box[2], obs.box[3]],
+        quad: obs.quad ?? null,
+        settledQuad: obs.quad ?? null,
         cls: ro.cls,
         state: "TENTATIVE",
         occludedBy: [],
+        occludedByTrackIds: [],
+        occlusionReasons: [],
         ageFrames: 1,
         seenFrames: 1,
         settledStreak: 0,
@@ -888,6 +1052,7 @@ export class BoardGraph {
         settledThumb: null,
         beliefWeight: new Map(),
         beliefMaxSim: new Map(),
+        beliefRawMaxSim: new Map(),
         beliefBestMargin: new Map(),
         beliefMeta: new Map(),
         settledObsCount: 0,
@@ -897,8 +1062,11 @@ export class BoardGraph {
         lockConfidence: 0,
         challengerIdentity: null,
         challengerStreak: 0,
+        challengerSinceT: null,
+        flipEpoch: 0,
         unstackedAbove: new Set(),
         history: [],
+        historyEpochs: [],
       };
       this.tracks.set(numId, tr);
       detToTid.set(obs.detIndex, numId);
@@ -909,11 +1077,13 @@ export class BoardGraph {
       ) {
         tr.settledStreak = 1;
         tr.settledThumb = boxThumb8x8(obs.box, curLuma);
-        this.updateBelief(tr, ro, frameSize, frameNewlySeen);
-        if (fIdx === 0 || tr.lockedIdentity !== null) tr.state = "VISIBLE";
+        this.updateBelief(tr, ro, tSec, frameSize, frameNewlySeen);
+        if (fIdx === 0 || tr.lockedIdentity !== null || tr.cls !== 0) tr.state = "VISIBLE";
       } else if (ro.handCoverFrac >= this.config.handCoverThresh) {
         tr.state = "OCCLUDED_BY";
         tr.occludedBy = ["HAND"];
+        tr.occludedByTrackIds = [];
+        tr.occlusionReasons = ["HAND"];
       }
     }
 
@@ -948,6 +1118,7 @@ export class BoardGraph {
       const ro = tidToRo.get(tid);
       if (!ro) continue;
       const obs = ro.obs;
+      const prevSeenT = tr.lastSeenT;
       tr.ageFrames += 1;
       tr.seenFrames += 1;
       tr.missFrames = 0;
@@ -955,11 +1126,38 @@ export class BoardGraph {
       tr.lastSeenFrame = fIdx;
       tr.lastSeenT = tSec;
       tr.occludedSinceT = null;
+      tr.quad = obs.quad ?? null;
+
+      // Handle in-place face <-> back flip cleanly: reset face identity & belief.
+      if (tr.cls !== ro.cls) {
+        tr.cls = ro.cls;
+        tr.flipEpoch += 1;
+        tr.lockedIdentity = null;
+        tr.lockedCardId = null;
+        tr.lockedName = null;
+        tr.lockConfidence = 0;
+        tr.beliefWeight.clear();
+        tr.beliefMaxSim.clear();
+        tr.beliefRawMaxSim.clear();
+        tr.beliefBestMargin.clear();
+        tr.beliefMeta.clear();
+        tr.settledObsCount = 0;
+        tr.appearanceEma = null;
+        tr.challengerIdentity = null;
+        tr.challengerStreak = 0;
+        tr.challengerSinceT = null;
+        tr.state = "TENTATIVE";
+        tr.settledStreak = 0;
+        tr.occludedBy = [];
+        tr.occludedByTrackIds = [];
+        tr.occlusionReasons = [];
+      }
 
       const [tcx, tcy] = boxCenter(tr.box);
       const [ocx, ocy] = boxCenter(obs.box);
       const shortS = Math.max(20, Math.min(tr.box[2], tr.box[3]));
-      const velFrac = Math.hypot(ocx - tcx, ocy - tcy) / shortS;
+      const dtSec = Math.max(0.05, Math.min(2.0, tSec - prevSeenT));
+      const velFrac = Math.hypot(ocx - tcx, ocy - tcy) / shortS / (dtSec / REF_STEP_DT_SEC);
       const arPrev = tr.box[2] / Math.max(1, tr.box[3]);
       const arNow = obs.box[2] / Math.max(1, obs.box[3]);
       const aspectFlip = (arPrev < 0.92 && arNow > 1.08) || (arPrev > 1.08 && arNow < 0.92);
@@ -984,33 +1182,50 @@ export class BoardGraph {
       if (isMoving) {
         tr.state = "MOVING";
         tr.settledStreak = 0;
-        tr.occludedBy = isHandCovered ? ["HAND"] : ro.motionScore >= this.config.motionHandThresh ? ["HAND/MOTION"] : [];
+        tr.occludedByTrackIds = [];
+        if (isHandCovered) {
+          tr.occludedBy = ["HAND"];
+          tr.occlusionReasons = ["HAND"];
+        } else if (ro.motionScore >= this.config.motionHandThresh) {
+          tr.occludedBy = ["HAND/MOTION"];
+          tr.occlusionReasons = ["MOTION"];
+        } else {
+          tr.occludedBy = [];
+          tr.occlusionReasons = [];
+        }
       } else if (isHandCovered) {
         tr.state = "OCCLUDED_BY";
         tr.occludedBy = ["HAND"];
+        tr.occludedByTrackIds = [];
+        tr.occlusionReasons = ["HAND"];
         tr.settledStreak = 0;
-        if (tr.lockedIdentity === null && ro.usedSpatialEscalation) this.updateBelief(tr, ro, frameSize, frameNewlySeen);
+        if (tr.lockedIdentity === null && ro.usedSpatialEscalation) this.updateBelief(tr, ro, tSec, frameSize, frameNewlySeen);
       } else if (isHeavyOverlap) {
         tr.state = "OCCLUDED_BY";
         tr.occludedBy = occNeighbors.length > 0 ? occNeighbors : ["NEIGHBOR"];
+        tr.occludedByTrackIds = [...occNeighbors];
+        tr.occlusionReasons = occNeighbors.length > 0 ? ["CARD"] : ["NEIGHBOR"];
         tr.settledStreak = 0;
-        if (tr.lockedIdentity === null && ro.usedSpatialEscalation) this.updateBelief(tr, ro, frameSize, frameNewlySeen);
+        if (tr.lockedIdentity === null && ro.usedSpatialEscalation) this.updateBelief(tr, ro, tSec, frameSize, frameNewlySeen);
       } else {
         tr.settledStreak += 1;
         tr.occludedBy = [];
+        tr.occludedByTrackIds = [];
+        tr.occlusionReasons = [];
         if (tr.settledStreak >= this.config.settleFramesNeeded || tr.state === "VISIBLE") {
           tr.state = "VISIBLE";
           tr.settledBox = [tr.box[0], tr.box[1], tr.box[2], tr.box[3]];
+          tr.settledQuad = tr.quad;
           tr.settledThumb = boxThumb8x8(tr.box, curLuma);
-          this.updateBelief(tr, ro, frameSize, frameNewlySeen);
+          this.updateBelief(tr, ro, tSec, frameSize, frameNewlySeen);
         } else if (tr.state === "TENTATIVE") {
-          this.updateBelief(tr, ro, frameSize, frameNewlySeen);
-          if (tr.lockedIdentity !== null) tr.state = "VISIBLE";
+          this.updateBelief(tr, ro, tSec, frameSize, frameNewlySeen);
+          if (tr.lockedIdentity !== null || tr.cls !== 0) tr.state = "VISIBLE";
         }
       }
     }
 
-    // 4. Handle unmatched active tracks
+    // 4. Handle unmatched active tracks: OCCLUDED_BY(card/hand) vs MISSING(motion/blink/pending) vs REMOVED
     for (const tid of activeIds) {
       if (tidToRo.has(tid)) continue;
       const tr = this.tracks.get(tid)!;
@@ -1022,16 +1237,34 @@ export class BoardGraph {
       }
 
       const coveringCards: string[] = [];
+      const coveringTrackIds: string[] = [];
+      let directlyReplaced = false;
       for (const ro of resolved) {
-        if (boxCoverFrac(tr.settledBox, ro.obs.box) >= this.config.buriedCoverThresh) {
+        const cov = coverFrac(tr.settledBox, ro.obs.box, tr.settledQuad, ro.obs.quad);
+        if (cov >= this.config.buriedCoverThresh) {
           const ntid = detToTid.get(ro.obs.detIndex);
           const lbl = ntid !== undefined ? `T${ntid}` : "CARD";
           if (tr.unstackedAbove.has(lbl)) continue;
           coveringCards.push(lbl);
+          if (ntid !== undefined) {
+            coveringTrackIds.push(lbl);
+            const otherTr = this.tracks.get(ntid);
+            if (
+              cov >= 0.65 &&
+              otherTr !== undefined &&
+              tr.lockedIdentity !== null &&
+              otherTr.lockedIdentity !== null &&
+              otherTr.lockedIdentity !== tr.lockedIdentity
+            ) {
+              directlyReplaced = true;
+            }
+          }
         }
       }
 
-      const coveringHand = allHands.some((hb) => boxCoverFrac(tr.settledBox, hb) >= this.config.handCoverThresh);
+      const coveringHand = allHands.some(
+        (hr) => coverFrac(tr.settledBox, hr.box, tr.settledQuad, hr.quad) >= this.config.handCoverThresh,
+      );
 
       const localMotion = boxMotionLuma(tr.settledBox, prevLuma, curLuma);
       const thumbNow = boxThumb8x8(tr.settledBox, curLuma);
@@ -1045,9 +1278,14 @@ export class BoardGraph {
 
       if (coveringCards.length > 0) {
         if (tr.occludedSinceT === null) tr.occludedSinceT = tSec;
-        if (tSec - tr.occludedSinceT <= this.config.maxCardOccludedSec) {
+        const maxOccSec = directlyReplaced
+          ? Math.min(this.config.maxCardOccludedSec, this.config.replacementClearSec)
+          : this.config.maxCardOccludedSec;
+        if (tSec - tr.occludedSinceT <= maxOccSec) {
           tr.state = "OCCLUDED_BY";
           tr.occludedBy = coveringCards;
+          tr.occludedByTrackIds = coveringTrackIds;
+          tr.occlusionReasons = ["CARD"];
           tr.emptySinceT = null;
         } else {
           this.markRemoved(tr);
@@ -1057,6 +1295,8 @@ export class BoardGraph {
         if (tSec - tr.occludedSinceT <= this.config.maxHandOccludedSec) {
           tr.state = "OCCLUDED_BY";
           tr.occludedBy = ["HAND"];
+          tr.occludedByTrackIds = [];
+          tr.occlusionReasons = ["HAND"];
           tr.emptySinceT = null;
         } else {
           this.markRemoved(tr);
@@ -1064,16 +1304,20 @@ export class BoardGraph {
       } else if (localMotion >= this.config.motionHandThresh * 0.75) {
         if (tr.occludedSinceT === null) tr.occludedSinceT = tSec;
         if (tSec - tr.occludedSinceT <= this.config.maxHandOccludedSec) {
-          tr.state = "OCCLUDED_BY";
+          tr.state = "MISSING";
           tr.occludedBy = ["HAND/MOTION"];
+          tr.occludedByTrackIds = [];
+          tr.occlusionReasons = ["MOTION"];
           tr.emptySinceT = null;
         } else {
           this.markRemoved(tr);
         }
       } else if (thumbNow && tr.settledThumb && patchDiff < this.config.patchStillThresh && missSec <= this.config.blinkMaxSec) {
         if (tr.occludedSinceT === null) tr.occludedSinceT = tSec;
-        tr.state = "OCCLUDED_BY";
+        tr.state = "MISSING";
         tr.occludedBy = ["DET_BLINK/GLARE"];
+        tr.occludedByTrackIds = [];
+        tr.occlusionReasons = ["DET_BLINK"];
         tr.emptySinceT = null;
       } else {
         if (tr.emptySinceT === null) tr.emptySinceT = tSec;
@@ -1081,8 +1325,10 @@ export class BoardGraph {
           this.markRemoved(tr);
         } else {
           if (tr.occludedSinceT === null) tr.occludedSinceT = tSec;
-          tr.state = "OCCLUDED_BY";
+          tr.state = "MISSING";
           tr.occludedBy = ["PENDING_CLEAR"];
+          tr.occludedByTrackIds = [];
+          tr.occlusionReasons = ["PENDING_CLEAR"];
         }
       }
     }
@@ -1090,26 +1336,32 @@ export class BoardGraph {
     // 5. Z-Unstack Cycle Resolver
     this.resolveOcclusionCycles(tidToRo);
 
-    // 6. Emit per-frame snapshots for active face tracks
+    // 6. Emit per-frame snapshots for active tracks (face-only unless includeBacks=true)
     const snaps: TrackSnapshot[] = [];
     const byDet = new Map<number, TrackSnapshot>();
     const sortedTids = [...this.tracks.keys()].sort((a, b) => a - b);
     for (const tid of sortedTids) {
       const tr = this.tracks.get(tid)!;
-      if (tr.state === "REMOVED" || tr.cls !== 0) continue;
+      if (tr.state === "REMOVED" || (!this.config.includeBacks && tr.cls !== 0)) continue;
       const ro = tidToRo.get(tid);
       const obs = ro?.obs ?? null;
       const snap: TrackSnapshot = {
         frameIndex: fIdx,
         tSec,
         trackId: tr.trackId,
+        cls: tr.cls,
         state: tr.state,
+        provenance: obs ? "observed" : "carried",
         box: obs ? [tr.box[0], tr.box[1], tr.box[2], tr.box[3]] : [tr.settledBox[0], tr.settledBox[1], tr.settledBox[2], tr.settledBox[3]],
+        quad: obs ? tr.quad : tr.settledQuad,
         occludedBy: [...tr.occludedBy],
+        occludedByTrackIds: [...tr.occludedByTrackIds],
+        occlusionReasons: [...tr.occlusionReasons],
         lockedCardId: tr.lockedCardId,
         lockedName: tr.lockedName,
         lockedIdentity: tr.lockedIdentity,
         lockConfidence: tr.lockConfidence,
+        rawConfidence: ro ? ro.top1Sim : 0,
         confirmed: tr.lockedIdentity !== null,
         movingDebounced: tr.state === "MOVING",
         rawTopId: ro && ro.topCandidates.length > 0 ? ro.topCandidates[0]!.cardId : null,
@@ -1121,7 +1373,10 @@ export class BoardGraph {
         propagatedBackward: false,
         detIndex: obs ? obs.detIndex : null,
       };
-      if (this.config.recordHistory) tr.history.push(snap);
+      if (this.config.recordHistory) {
+        tr.history.push(snap);
+        tr.historyEpochs.push(tr.flipEpoch);
+      }
       snaps.push(snap);
       if (obs) byDet.set(obs.detIndex, snap);
     }
@@ -1132,7 +1387,7 @@ export class BoardGraph {
         fIdx,
         resolved.map((ro) => {
           const tid = detToTid.get(ro.obs.detIndex);
-          return { box: ro.obs.box, label: tid !== undefined ? `T${tid}` : "CARD" };
+          return { box: ro.obs.box, quad: ro.obs.quad ?? null, label: tid !== undefined ? `T${tid}` : "CARD" };
         }),
       );
     }
@@ -1166,6 +1421,7 @@ export class BoardGraph {
         cleaned.push(ref);
       }
       tr.occludedBy = cleaned;
+      tr.occludedByTrackIds = cleaned.filter((r) => r.startsWith("T"));
     }
   }
 
@@ -1185,13 +1441,31 @@ export class BoardGraph {
     };
 
     for (const tr of this.tracks.values()) {
-      if (tr.cls !== 0 || tr.history.length === 0) continue;
-      const histCopy: TrackSnapshot[] = tr.history.map((s) => ({ ...s, box: [...s.box] as [number, number, number, number], occludedBy: [...s.occludedBy] }));
+      if ((!this.config.includeBacks && tr.cls !== 0) || tr.history.length === 0) continue;
+      const histCopy: TrackSnapshot[] = tr.history.map((s) => ({
+        ...s,
+        box: [...s.box] as [number, number, number, number],
+        occludedBy: [...s.occludedBy],
+        occludedByTrackIds: [...s.occludedByTrackIds],
+        occlusionReasons: [...s.occlusionReasons],
+      }));
       let futureLock: { cardId: string; name: string | null; identity: string; confidence: number } | null = null;
+      let futureEpoch: number | null = null;
       for (let i = histCopy.length - 1; i >= 0; i--) {
         const s = histCopy[i]!;
+        const ep = tr.historyEpochs[i] ?? 0;
+        if (s.cls !== 0) {
+          futureLock = null;
+          futureEpoch = null;
+          continue;
+        }
+        if (futureEpoch !== null && ep !== futureEpoch) {
+          futureLock = null;
+          futureEpoch = null;
+        }
         if (s.lockedIdentity !== null && s.lockedCardId !== null) {
           futureLock = { cardId: s.lockedCardId, name: s.lockedName, identity: s.lockedIdentity, confidence: s.lockConfidence };
+          futureEpoch = ep;
         } else if (futureLock !== null) {
           histCopy[i] = {
             ...s,
@@ -1201,14 +1475,17 @@ export class BoardGraph {
             lockConfidence: futureLock.confidence,
             confirmed: true,
             propagatedBackward: true,
+            provenance: "backfilled",
           };
         }
       }
       for (const s of histCopy) pushFrame(s.frameIndex, s);
 
       const first = histCopy[0]!;
-      if (first.lockedIdentity !== null && first.frameIndex > 0) {
+      const firstEpoch = tr.historyEpochs[0] ?? 0;
+      if (firstEpoch === 0 && first.cls === 0 && first.lockedIdentity !== null && first.frameIndex > 0) {
         const anchorBox = first.box;
+        const anchorQuad = first.quad;
         for (let pf = first.frameIndex - 1; pf >= 0; pf--) {
           if (this.discontinuityFrames.has(pf + 1)) break;
           const allBoxes = this.frameAllBoxes.get(pf);
@@ -1216,21 +1493,27 @@ export class BoardGraph {
           const tPf = this.frameTimes.get(pf)!;
           if (first.tSec - tPf > this.config.maxCardOccludedSec) break;
           const covers = allBoxes
-            .filter((b) => b.label !== tr.trackId && boxCoverFrac(anchorBox, b.box) >= this.config.buriedCoverThresh)
+            .filter((b) => b.label !== tr.trackId && coverFrac(anchorBox, b.box, anchorQuad, b.quad) >= this.config.buriedCoverThresh)
             .map((b) => b.label);
           if (covers.length === 0) break;
           pushFrame(pf, {
             frameIndex: pf,
             tSec: tPf,
             trackId: tr.trackId,
+            cls: 0,
             state: "OCCLUDED_BY",
+            provenance: "backfilled",
             box: anchorBox,
+            quad: anchorQuad,
             occludedBy: covers,
+            occludedByTrackIds: covers.filter((c) => c.startsWith("T")),
+            occlusionReasons: ["CARD"],
             lockedCardId: first.lockedCardId,
             lockedName: first.lockedName,
             lockedIdentity: first.lockedIdentity,
             lockConfidence: first.lockConfidence,
-            confirmed: true,
+            rawConfidence: 0,
+            confirmed: false,
             movingDebounced: false,
             rawTopId: null,
             rawTopName: null,

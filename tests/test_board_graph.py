@@ -20,6 +20,7 @@ from cardvision.infer.board_graph import (
     BoardObservation,
     ZonePrior,
     solve_assignment,
+    solve_gated_assignment,
 )
 from test_infer_cli import release, run, setup  # noqa: F401
 
@@ -65,6 +66,9 @@ def test_solve_assignment_rectangular_and_transposed() -> None:
     assert solve_assignment([[4.0, 1.0, 3.0], [2.0, 0.0, 5.0]]) == [(0, 1), (1, 0)]
     assert solve_assignment([[10.0, 2.0], [1.0, 10.0], [9.0, 9.0]]) == [(0, 1), (1, 0)]
     assert solve_assignment([]) == []
+    # G4 regression: dummy unmatched columns prevent infeasible/high-cost rows from stealing or dropping feasible matches
+    assert solve_gated_assignment([[0.0, 0.8], [0.8, 1.2]], max_cost=1.15) == [(0, 0)]
+    assert solve_gated_assignment([[0.0, 1.379], [1.379, 1e6]], max_cost=1.15) == [(0, 0)]
 
 
 def test_board_graph_lock_moving_zstack_burial_and_unstack_recovery() -> None:
@@ -125,9 +129,16 @@ def test_board_graph_discontinuity_bounded_memory_and_bidirectional_vod() -> Non
     vod.step(0.6, [_make_obs(0, box, card_id="UNDER", name="Under", sim=0.83, margin=0.21, accepted=True, axis=4)])
     bidir = vod.consolidate_bidirectional()
     f0_under = next(s for s in bidir[0] if s.locked_card_id == "UNDER")
-    assert f0_under.state == "OCCLUDED_BY" and f0_under.occluded_by == ("T1",) and f0_under.propagated_backward is True
+    assert f0_under.state == "OCCLUDED_BY" and f0_under.occluded_by == ("T1",) and f0_under.propagated_backward is True and f0_under.confirmed is False
     f2_under = next(s for s in bidir[2] if s.locked_card_id == "UNDER")
-    assert f2_under.propagated_backward is True and f2_under.confirmed is True
+    assert f2_under.propagated_backward is True and f2_under.provenance == "backfilled" and f2_under.confirmed is False
+
+    # Within-track backward fill on an observed tentative track marks confirmed=True & provenance="backfilled"
+    vod2 = BoardGraph(BoardGraphConfig(record_history=True))
+    vod2.step(0.0, [_make_obs(0, box, card_id="BLUR", name="Blur", sim=0.49, margin=0.04, accepted=False, axis=4)])
+    vod2.step(0.2, [_make_obs(0, box, card_id="BLUR", name="Blur", sim=0.84, margin=0.22, accepted=True, axis=4)])
+    b2 = vod2.consolidate_bidirectional()
+    assert b2[0][0].locked_card_id == "BLUR" and b2[0][0].propagated_backward is True and b2[0][0].provenance == "backfilled" and b2[0][0].confirmed is True
 
 
 def test_infer_cli_board_graph_flags_and_guards(setup, release, tmp_path, capsys) -> None:  # noqa: F811
@@ -489,3 +500,107 @@ console.log(JSON.stringify(steps));
     assert len(ts_steps) == len(py_steps)
     for ts_step, py_step in zip(ts_steps, py_steps, strict=True):
         assert ts_step == py_step
+
+
+def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_missing() -> None:
+    # Negative max_removed_tracks rejected cleanly
+    with pytest.raises(ValueError, match="max_removed_tracks"):
+        BoardGraph(BoardGraphConfig(max_removed_tracks=-1))
+
+    slot = (100.0, 100.0, 100.0, 140.0)
+    # G3: Face -> Back flip clears identity; Back -> Face flip restores locking; include_backs surfaces cls=1
+    g_flip = BoardGraph(BoardGraphConfig(include_backs=True, record_history=True))
+    s0 = g_flip.step(0.0, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.82, margin=0.20, axis=0, cls=0)])
+    assert s0.tracks[0].cls == 0 and s0.tracks[0].locked_card_id == "CARD-A"
+    s1 = g_flip.step(0.2, [BoardObservation(det_index=0, box=slot, det_score=0.95, cls=1)])
+    assert s1.tracks[0].track_id == "T1" and s1.tracks[0].cls == 1 and s1.tracks[0].locked_card_id is None
+    s2 = g_flip.step(0.4, [_make_obs(0, slot, card_id="CARD-B", name="Beta", sim=0.85, margin=0.22, axis=2, cls=0)])
+    assert s2.tracks[0].track_id == "T1" and s2.tracks[0].cls == 0 and s2.tracks[0].locked_card_id == "CARD-B"
+    bidir = g_flip.consolidate_bidirectional()
+    # Backward propagation must never leak CARD-B onto the face-down frame 1
+    assert bidir[1][0].cls == 1 and bidir[1][0].locked_card_id is None
+
+    # Finding 3 regression: default include_backs=False must ALSO block backward fill across a face->back->face flip!
+    g_flip_def = BoardGraph(BoardGraphConfig(include_backs=False, record_history=True))
+    g_flip_def.step(0.0, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.49, margin=0.04, accepted=False, axis=0, cls=0)])
+    g_flip_def.step(0.2, [BoardObservation(det_index=0, box=slot, det_score=0.95, cls=1)])
+    g_flip_def.step(0.4, [_make_obs(0, slot, card_id="CARD-B", name="Beta", sim=0.85, margin=0.25, accepted=True, axis=2, cls=0)])
+    bidir_def = g_flip_def.consolidate_bidirectional()
+    assert bidir_def[0][0].locked_card_id is None and bidir_def[0][0].propagated_backward is False
+
+    # G1 + Finding 6 regression: wrong twin lock heals even at exact 5 Hz (0.2, 0.4, 0.6 where 0.6-0.2 = 0.39999999999999997)
+    g_twin = BoardGraph()
+    g_twin.step(0.0, [_make_obs(0, slot, card_id="WRONG-TWIN", name="Wrong", sim=0.78, margin=0.12, axis=0)])
+    assert g_twin.step(0.2, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)]).tracks[0].locked_card_id == "WRONG-TWIN"
+    g_twin.step(0.4, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)])
+    healed = g_twin.step(0.6, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)])
+    assert healed.tracks[0].locked_card_id == "TRUE-TWIN"
+
+    # Finding 5 regression: multi-printing identity keeps max raw similarity (not last-write-wins)
+    g_multi = BoardGraph(BoardGraphConfig(min_raw_sim_for_lock=0.50))
+    mp_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="TWIN", card_id="TWIN-HIGH", name="Twin", similarity=0.55),
+            BoardCandidate(identity="TWIN", card_id="TWIN-LOW", name="Twin Alt", similarity=0.40),
+            BoardCandidate(identity="OTHER", card_id="OTHER-1", name="Other", similarity=0.45),
+        ),
+        top1_sim=0.55,
+        margin=0.10,
+        raw_accepted=False,
+    )
+    g_multi.step(0.0, [mp_obs])
+    s_mp = g_multi.step(0.2, [mp_obs])
+    assert s_mp.tracks[0].locked_identity == "TWIN"
+
+    # Layer-3 boost cap (0.08) + raw visual floor (0.48) blocks a low-raw-sim card even with stacked priors
+    g_prior = BoardGraph(
+        BoardGraphConfig(
+            decklist_identities=frozenset({"BOGUS"}),
+            decklist_boost=0.06,
+            zone_priors=(ZonePrior(name="all", rect=(0.0, 0.0, 1.0, 1.0), identities=frozenset({"BOGUS"}), boost=0.06),),
+        )
+    )
+    low_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="BOGUS", card_id="BOGUS", name="Bogus", similarity=0.45),
+            BoardCandidate(identity="OTHER", card_id="OTHER", name="Other", similarity=0.35),
+        ),
+        top1_sim=0.45,
+        margin=0.10,
+        raw_accepted=False,
+    )
+    p0 = g_prior.step(0.0, [low_obs], frame_size=(1280, 720))
+    p1 = g_prior.step(0.2, [low_obs], frame_size=(1280, 720))
+    assert p0.tracks[0].locked_card_id is None and p1.tracks[0].locked_card_id is None
+
+    # G2 + G8: MISSING state on empty pending clear, replacementClearSec clears replaced slot ghost at 3s,
+    # and pre-birth buried backfill keeps confirmed=False & provenance="backfilled"
+    g_rep = BoardGraph(BoardGraphConfig(record_history=True, replacement_clear_sec=3.0, max_card_occluded_sec=25.0))
+    g_rep.step(0.0, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.85, margin=0.20, axis=0)])
+    # Card disappears briefly -> MISSING (PENDING_CLEAR), provenance="carried"
+    s_miss = g_rep.step(0.4, [])
+    assert s_miss.tracks[0].state == "MISSING"
+    assert s_miss.tracks[0].provenance == "carried"
+    assert s_miss.tracks[0].occlusion_reasons == ("PENDING_CLEAR",)
+    assert s_miss.tracks[0].occluded_by_track_ids == ()
+    assert s_miss.tracks[0].to_json()["schemaVersion"] == 1
+
+    # Card A returns, then Card B directly replaces slot -> T1 clears after replacement_clear_sec (3.0s), not 25s
+    g_rep.step(0.6, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.85, margin=0.20, axis=0)])
+    s_buried = g_rep.step(1.0, [_make_obs(0, slot, card_id="CARD-B", name="Beta", sim=0.86, margin=0.22, axis=3)])
+    assert any(t.track_id == "T1" and t.state == "OCCLUDED_BY" and t.occluded_by_track_ids == ("T2",) for t in s_buried.tracks)
+    s_after = g_rep.step(4.2, [_make_obs(0, slot, card_id="CARD-B", name="Beta", sim=0.86, margin=0.22, axis=3)])
+    assert [t.track_id for t in s_after.tracks] == ["T2"]
+
+    # Pre-birth buried backfill in consolidate_bidirectional has confirmed=False and provenance="backfilled"
+    vod = BoardGraph(BoardGraphConfig(record_history=True))
+    vod.step(0.0, [_make_obs(0, slot, card_id="TOP", name="Top", sim=0.85, margin=0.20, axis=0)])
+    vod.step(0.2, [_make_obs(0, slot, card_id="UNDER", name="Under", sim=0.84, margin=0.20, axis=4)])
+    f0_under = next(s for s in vod.consolidate_bidirectional()[0] if s.locked_card_id == "UNDER")
+    assert f0_under.provenance == "backfilled" and f0_under.confirmed is False

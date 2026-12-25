@@ -29,8 +29,15 @@ These are the public surface: changed only as [versioning](#versioning) and
   document's readers (Python and browser) refuse a version they do not know rather than guess.
   `bank.bin` carries its format version in its eighth byte, under the same rule.
 - **The label manifest format,** `data/manifest.schema.json`.
-- **The browser runtime's exports from `browser/src/index.ts`:** `loadRelease`, `createSession`,
-  `analyzeFrame`, `hoverAt` and the types they use.
+- **The browser runtime's exports:**
+  - From `browser/src/index.ts`: `loadRelease`, `createSession`, `analyzeFrame`, `hoverAt`,
+    `toFrameEvidence` (`FrameEvidenceV1`) and the types they use.
+  - From `@cardvision/core` (`browser/src/core-entry.ts`) and `@cardvision/core/wasm`: the lean
+    standalone core (`loadRelease`, `loadSpatial`, `analyzeFrame`, `Pipeline`, `hoverAt`,
+    `toFrameEvidence`, `EmbeddingRecognizer`, `CardAppearanceScanner`, `scanVideo`, `TileMadGate`,
+    `CropDiffCache`, `configureOrt`, `parseRelease` and their types). Experimental primitives live
+    under `@cardvision/core/experimental` and unstable low-level helpers under
+    `@cardvision/core/internal`.
 - **The released models of a given release id.** A model release (for example `201478a00d6ef6ba`)
   never changes once published: new weights get a new release id, checked by `verify-release`.
 
@@ -91,9 +98,16 @@ a minor release** (0.X.0), not only at 1.0. The changelog names each change.
   weight-only `int8w` ONNX conversion (`convert-release --weights int8w`), and canonical artwork
   deduplication (`build-bank --dedupe-canonical`).
 - **Layer-2 persistent tabletop `BoardGraph`:** opt-in `cardvision/infer/board_graph.py`,
-  `@cardvision/core` `BoardGraph` (`DETECTOR_HAND_CLASS`, `ZonePrior`, `setDecklistPrior`,
-  `setZonePriors`, `consolidateBidirectional`), and `cardvision infer --board-graph` /
-  `--bidirectional` / `--board-decklist` / `--board-zone-priors` / `--inspect-out`.
+  `@cardvision/core/experimental` `BoardGraph` (`DETECTOR_HAND_CLASS`, `ZonePrior`,
+  `setDecklistPrior`, `setZonePriors`, `consolidateBidirectional`, `solveGatedAssignment`), and
+  `cardvision infer --board-graph` / `--bidirectional` / `--board-decklist` /
+  `--board-zone-priors` / `--inspect-out`.
+- **`@cardvision/core/experimental` and `@cardvision/core/internal`:** experimental Layer-2 /
+  Spatial / Quad primitives (`@cardvision/core/experimental`) and unstable low-level codecs and
+  preprocessing helpers (`@cardvision/core/internal`).
+- **Optional `release.json` `calibration` block and `detector.decode.handThreshold`:** calibrated
+  operating-point metadata (`tau`, `delta`, `minRawScore`, `handThreshold`) carried alongside
+  existing releases without altering legacy release IDs.
 
 A product vendors the session modules, the remote-release module and the Node tools with the
 runtime ([extension.md](extension.md#the-maintenance-kit)), so a version it has vendored keeps

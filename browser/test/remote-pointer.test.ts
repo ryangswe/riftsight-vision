@@ -3,7 +3,7 @@
 // skip-list (rule 2.1), and what a worker refusal means for it (rule 10).
 import { describe, expect, it } from "vitest";
 
-import { clearStaleSkip, compareVersions, decide, parsePointer, parsePointers, readSkip, refusalRecorded, selectPointerRaw, SKIP_KEY, SKIP_TTL_MS, type SkipStorage, writeSkip } from "../src/remote/pointer.js";
+import { clearStaleSkip, compareVersions, decide, parsePointer, parsePointers, rankPointers, readSkip, refusalRecorded, selectPointerRaw, SKIP_KEY, SKIP_TTL_MS, type SkipStorage, writeSkip } from "../src/remote/pointer.js";
 
 const ID = "0123456789abcdef";
 const SHA = "a".repeat(64);
@@ -117,9 +117,13 @@ describe("parsePointers (version-targeted releases[] with singular fallback)", (
     expect(parsePointers({ releases: [gpuPtr, wasmPtr] }, "0.5.0", { webGpuAvailable: true })).toMatchObject({ kind: "pointer", pointer: { id: ID_B, requiresWebGpu: true } });
     expect(selectPointerRaw({ releases: [gpuPtr, wasmPtr] }, "0.5.0", { webGpuAvailable: true })).toBe(gpuPtr);
 
-    // A newer minimumExtensionVersion still wins over an older WebGPU tier.
+    // T5: tier-first ordering — a newer non-WebGPU patch (0.6.0) must NOT demote an eligible WebGPU tier (0.5.0);
+    // retire an older GPU tier via maximumExtensionVersion instead.
     const newerWasm = ptr(ID_C, "0.6.0");
-    expect(parsePointers({ releases: [gpuPtr, newerWasm] }, "0.6.0", { webGpuAvailable: true })).toMatchObject({ kind: "pointer", pointer: { id: ID_C } });
+    expect(parsePointers({ releases: [gpuPtr, newerWasm] }, "0.6.0", { webGpuAvailable: true })).toMatchObject({ kind: "pointer", pointer: { id: ID_B, requiresWebGpu: true } });
+    expect(rankPointers({ releases: [gpuPtr, newerWasm] }, "0.6.0", { webGpuAvailable: true }).map((r) => r.pointer.id)).toEqual([ID_B, ID_C]);
+    const retiredGpu = { ...gpuPtr, maximumExtensionVersion: "0.6.0" };
+    expect(parsePointers({ releases: [retiredGpu, newerWasm] }, "0.6.0", { webGpuAvailable: true })).toMatchObject({ kind: "pointer", pointer: { id: ID_C } });
 
     // Only a WebGPU entry and no fallback -> absent when WebGPU is unavailable.
     expect(parsePointers({ releases: [gpuPtr] }, "0.5.0")).toEqual({ kind: "absent" });
@@ -181,9 +185,14 @@ describe("the skip-list (rule 2.1)", () => {
     expect(await clearStaleSkip(t, { kind: "absent" }, entry)).toBeNull();
   });
 
-  it("records a worker refusal only before 'preparing', never the catch-all or the frame's own errors (rule 10, A3)", () => {
+  it("records a worker refusal before 'preparing', plus deterministic WebGPU/OOM or repeated post-preparing failures (rule 10, A3)", () => {
     expect(refusalRecorded("bank: sha256 of bank.json does not match the release", false)).toBe(true);
     expect(refusalRecorded("detector: the model did not initialize", true)).toBe(false);
+    expect(refusalRecorded("detector: WebGPU shader compilation failed", true)).toBe(true);
+    expect(refusalRecorded("detector: shader compilation failed", true)).toBe(true);
+    expect(refusalRecorded("detector: shader compile error", true)).toBe(true);
+    expect(refusalRecorded("detector: GPU device lost during compile", true)).toBe(true);
+    expect(refusalRecorded("detector: the model did not initialize", true, { requiresWebGpu: true, consecutiveFailures: 2 })).toBe(true);
     expect(refusalRecorded("unexpected: TypeError: x", false)).toBe(false);
     expect(refusalRecorded("the worker did not start (boom)", false)).toBe(false);
     expect(refusalRecorded("unexpected error while loading (x)", false)).toBe(false);

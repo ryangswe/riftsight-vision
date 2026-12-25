@@ -36,6 +36,7 @@ export {
   type SpatialRemoteDeps,
 } from "./spatial.js";
 export {
+  addSkip,
   clearStaleSkip,
   compareVersions,
   decide,
@@ -44,8 +45,12 @@ export {
   parsePointer,
   parsePointers,
   type PointerField,
+  type RankedPointer,
+  rankPointers,
   readSkip,
+  readSkips,
   refusalRecorded,
+  type RefusalRecordedOptions,
   type ReleasePointer,
   type SelectPointerOptions,
   selectPointerRaw,
