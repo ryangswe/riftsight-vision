@@ -730,6 +730,7 @@ def build_yolox_quad(
             self.quad_convex_weight: float = quad_convex_weight
             self.four_way_corners: bool = four_way_corners
             self.ignore_overlap: float = ignore_overlap
+            self.last_loss_components: dict[str, float] = {}
 
         @staticmethod
         def _decode_level_fp32(
@@ -973,7 +974,18 @@ def build_yolox_quad(
                 + self.quad_giou_weight * loss_qgiou
                 + self.quad_convex_weight * loss_convex
             )
-            return total, loss_iou, loss_obj, loss_cls, loss_quad, loss_qgiou, loss_convex, outputs.new_tensor(float(num_fg))
+            self.last_loss_components = {
+                "total_loss": float(total.detach()),
+                "loss_iou": float(loss_iou.detach()),
+                "loss_obj": float(loss_obj.detach()),
+                "loss_cls": float(loss_cls.detach()),
+                "loss_quad": float(loss_quad.detach()),
+                "loss_qgiou": float(loss_qgiou.detach()),
+                "loss_convex": float(loss_convex.detach()),
+                "num_fg": float(num_fg),
+            }
+            # YOLOX.forward unpacks exactly 6 values from self.head(...)
+            return total, loss_iou, loss_obj, loss_cls, loss_quad, loss_qgiou
 
     exp = get_exp(None, QUAD_ARCHS[arch]["exp_name"])
     exp.num_classes = num_classes
@@ -1433,21 +1445,10 @@ def train_quad(
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(dev.type, dtype=amp_dtype, enabled=use_amp):
                 out = model(imgs, targets)
-            if isinstance(out, dict):
-                loss = out["total_loss"]
-                comps: dict[str, float] = {"total_loss": float(loss.detach())}
-            else:
-                loss = out[0]
-                comps = {
-                    "total_loss": float(out[0].detach()),
-                    "loss_iou": float(out[1].detach()),
-                    "loss_obj": float(out[2].detach()),
-                    "loss_cls": float(out[3].detach()),
-                    "loss_quad": float(out[4].detach()),
-                    "loss_qgiou": float(out[5].detach()),
-                    "loss_convex": float(out[6].detach()) if len(out) > 6 else 0.0,
-                    "num_fg": float(out[7].detach()) if len(out) > 7 else 0.0,
-                }
+            loss = out["total_loss"] if isinstance(out, dict) else out[0]
+            comps = dict(getattr(model.head, "last_loss_components", {}))
+            if "total_loss" not in comps:
+                comps["total_loss"] = float(loss.detach())
             if not torch.isfinite(loss):
                 (out_dir / DIVERGED_NAME).write_text(json.dumps({"step": step + 1}) + "\n", encoding="utf-8")
                 raise Diverged(f"quad detector loss diverged at step {step + 1}")

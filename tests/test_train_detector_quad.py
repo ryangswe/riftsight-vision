@@ -185,3 +185,25 @@ def test_quad_corner_loss_permutation_invariance_torch() -> None:
     bowtie = torch.tensor([[10.0, 10.0, 70.0, 110.0, 70.0, 10.0, 10.0, 110.0]], dtype=torch.float32)
     assert float(compute_quad_convexity_loss(gt, diag)[0]) == pytest.approx(0.0, abs=1e-6)
     assert float(compute_quad_convexity_loss(bowtie, diag)[0]) > 0.05
+
+
+def test_build_yolox_quad_train_and_eval_forward_contract() -> None:
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("yolox")
+    from cardvision.train_detector.quad import build_yolox_quad
+
+    m = build_yolox_quad("yolox-nano", num_classes=3).train()
+    x = torch.zeros(2, 3, 384, 640)
+    t = torch.zeros(2, 6, 15)
+    t[0, 0] = torch.tensor([0, 100, 100, 60, 84, 70, 58, 130, 58, 130, 142, 70, 142, 0, 0])
+    t[1, 0] = torch.tensor([2, 200, 180, 90, 90, 155, 135, 245, 135, 245, 225, 155, 225, 1, 1])
+    m.head.ignore_boxes = [torch.zeros(0, 4), torch.tensor([[50.0, 50.0, 110.0, 134.0]])]
+    m.head.hand_supervised = [False, True]
+    out = m(x, t)
+    loss = out["total_loss"] if isinstance(out, dict) else out[0]
+    assert torch.isfinite(loss)
+    assert "loss_convex" in m.head.last_loss_components
+    m.eval()
+    with torch.no_grad():
+        ev = m(x[:1])
+    assert tuple(ev.shape) == (1, 5040, 16)
