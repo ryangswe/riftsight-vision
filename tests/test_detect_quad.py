@@ -181,6 +181,17 @@ def test_release_detector_errors_accepts_quad_and_rejects_invalid_polygon_flag()
     adet_bad["decode"]["nms"]["polygon"] = True
     assert _detector_errors(adet_bad, None) != []
 
+    # Optional decode.handThreshold accepted on quad (with hand class) and rejected on 2-class AABB
+    qdet_hand = {"version": "yolox-s-quad", **default_quad_detector(960, 544)}
+    qdet_hand["decode"]["handThreshold"] = 0.55
+    assert _detector_errors(qdet_hand, None) == []
+    qdet_hand_bad = {"version": "yolox-s-quad", **default_quad_detector(960, 544)}
+    qdet_hand_bad["decode"]["handThreshold"] = 1.5
+    assert _detector_errors(qdet_hand_bad, None) != []
+    adet_hand = {"version": "yolox-nano", **default_detector(640, 384)}
+    adet_hand["decode"]["handThreshold"] = 0.55
+    assert _detector_errors(adet_hand, None) != []
+
 
 def test_quad_convexity_bowtie_hand_cap_and_hand_threshold() -> None:
     from cardvision.detect.decode import decode_quad

@@ -134,4 +134,13 @@ decoded output columns are `cx, cy, w, h, x0, y0, x1, y1, x2, y2, x3, y3, obj, c
 cls_back` (plus optional `cls_hand`) with `nms.polygon: true`. Both Python and `@cardvision/core`
 apply Polygon NMS (keeping hands separate from card suppression) and pure projective homography
 rectification (`warp_quad_rgb` / `warpQuadRgba`) before recognition, leaving existing 2-class
-AABB releases untouched.
+AABB releases untouched. When `"hand"` is in `detector.decode.classes`, `detector.decode` may also
+specify an optional per-class `handThreshold` in `(0, 1)`.
+
+## Optional `calibration` metadata block
+
+A `release.json` document may include an optional top-level `calibration` object carrying
+calibrated operating points (`tau`, `delta`, `minRawScore`, `handThreshold`). Omitting the block
+leaves legacy release hashes unchanged; when `calibration.handThreshold` is present and
+`detector.decode.handThreshold` is omitted on a quad release with a `"hand"` class, both Python
+and browser runtimes apply it to hand detections automatically.

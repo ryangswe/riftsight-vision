@@ -20,12 +20,22 @@ npm install @cardvision/core
 bundler and Node.js resolve a single copy of ONNX Runtime Web alongside its `.wasm` binaries and
 TypeScript declarations.
 
-## Entry points
+## Entry points (3-tier stability surface)
 
-- **`@cardvision/core`** — WebGPU and CPU WebAssembly (`onnxruntime-web/all`, using
-  `ort-wasm-simd-threaded.jsep.{mjs,wasm}`).
-- **`@cardvision/core/wasm`** — CPU WebAssembly only (`onnxruntime-web/wasm`, using
-  `ort-wasm-simd-threaded.{mjs,wasm}` — roughly half the `.wasm` binary size).
+- **`@cardvision/core`** — Stable public surface (WebGPU + CPU WebAssembly via
+  `onnxruntime-web/all`, using `ort-wasm-simd-threaded.jsep.{mjs,wasm}`): release loading
+  (`loadRelease`, `loadSpatial`, `parseRelease`), `Pipeline` / `analyzeFrame` / `hoverAt`,
+  canonical `FrameEvidenceV1` / `toFrameEvidence`, `EmbeddingRecognizer`, `CardAppearanceScanner`,
+  `scanVideo`, `TileMadGate`, and `CropDiffCache`.
+- **`@cardvision/core/wasm`** — Same stable public surface compiled for CPU WebAssembly only
+  (`onnxruntime-web/wasm`, using `ort-wasm-simd-threaded.{mjs,wasm}` — roughly half the `.wasm`
+  binary size).
+- **`@cardvision/core/experimental`** — Opt-in Layer-2 persistent tabletop `BoardGraph`,
+  multi-scale `SpatialStage` / `LazyRangeSpatialIndex`, `computeHandVisibilityMask`, and 4-corner
+  quad geometry (`quadIou`, `quadNms`, `warpQuadRgba`). May evolve across minor releases before
+  promotion to `@cardvision/core`.
+- **`@cardvision/core/internal`** — Low-level ONNX runners, raw preprocessing/letterbox/decode
+  helpers, binary bank/spatial codecs, and tilted-retry utilities. Unstable; no semver promise.
 
 ## Usage
 

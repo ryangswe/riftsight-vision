@@ -44,6 +44,14 @@ export {
   type PipelineOptions,
 } from "./pipeline.js";
 export {
+  type EvidenceCardV1,
+  type EvidenceHandV1,
+  type EvidenceTrackV1,
+  FRAME_EVIDENCE_SCHEMA_VERSION,
+  type FrameEvidenceV1,
+  toFrameEvidence,
+} from "./frame-evidence.js";
+export {
   type AppearanceBox,
   type AppearanceEvent,
   type AppearanceEventKind,

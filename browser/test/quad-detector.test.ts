@@ -23,6 +23,8 @@ import {
 import type { BatchEmbedder } from "../src/embedder.js";
 import type { EmbeddingBank } from "../src/bank.js";
 import { computeCardQuad } from "../src/hover-geometry.js";
+import { BoardGraph, observationsFromAnalysis } from "../src/board-graph.js";
+import { FRAME_EVIDENCE_SCHEMA_VERSION, toFrameEvidence } from "../src/frame-evidence.js";
 import { IdentityMap } from "../src/identity.js";
 import { Pipeline } from "../src/pipeline.js";
 import { PREPROCESSING } from "../src/preprocess.js";
@@ -252,6 +254,23 @@ describe("quad decode, release schema, pipeline, and inspector", () => {
 
     const badAabb = parseRelease(makeDoc(false, true));
     expect("error" in badAabb).toBe(true);
+
+    // Optional calibration block & decode.handThreshold
+    const quadCalDoc = {
+      ...makeDoc(true, true),
+      calibration: { tau: 0.62, delta: 0.05, minRawScore: 0.5, handThreshold: 0.55 },
+    };
+    const parsedCal = parseRelease(quadCalDoc);
+    expect("release" in parsedCal).toBe(true);
+    if ("release" in parsedCal) {
+      expect(parsedCal.release.calibration).toEqual({ tau: 0.62, delta: 0.05, minRawScore: 0.5, handThreshold: 0.55 });
+      expect(parsedCal.release.detector.settings.decode.handThreshold).toBe(0.55);
+    }
+    const badCalKey = parseRelease({ ...makeDoc(true, true), calibration: { bogus: 1 } });
+    expect("error" in badCalKey).toBe(true);
+    const badAabbHandThr = makeDoc(false);
+    (badAabbHandThr.detector.decode as Record<string, unknown>).handThreshold = 0.55;
+    expect("error" in parseRelease(badAabbHandThr)).toBe(true);
   });
 
   it("threads quad through Pipeline, recognizeFrame, and Inspector hit-test/reconstruction", async () => {
@@ -325,6 +344,19 @@ describe("quad decode, release schema, pipeline, and inspector", () => {
     expect(recon.modelInput.width).toBe(128);
     const serialized = inspectedBoxToJson(insp.boxes[0]!);
     expect(serialized.quad).toBeDefined();
+
+    // Canonical FrameEvidenceV1 adapter bridges FrameAnalysis + BoardGraph cleanly
+    const graph = new BoardGraph();
+    const step = graph.step(1.25, observationsFromAnalysis(analysis), frame);
+    const ev = toFrameEvidence(analysis, 1.25, step);
+    expect(ev.schemaVersion).toBe(FRAME_EVIDENCE_SCHEMA_VERSION);
+    expect(ev.tSec).toBe(1.25);
+    expect(ev.cards).toHaveLength(1);
+    expect(ev.cards[0]!.cardId).toBe("C-1");
+    expect(ev.cards[0]!.trackId).toBe("T1");
+    expect(ev.cards[0]!.quad).toEqual(q1);
+    expect(ev.tracks).toHaveLength(1);
+    expect(ev.hands).toHaveLength(0);
   });
 
   it("guards bowtie/degenerate quads, isolates hand cap in quadNms, and applies handThreshold", () => {

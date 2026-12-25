@@ -48,6 +48,14 @@ export interface PinnedFile {
   bytes: number;
 }
 
+/** Optional calibrated operating-point metadata carried alongside `accept` / `detector.decode`. */
+export interface ReleaseCalibration {
+  tau?: number;
+  delta?: number;
+  minRawScore?: number;
+  handThreshold?: number;
+}
+
 /** A release document, checked and narrowed to what the runtime acts on. */
 export interface VisionRelease {
   id: string;
@@ -64,13 +72,17 @@ export interface VisionRelease {
   /** The optional `tiltedRetry` block (tilt.ts): null when the release does not turn the
    *  tilted retry on. */
   tiltedRetry: TiltedRetrySettings | null;
+  /** Optional `calibration` block recording calibrated operating points (`tau`, `delta`,
+   *  `minRawScore`, `handThreshold`). Null when omitted. */
+  calibration: ReleaseCalibration | null;
 }
 
 const HEX16 = /^[0-9a-f]{16}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const SEMVER = /^\d+\.\d+\.\d+$/;
-const TOP_KEYS = ["schemaVersion", "kind", "id", "game", "locale", "detector", "recognizer", "bank", "identity", "catalog", "accept", "hover", "runtime", "tiltedRetry"];
+const TOP_KEYS = ["schemaVersion", "kind", "id", "game", "locale", "detector", "recognizer", "bank", "identity", "catalog", "accept", "hover", "runtime", "tiltedRetry", "calibration"];
 const ACCEPT_KEYS = ["tau", "delta", "rotationRetry"];
+const CALIBRATION_KEYS = ["tau", "delta", "minRawScore", "handThreshold"];
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -150,6 +162,13 @@ function detectorSettings(d: Obj): DetectorSettings | string {
   if (!isNum(dec.threshold) || !(dec.threshold > 0 && dec.threshold < 1)) return "detector.decode.threshold must be a number between 0 and 1";
   // The detector export checks box parity down to this score (cardvision.core.constants, as in Python).
   if (dec.threshold < 0.01) return `detector.decode.threshold ${dec.threshold} is below 0.01, the lowest score at which the detector export checks box parity`;
+  const handIndex = (classes as string[]).indexOf("hand");
+  if (dec.handThreshold !== undefined) {
+    if (handIndex < 0) return 'detector.decode.handThreshold requires "hand" in detector.decode.classes';
+    if (!isNum(dec.handThreshold) || !(dec.handThreshold > 0 && dec.handThreshold < 1)) {
+      return "detector.decode.handThreshold must be a number between 0 and 1";
+    }
+  }
   const nms = dec.nms;
   if (
     !isObj(nms) ||
@@ -163,14 +182,18 @@ function detectorSettings(d: Obj): DetectorSettings | string {
   }
   if (!isPosInt(dec.maxProposals)) return "detector.decode.maxProposals must be a whole number above 0";
   if (!isPosInt(d.minCropPx)) return "detector.minCropPx must be a whole number above 0";
-  const handIndex = (classes as string[]).indexOf("hand");
   return {
     inputName: dec.inputName,
     outputName: dec.outputName,
     letterbox: { width: input.width, height: input.height, pad: lb.pad },
     anchors: (out as Obj).anchors as number,
     classes: classes as string[],
-    decode: { threshold: dec.threshold, nmsIou: nms.iou, maxProposals: dec.maxProposals },
+    decode: {
+      threshold: dec.threshold,
+      nmsIou: nms.iou,
+      maxProposals: dec.maxProposals,
+      ...(typeof dec.handThreshold === "number" ? { handThreshold: dec.handThreshold } : {}),
+    },
     faceClass: FACE_CLASS,
     minCropPx: d.minCropPx,
     ...(isQuad ? { quadOutput: true, handClass: handIndex >= 0 ? handIndex : null } : {}),
@@ -255,6 +278,40 @@ export function parseRelease(raw: unknown): { release: VisionRelease } | { error
     tiltedRetry = { scales: [...block.scales], maxFacesPerFrame: block.maxFacesPerFrame, budgetMs: block.budgetMs };
   }
 
+  let calibration: ReleaseCalibration | null = null;
+  if ("calibration" in raw) {
+    const cal = raw.calibration;
+    if (!isObj(cal)) return fail("calibration must be a JSON object");
+    const badCal = Object.keys(cal).filter((k) => !CALIBRATION_KEYS.includes(k));
+    if (badCal.length > 0) return fail(`calibration has unknown key(s) ${badCal.sort().join(", ")}`);
+    const outCal: ReleaseCalibration = {};
+    if ("tau" in cal) {
+      if (!isNum(cal.tau) || !(cal.tau > 0 && cal.tau <= 1)) return fail("calibration.tau must be a number above 0 and at most 1");
+      outCal.tau = cal.tau;
+    }
+    if ("delta" in cal) {
+      if (!isNum(cal.delta) || !(cal.delta >= 0 && cal.delta < 1)) return fail("calibration.delta must be a number from 0 to below 1");
+      outCal.delta = cal.delta;
+    }
+    if ("minRawScore" in cal) {
+      if (!isNum(cal.minRawScore) || !(cal.minRawScore >= 0 && cal.minRawScore <= 1)) return fail("calibration.minRawScore must be a number from 0 to 1");
+      outCal.minRawScore = cal.minRawScore;
+    }
+    if ("handThreshold" in cal) {
+      if (!isNum(cal.handThreshold) || !(cal.handThreshold > 0 && cal.handThreshold < 1)) return fail("calibration.handThreshold must be a number between 0 and 1");
+      outCal.handThreshold = cal.handThreshold;
+    }
+    calibration = outCal;
+    if (
+      settings.decode.handThreshold === undefined &&
+      outCal.handThreshold !== undefined &&
+      settings.handClass !== undefined &&
+      settings.handClass !== null
+    ) {
+      settings.decode = { ...settings.decode, handThreshold: outCal.handThreshold };
+    }
+  }
+
   return {
     release: {
       id: raw.id,
@@ -269,6 +326,7 @@ export function parseRelease(raw: unknown): { release: VisionRelease } | { error
       hover: { selection: hov.selection, maxAgeMs: hov.maxAgeMs },
       runtime: { ortWeb: rt.ortWeb, executionProviders: eps as ExecutionProvider[], wasmThreads: 1, analysisWidth: { min: aw.min, max: aw.max } },
       tiltedRetry,
+      calibration,
     },
   };
 }
