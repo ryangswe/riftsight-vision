@@ -47,6 +47,7 @@ export {
   readSkip,
   refusalRecorded,
   type ReleasePointer,
+  type SelectPointerOptions,
   selectPointerRaw,
   SKIP_KEY,
   SKIP_TTL_MS,

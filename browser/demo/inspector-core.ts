@@ -105,6 +105,7 @@ export interface FrameInspectionSummary {
   named: number;
   rejected: number;
   backs: number;
+  hands: number;
   dropped: number;
   droppedExcluded: number;
   droppedSmall: number;
@@ -260,6 +261,7 @@ export function buildFrameInspection(
   let named = 0;
   let rejected = 0;
   let backs = 0;
+  let hands = 0;
 
   analysis.boxes.forEach((item, i) => {
     const boardTrack = opts.boardTracks?.get(i);
@@ -267,8 +269,10 @@ export function buildFrameInspection(
       ...(boardTrack !== undefined ? { boardTrack } : {}),
     });
 
-    if (item.face === null) backs += 1;
-    else if (reason === "accepted") named += 1;
+    if (item.face === null) {
+      if (item.className === "hand" || item.cls === 2) hands += 1;
+      else backs += 1;
+    } else if (reason === "accepted") named += 1;
     else rejected += 1;
 
     const hoverInfo = hoverByBox.get(i);
@@ -384,6 +388,7 @@ export function buildFrameInspection(
       named,
       rejected,
       backs,
+      hands,
       dropped: droppedList.length,
       droppedExcluded,
       droppedSmall,

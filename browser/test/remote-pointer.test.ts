@@ -3,7 +3,7 @@
 // skip-list (rule 2.1), and what a worker refusal means for it (rule 10).
 import { describe, expect, it } from "vitest";
 
-import { clearStaleSkip, compareVersions, decide, parsePointer, parsePointers, readSkip, refusalRecorded, SKIP_KEY, SKIP_TTL_MS, type SkipStorage, writeSkip } from "../src/remote/pointer.js";
+import { clearStaleSkip, compareVersions, decide, parsePointer, parsePointers, readSkip, refusalRecorded, selectPointerRaw, SKIP_KEY, SKIP_TTL_MS, type SkipStorage, writeSkip } from "../src/remote/pointer.js";
 
 const ID = "0123456789abcdef";
 const SHA = "a".repeat(64);
@@ -30,11 +30,19 @@ describe("compareVersions", () => {
 });
 
 describe("parsePointer", () => {
-  it("reads a well-formed field, with or without a maximum; unknown keys and `geometric` are ignored", () => {
+  it("reads a well-formed field, with or without a maximum or requiresWebGpu; unknown keys and `geometric` are ignored", () => {
     expect(parsePointer(ok)).toEqual({ kind: "pointer", pointer: { ...ok, maximumExtensionVersion: null } });
     expect(parsePointer({ ...ok, maximumExtensionVersion: "0.5.0", geometric: { path: "x" }, later: 1 })).toEqual({
       kind: "pointer",
       pointer: { ...ok, maximumExtensionVersion: "0.5.0" },
+    });
+    expect(parsePointer({ ...ok, requiresWebGpu: true })).toEqual({
+      kind: "pointer",
+      pointer: { ...ok, maximumExtensionVersion: null, requiresWebGpu: true },
+    });
+    expect(parsePointer({ ...ok, requiresWebGpu: false })).toEqual({
+      kind: "pointer",
+      pointer: { ...ok, maximumExtensionVersion: null },
     });
   });
 
@@ -54,6 +62,9 @@ describe("parsePointer", () => {
     ["a short sha256", { ...ok, sha256: "abc" }, "sha256"],
     ["no minimum version", { id: ok.id, path: ok.path, sha256: ok.sha256 }, "minimumExtensionVersion"],
     ["a malformed maximum", { ...ok, maximumExtensionVersion: "1.0" }, "maximumExtensionVersion"],
+    ["a non-boolean requiresWebGpu", { ...ok, requiresWebGpu: "true" }, "requiresWebGpu"],
+    ["a numeric requiresWebGpu", { ...ok, requiresWebGpu: 1 }, "requiresWebGpu"],
+    ["a null requiresWebGpu", { ...ok, requiresWebGpu: null }, "requiresWebGpu"],
   ])("refuses %s", (_, raw, key) => {
     expect(parsePointer(raw)).toEqual({ kind: "malformed", key });
   });
@@ -91,6 +102,28 @@ describe("parsePointers (version-targeted releases[] with singular fallback)", (
     expect(parsePointers({ releases: [{ ...ok, sha256: "bad" }] }, "0.3.0")).toEqual({ kind: "malformed", key: "releases[0].sha256" });
     expect(parsePointers({ releases: [ok, { ...ok, sha256: "bad" }] }, "0.3.0")).toMatchObject({ kind: "pointer", pointer: { id: ID } });
   });
+
+  it("gates requiresWebGpu pointers on webGpuAvailable and prefers WebGPU on equal minimumExtensionVersion", () => {
+    const wasmPtr = ptr(ID, "0.5.0");
+    const gpuPtr = { ...ptr(ID_B, "0.5.0"), requiresWebGpu: true, spatial: { path: `vision/releases/${ID_B}/spatial.json` } };
+
+    // Fail-safe default (omitted or false): skips WebGPU tier and picks WASM fallback regardless of array order.
+    expect(parsePointers({ releases: [wasmPtr, gpuPtr] }, "0.5.0")).toMatchObject({ kind: "pointer", pointer: { id: ID } });
+    expect(parsePointers({ releases: [gpuPtr, wasmPtr] }, "0.5.0", { webGpuAvailable: false })).toMatchObject({ kind: "pointer", pointer: { id: ID } });
+    expect(selectPointerRaw({ releases: [gpuPtr, wasmPtr] }, "0.5.0", { webGpuAvailable: false })).toBe(wasmPtr);
+
+    // WebGPU confirmed: prefers WebGPU tier on equal minimumExtensionVersion regardless of array order.
+    expect(parsePointers({ releases: [wasmPtr, gpuPtr] }, "0.5.0", { webGpuAvailable: true })).toMatchObject({ kind: "pointer", pointer: { id: ID_B, requiresWebGpu: true } });
+    expect(parsePointers({ releases: [gpuPtr, wasmPtr] }, "0.5.0", { webGpuAvailable: true })).toMatchObject({ kind: "pointer", pointer: { id: ID_B, requiresWebGpu: true } });
+    expect(selectPointerRaw({ releases: [gpuPtr, wasmPtr] }, "0.5.0", { webGpuAvailable: true })).toBe(gpuPtr);
+
+    // A newer minimumExtensionVersion still wins over an older WebGPU tier.
+    const newerWasm = ptr(ID_C, "0.6.0");
+    expect(parsePointers({ releases: [gpuPtr, newerWasm] }, "0.6.0", { webGpuAvailable: true })).toMatchObject({ kind: "pointer", pointer: { id: ID_C } });
+
+    // Only a WebGPU entry and no fallback -> absent when WebGPU is unavailable.
+    expect(parsePointers({ releases: [gpuPtr] }, "0.5.0")).toEqual({ kind: "absent" });
+  });
 });
 
 describe("decide (rules 1-5)", () => {
@@ -102,6 +135,12 @@ describe("decide (rules 1-5)", () => {
   });
   it("2: a malformed field is the bundled release, with the key", () => {
     expect(decide({ ...base, field: parsePointer({ ...ok, id: "x" }) })).toMatchObject({ source: "bundled", reason: "malformed:id" });
+  });
+  it("2b: requiresWebGpu returns bundled (webgpu-required) unless webGpuAvailable is true", () => {
+    const gpuField = pointer({ requiresWebGpu: true });
+    expect(decide({ ...base, field: gpuField })).toMatchObject({ source: "bundled", reason: "webgpu-required" });
+    expect(decide({ ...base, field: gpuField, webGpuAvailable: false })).toMatchObject({ source: "bundled", reason: "webgpu-required" });
+    expect(decide({ ...base, field: gpuField, webGpuAvailable: true })).toMatchObject({ source: "remote", pointer: { id: ID, requiresWebGpu: true } });
   });
   it("3: a version below the minimum, or at or above the maximum, is the bundled release", () => {
     expect(decide({ ...base, running: "0.2.1", field: pointer() })).toMatchObject({ source: "bundled", reason: "version" });

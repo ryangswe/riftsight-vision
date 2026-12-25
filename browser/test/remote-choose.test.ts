@@ -19,7 +19,7 @@ const DOC = docOf(ID, files);
 const BUNDLED = docOf(BUNDLED_ID, { ...files, "bank.json": enc('{"old":1}'), "catalog.json": enc('{"cards":[]}') });
 const pointer = { id: ID, path: `vision/releases/${ID}/release.json`, sha256: hex(DOC), minimumExtensionVersion: "0.3.0" };
 
-function setup(over: { field?: unknown; releases?: unknown; running?: string; routes?: Record<string, () => Response>; stored?: Record<string, unknown> } = {}) {
+function setup(over: { field?: unknown; releases?: unknown; webGpuAvailable?: boolean; running?: string; routes?: Record<string, () => Response>; stored?: Record<string, unknown> } = {}) {
   const data: Record<string, unknown> = { ...(over.stored ?? {}) };
   const calls: string[] = [];
   const routes: Record<string, () => Response> = {
@@ -37,6 +37,7 @@ function setup(over: { field?: unknown; releases?: unknown; running?: string; ro
     },
     readReleaseField: async () => ("field" in over ? over.field : pointer),
     ...("releases" in over ? { readReleasesField: async () => over.releases } : {}),
+    ...("webGpuAvailable" in over ? { webGpuAvailable: over.webGpuAvailable } : {}),
     running: over.running ?? "0.3.0",
     now: () => 0,
     bundled: { kind: "load" as const, releaseUrl: "ext://release/release.json", wasmPaths: "ext://runtime/" },
@@ -123,5 +124,36 @@ describe("chooseRelease", () => {
     const fb = await chooseRelease(tFallback.deps, hooks);
     expect(fb.source).toBe("remote");
     if (fb.source === "remote") expect(fb.pointer.id).toBe(ID);
+  });
+
+  it("picks a requiresWebGpu tier only when webGpuAvailable is true, falling back to WASM or bundled otherwise", async () => {
+    const GPU_ID = "2222222222222222";
+    const gpuDoc = docOf(GPU_ID, files);
+    const gpuPtr = {
+      id: GPU_ID,
+      path: `vision/releases/${GPU_ID}/release.json`,
+      sha256: hex(gpuDoc),
+      minimumExtensionVersion: "0.3.0",
+      requiresWebGpu: true,
+    };
+    const gpuRoutes = {
+      [`https://cdn.test/vision/releases/${GPU_ID}/release.json`]: () => new Response(gpuDoc),
+      ...Object.fromEntries(Object.entries(files).map(([k, v]) => [`https://cdn.test/vision/releases/${GPU_ID}/${k}`, () => new Response(v as unknown as BodyInit)])),
+    };
+
+    // Dual-tier releases[]: WebGPU browser gets GPU_ID; non-WebGPU (default/false) gets WASM ID.
+    const tGpu = setup({ field: null, releases: [pointer, gpuPtr], webGpuAvailable: true, routes: gpuRoutes });
+    const cGpu = await chooseRelease(tGpu.deps, hooks);
+    expect(cGpu.source).toBe("remote");
+    if (cGpu.source === "remote") expect(cGpu.pointer.id).toBe(GPU_ID);
+
+    const tWasm = setup({ field: null, releases: [pointer, gpuPtr], webGpuAvailable: false, routes: gpuRoutes });
+    const cWasm = await chooseRelease(tWasm.deps, hooks);
+    expect(cWasm.source).toBe("remote");
+    if (cWasm.source === "remote") expect(cWasm.pointer.id).toBe(ID);
+
+    // Singular release with requiresWebGpu: true -> bundled (webgpu-required) when webGpuAvailable is omitted.
+    const tSingle = setup({ field: gpuPtr, routes: gpuRoutes });
+    expect(await chooseRelease(tSingle.deps, hooks)).toMatchObject({ source: "bundled", reason: "webgpu-required" });
   });
 });

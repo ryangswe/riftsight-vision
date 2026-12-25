@@ -160,6 +160,7 @@ describe("Pipeline opt-in includeDroppedBoxes", () => {
       named: 1,
       rejected: 0,
       backs: 0,
+      hands: 0,
       dropped: 2,
       droppedExcluded: 1,
       droppedSmall: 1,
@@ -245,6 +246,41 @@ describe("inspector-core classification, crop reconstruction, hit-testing, and p
     expect(view.boxes[0]!.trackState).toBe("OCCLUDED_BY");
     expect(view.boxes[0]!.occludedBy).toBe("T9");
     expect(view.boxes[0]!.trackLabel).toContain("T9");
+  });
+
+  it("counts cls_hand detections separately from card backs and labels hand-occluded tracks", () => {
+    const analysis: FrameAnalysis = {
+      frame: { width: 640, height: 360 },
+      boxes: [
+        mkBox(null, 1, "back"),
+        mkBox(null, 2, "hand"),
+        mkBox({
+          topId: "CARD-A",
+          topName: "Alpha",
+          similarity: 0.88,
+          margin: 0.25,
+          look: 0,
+          retried: false,
+          tauPassed: true,
+          accepted: true,
+          cardId: "CARD-A",
+          name: "Alpha",
+          kept: true,
+        }),
+      ],
+      hover: { selection: "accepted-nms", cards: [] },
+      tracks: { shown: false, cards: [] },
+      discontinuity: false,
+      retried: 0,
+      embeddings: 1,
+      timings: { detectorMs: 5, recognizeMs: 4, analyzeMs: 9 },
+    };
+    const boardTracks = new Map([[2, { state: "OCCLUDED_BY" as const, trackId: "T1", occludedBy: "HAND" }]]);
+    const view = buildFrameInspection(analysis, accept, { boardTracks });
+    expect(view.summary).toMatchObject({ totalRaw: 3, active: 3, named: 1, rejected: 0, backs: 1, hands: 1 });
+    expect(view.boxes[1]!.reason).toBe("non_face");
+    expect(view.boxes[1]!.className).toBe("hand");
+    expect(view.boxes[2]!.trackLabel).toBe("OCCLUDED_BY (HAND)");
   });
 
   it("reconstructs exact truncated crop and rotated ONNX model input pixels", () => {

@@ -11,6 +11,11 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **Dual-tier `requiresWebGpu` remote release pointers (`browser/src/remote/` & `cardvision cdn`):**
+  - Added optional boolean `requiresWebGpu` on `ReleasePointer` (`parsePointer`, `parsePointers`, `selectPointerRaw`, `decide`, `chooseRelease`) so products can target a WebGPU release tier alongside a WASM fallback in `releases[]` (fail-safe: `requiresWebGpu: true` pointers are skipped unless `webGpuAvailable: true` is passed, with equal-version ties preferring the WebGPU tier).
+  - Added `--requires-webgpu` to `cardvision cdn publish-release` and `requiresWebGpu` validation in `cardvision.cdn.settings`.
+- **Vision Debug Inspector `cls_hand` & `BoardGraph` decklist prior wiring (`browser/demo/inspect.*`):**
+  - Counted `cls_hand` detections separately from card backs in `FrameInspectionSummary.hands`, wired the Inspector's boost allowlist directly into `BoardGraph.setDecklistPrior(...)`, and surfaced live `Hands`, `BoardGraph` (`V/H/M`), and `OCCLUDED_BY (HAND)` badges.
 - **`BoardGraph` `cls_hand` (`cls == 2`) occlusion & Layer-3 decklist / spatial zone soft priors (Python, `@cardvision/core`, & CLI):**
   - Partitioned detector `cls == 2` (`DETECTOR_HAND_CLASS`) boxes (and optional explicit `hand_boxes` / `handBoxes`) as physical occluders rather than card tracks: hands covering a card penalize crop quality, freeze locked track belief (`OCCLUDED_BY(["HAND"])`), and keep stationary hand-covered cards alive up to `max_hand_occluded_sec`.
   - Added Layer-3 soft priors to `BoardGraph` (`decklist_identities` / `decklist_boost` / `decklist_offlist_penalty`, normalized-coordinate `ZonePrior` seat/zone boosts, and hot-swap `set_decklist_prior` / `set_zone_priors` / `setDecklistPrior` / `setZonePriors` methods) plus CLI flags `--board-decklist`, `--board-decklist-boost`, and `--board-zone-priors` with bit-exact Python↔TypeScript parity.
