@@ -302,15 +302,21 @@ export class SpatialStage {
 
     const reduce = (cellBest: Float32Array): number => {
       if (visMask !== null) {
-        let sum = 0;
-        let count = 0;
+        const visible: number[] = [];
         for (let i = 0; i < p; i++) {
-          if (visMask[i]!) {
-            sum += cellBest[i]!;
-            count += 1;
-          }
+          if (visMask[i]!) visible.push(cellBest[i]!);
         }
-        return count > 0 ? sum / count : 0;
+        const vCount = visible.length;
+        if (vCount === 0) return 0;
+        if (vCount <= topK) {
+          let sum = 0;
+          for (let i = 0; i < vCount; i++) sum += visible[i]!;
+          return sum / vCount;
+        }
+        visible.sort((a, b) => a - b);
+        let sum = 0;
+        for (let i = vCount - topK; i < vCount; i++) sum += visible[i]!;
+        return sum / topK;
       }
       cellBest.sort();
       let sum = 0;

@@ -552,7 +552,9 @@ def test_the_release_option_is_in_the_help(capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["infer", "--help"])
     assert exit_info.value.code == 0
-    assert "--release R.json" in capsys.readouterr().out
+    help_text = capsys.readouterr().out
+    assert "--release R.json" in help_text
+    assert "--spatial S.json" in help_text
 
 
 def test_as_a_separate_process(setup, tmp_path):

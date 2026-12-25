@@ -23,6 +23,10 @@ break the public surface; this file names each break and how to migrate.
   - Strictly additive `13 + C` quad detector output contract (`cx, cy, w, h, x0..y3, obj, cls_*`, optional `cls_hand` and `nms.polygon: true`) under `arm: "yolox"`, leaving existing 2-class AABB releases and hashes untouched.
   - Pure-NumPy (`cardvision/detect/quad.py`) and pure-TypeScript (`browser/src/detector/quad.ts`) 4-corner canonicalization, Sutherland–Hodgman Polygon NMS (keeping hands separate from card suppression), and 8×8 projective homography crop rectification (`warp_quad_rgb` / `warpQuadRgba`, zero OpenCV dependency).
   - Updated `Detector`, `Pipeline`, `recognizeFrame`, `release.py`/`release.ts`, Python `inspect_frame_record`, and the Vision Debug Inspector (4-corner polygon overlays, exact `pointInQuad` hit-testing, and de-skewed `quad-warp` Crop Trio).
+- **Occlusion-aware `SpatialStage` auto-masking, `cardvision infer --spatial`, & static-frame focus re-verification (Python & `@cardvision/core`):**
+  - Added bit-exact `compute_hand_visibility_mask` (`cardvision/spatial/mask.py`) and `computeHandVisibilityMask` (`browser/src/spatial/mask.ts`) projecting `cls == 2` (`HAND_CLASS`) occluder boxes/quads through the card's rectified homography and chosen `0..3` rotation into the spatial patch grid, automatically wired into `Pipeline` / `Recognizer` / `recognizeFrame` when `SpatialStage` is active, with top-K trimming preserved inside visible cells on light occlusions.
+  - Added `--spatial S.json` to `cardvision infer` so CLI runs can attach `spatial.bin` v1/v2 directly.
+  - Fixed static-frame `TileMadGate` and `hoverCached` caching in `browser/src/pipeline.ts` so moving pointer `focus` onto a previously `tiltedSkipped` card immediately evicts and retries it.
 
 ## [0.19.0] - 2026-12-24
 

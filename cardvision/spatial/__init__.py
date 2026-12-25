@@ -26,6 +26,10 @@ from cardvision.spatial.index import (
     read_spatial_file,
     spatial_card_byte_range,
 )
+from cardvision.spatial.mask import (
+    DEFAULT_MIN_VISIBLE_FRACTION,
+    compute_hand_visibility_mask,
+)
 from cardvision.spatial.model import (
     PATCH_TOKENS_OUTPUT,
     SPATIAL_OUTPUT,
@@ -41,6 +45,7 @@ from cardvision.spatial.stage import (
 )
 
 __all__ = [
+    "DEFAULT_MIN_VISIBLE_FRACTION",
     "FORMAT_VERSION",
     "FORMAT_VERSION_V2",
     "MAGIC",
@@ -56,6 +61,7 @@ __all__ = [
     "SpatialStage",
     "bank_mismatch",
     "build_spatial_index",
+    "compute_hand_visibility_mask",
     "decode_card",
     "decode_spatial",
     "encode_spatial",

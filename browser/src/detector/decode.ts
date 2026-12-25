@@ -21,9 +21,10 @@
 import { type AABB, type Candidate, type Quad, rectOf } from "../boxes.js";
 import { QUAD_BOX_COLUMNS, quadAabb, quadNms, quadRect } from "./quad.js";
 
-/** The class whose boxes go to the recognizer. A back is reported as a card and never named. */
+/** The class whose boxes go to the recognizer. Backs and optional hands are reported and never named. */
 export const FACE_CLASS = 0;
 export const BACK_CLASS = 1;
+export const HAND_CLASS = 2;
 
 /** Columns before the class scores: cx, cy, w, h, objectness. */
 export const BOX_COLUMNS = 5;

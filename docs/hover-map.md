@@ -250,7 +250,7 @@ flowchart TD
 | Push content realm | `browser/src/host/push-content.ts#startPushHostContent`, `browser/src/host/push-content.ts#PushHostContentEnv` | S-A4, S-A10, S-B1, S-F1, S-G1, S-G4, S-H1, S-H3 |
 | Push compute realm | `browser/src/host/push-compute.ts#startPushHostCompute`, `browser/src/host/push-compute.ts#PushHostComputeEnv` | S-A3, S-A9, S-B9, S-W1 |
 | Push hover state machine | `browser/src/push-hover.ts#PushHoverController`, `browser/src/push-hover.ts#DEFAULT_PUSH_LIMITS`, `browser/src/push-hover.ts#PushHoverController.onPointer`, `browser/src/push-hover.ts#PushHoverController.onVideoFrame`, `browser/src/push-hover.ts#PushHoverController.setHold`, `browser/src/push-hover.ts#PushHoverController.flushAmbientIdle`, `browser/src/push-hover.ts#PushHoverController.checkIdle` | S-A4, S-A9, S-B1, S-B2, S-B3, S-B4, S-B13, S-W4, S-W6 |
-| Worker lazy hover and ambient hooks | `browser/src/worker-host.ts#hoverCached`, `browser/src/worker-host.ts#ambientStep`, `browser/src/pipeline.ts#Pipeline.hoverCached`, `browser/src/pipeline.ts#Pipeline.stepAmbientIdle` | S-X1 |
+| Worker lazy hover and ambient hooks | `browser/src/worker-host.ts#hoverCached`, `browser/src/worker-host.ts#ambientStep`, `browser/src/pipeline.ts#Pipeline.hoverCached`, `browser/src/pipeline.ts#Pipeline.stepAmbientIdle` (evicts pointer-focused `tiltedSkipped` proposals on cache hits and forwards `cls === 2` hand occluders to `SpatialStage`) | S-X1 |
 
 ## Layer 2: the decision points
 

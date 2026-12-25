@@ -129,6 +129,17 @@ def _ensure_cw(quad: Sequence[Sequence[float]]) -> list[Point]:
     return pts
 
 
+def point_in_quad(x: float, y: float, quad: Sequence[Sequence[float]]) -> bool:
+    """Whether ``(x, y)`` lies inside (or on the boundary of) a convex quad."""
+    pts = _ensure_cw(quad)
+    for i in range(4):
+        ax, ay = pts[i]
+        bx, by = pts[(i + 1) % 4]
+        if (bx - ax) * (y - ay) - (by - ay) * (x - ax) < -1e-6:
+            return False
+    return True
+
+
 def quad_iou(q1: Sequence[Sequence[float]], q2: Sequence[Sequence[float]]) -> float:
     """Exact intersection over union of two convex quads via Sutherland-Hodgman clipping."""
     x1_min = min(float(p[0]) for p in q1)

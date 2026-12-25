@@ -447,7 +447,9 @@ class Recognizer:
                   expand_identity_groups: bool = True,
                   allowlist_mode: str = "filter",
                   allowlist_boost: float = DEFAULT_ALLOWLIST_BOOST,
-                  top_k: int | None = None) -> list[Recognition]:
+                  top_k: int | None = None,
+                  face_geoms: Sequence[tuple[Box, Any]] | None = None,
+                  occluders: Sequence[tuple[Box, Any]] | None = None) -> list[Recognition]:
         """One ``Recognition`` per ``(H, W, 3)`` uint8 RGB crop.
 
         ``source_type`` is the kind of footage the crops come from (a manifest's
@@ -476,6 +478,8 @@ class Recognizer:
             return []
         if frame is not None and (boxes is None or len(boxes) != len(crops)):
             raise ValueError("recognize: a frame needs one box per crop")
+        if face_geoms is not None and len(face_geoms) != len(crops):
+            raise ValueError("recognize: face_geoms must match the number of crops")
         tensors = [self.preprocess(crop) for crop in crops]
         upright_spatial: np.ndarray | None = None
         if self.spatial is not None:
@@ -523,7 +527,29 @@ class Recognizer:
                     if choice.orientation == 0
                     else turned_spatial[slot[i]][choice.orientation - 1]
                 )
-                results.append(self._spatial_recognition(choice, row, sp_map, top_k=top_k, boost_context=boost_ctx))
+                vis_mask: np.ndarray | None = None
+                if occluders and face_geoms is not None:
+                    from cardvision.spatial.mask import compute_hand_visibility_mask
+
+                    f_box, f_quad = face_geoms[i]
+                    vis_mask = compute_hand_visibility_mask(
+                        f_box,
+                        occluders,
+                        int(sp_map.shape[1]),
+                        int(sp_map.shape[2]),
+                        face_quad=f_quad,
+                        orientation=choice.orientation,
+                    )
+                results.append(
+                    self._spatial_recognition(
+                        choice,
+                        row,
+                        sp_map,
+                        visibility_mask=vis_mask,
+                        top_k=top_k,
+                        boost_context=boost_ctx,
+                    )
+                )
             elif choice.look.top >= 0 and self.geometric is not None and self.geometric.applies(source_type, choice.accepted):
                 results.append(self._geometric_recognition(choice, row, crops[i], top_k=top_k, boost_context=boost_ctx))
             else:
@@ -645,6 +671,7 @@ class Recognizer:
         row: np.ndarray,
         spatial_chw: np.ndarray,
         *,
+        visibility_mask: np.ndarray | None = None,
         top_k: int | None = None,
         boost_context: tuple[np.ndarray, float] | None = None,
     ) -> Recognition:
@@ -654,7 +681,11 @@ class Recognizer:
         order = [int(c) for c in np.argsort(-row, kind="stable") if np.isfinite(row[c])]
         ranked = list(dict.fromkeys(self.ids[column] for column in order))
         best = {card_id: float(row[self._columns[card_id]].max()) for card_id in ranked}
-        result = self.spatial.verify_features(spatial_chw, [(card_id, best[card_id]) for card_id in ranked])
+        result = self.spatial.verify_features(
+            spatial_chw,
+            [(card_id, best[card_id]) for card_id in ranked],
+            visibility_mask=visibility_mask,
+        )
         fused = np.array(row, dtype=np.float64, copy=True)
         for found in result.candidates:
             for column in self._columns[found.card_id]:

@@ -302,12 +302,16 @@ class SpatialStage:
             for cell in range(p):
                 best[:, cell] = sim[:, cell, nbrs[cell]].max(axis=1)
 
-        if vis_flat is not None:
-            return best[:, vis_flat].mean(axis=1)
         if self.index.format_version == FORMAT_VERSION_V2:
             top_k = max(1, min(p, int(round(p * self.config.top_k_fraction))))
         else:
             top_k = min(self.config.top_k_cells, p)
+        if vis_flat is not None:
+            visible = best[:, vis_flat]
+            v_count = int(visible.shape[1])
+            if v_count <= top_k:
+                return visible.mean(axis=1)
+            return np.sort(visible, axis=1)[:, v_count - top_k :].mean(axis=1)
         return np.sort(best, axis=1)[:, p - top_k :].mean(axis=1)
 
     def _raw_scores(

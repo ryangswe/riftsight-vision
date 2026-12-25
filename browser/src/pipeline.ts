@@ -20,7 +20,7 @@
 import type { AABB, Candidate, Quad } from "./boxes.js";
 import type { EmbeddingBank } from "./bank.js";
 import { CropDiffCache, cropSignature16, DEFAULT_CROP_DIFF_THRESHOLD } from "./crop-diff.js";
-import { clipToFrame, DEFAULT_MIN_CROP_PX, FACE_CLASS, splitByClass, validBox } from "./detector/decode.js";
+import { clipToFrame, DEFAULT_MIN_CROP_PX, FACE_CLASS, HAND_CLASS, splitByClass, validBox } from "./detector/decode.js";
 import type { Frame, FrameDetector } from "./detector/detector.js";
 import type { BatchEmbedder } from "./embedder.js";
 import type { GeometricEvidence } from "./geometric/fusion.js";
@@ -38,6 +38,7 @@ import { type IdentityDisplay, type IdentityGroups, IdentityMap } from "./identi
 import { focusGroup, keepAfterNms, nmsPreOrder, recognizeFrame, type Orientation, type ScoredFrame, type ScoredProposal, type TiltedEvidence } from "./recognition.js";
 import { type AcceptRule, type AllowlistMode, type AllowlistOptions, DEFAULT_ACCEPT, EmbeddingRecognizer, type TopKCandidate } from "./recognizer.js";
 import { type SceneContext, toLayerCards } from "./scene.js";
+import type { OccluderRegion } from "./spatial/mask.js";
 import type { SpatialStage } from "./spatial/stage.js";
 import { CONFIRM_FRAMES, TemporalGate } from "./temporal-gate.js";
 import { TileMadGate } from "./tile-mad.js";
@@ -657,12 +658,34 @@ export class Pipeline {
     const focusScope = asked && this.geometric !== null;
     const focus = asked && !focusScope ? null : (options.focus ?? null);
     const tilted = this.tiltedRetry && options.tilted !== false ? { settings: this.tiltedRetry, focus } : null;
+    // Static-frame / crop-diff cache safety: if the pointer moved onto a face whose cached
+    // proposal was previously capped (`tiltedSkipped`), evict it so the tilted retry runs under
+    // the new pointer without waiting for the frame pixels to change.
+    if (tilted !== null && focus !== null && reuseProposals !== undefined && reuseProposals.size > 0) {
+      const fg = focusGroup(faces.map((f) => f.aabb), focus);
+      let cloned: Map<number, ScoredProposal> | null = null;
+      for (const i of fg) {
+        if (reuseProposals.get(i)?.tiltedSkipped === true) {
+          cloned ??= new Map(reuseProposals);
+          cloned.delete(i);
+        }
+      }
+      if (cloned !== null) reuseProposals = cloned.size > 0 ? cloned : undefined;
+    }
     const ambientMode: AmbientMode = options.ambientMode ?? "off";
     const focusOnly = options.focusOnly === true || ambientMode === "recognized-idle";
     const onlyIndices = focusOnly ? focusGroup(faces.map((f) => f.aabb), options.focus ?? null) : undefined;
     const allowlist = allowlistOptionsOf(options);
     const topK = options.topK !== undefined && options.topK > 0 ? Math.floor(options.topK) : undefined;
-    const needsSubOpts = onlyIndices !== undefined || reuseProposals !== undefined || allowlist !== undefined || topK !== undefined;
+    const handOccluders: OccluderRegion[] | undefined =
+      this.spatial !== null
+        ? valid
+            .filter((c) => c.cls === HAND_CLASS)
+            .map((c) => ({ aabb: c.aabb, ...(c.quad !== undefined ? { quad: c.quad } : {}) }))
+        : undefined;
+    const hasOccluders = handOccluders !== undefined && handOccluders.length > 0;
+    const needsSubOpts =
+      onlyIndices !== undefined || reuseProposals !== undefined || allowlist !== undefined || topK !== undefined || hasOccluders;
     const scored = await recognizeFrame(
       frame,
       this.embedder,
@@ -679,6 +702,7 @@ export class Pipeline {
             ...(reuseProposals !== undefined ? { cachedProposals: reuseProposals } : {}),
             ...(allowlist !== undefined ? { allowlist } : {}),
             ...(topK !== undefined ? { topK, names: this.names } : {}),
+            ...(hasOccluders ? { occluders: handOccluders } : {}),
           }
         : undefined,
       this.spatial,
@@ -753,15 +777,29 @@ export class Pipeline {
     const overrideKey = scoringKeyOf(opts);
     const sameScoring = overrideKey === state.scoringKey;
     const fg = focusGroup(state.faces.map((f) => f.aabb), focus);
-    const missing = new Set<number>();
-    for (const i of fg) {
-      if (!sameScoring || !state.proposals.has(i)) missing.add(i);
-    }
     const asked = opts.geometricScope === "focus";
     const focusScope = asked && this.geometric !== null;
     const tilted = this.tiltedRetry && opts.tilted !== false ? { settings: this.tiltedRetry, focus } : null;
+    const missing = new Set<number>();
+    let cachedProposals: Map<number, ScoredProposal> | undefined = sameScoring ? state.proposals : undefined;
+    for (const i of fg) {
+      const prev = sameScoring ? state.proposals.get(i) : undefined;
+      if (prev === undefined || (tilted !== null && prev.tiltedSkipped === true)) {
+        missing.add(i);
+        if (prev !== undefined && cachedProposals !== undefined) {
+          if (cachedProposals === state.proposals) cachedProposals = new Map(state.proposals);
+          cachedProposals.delete(i);
+        }
+      }
+    }
     const allowlist = allowlistOptionsOf(opts);
     const topK = opts.topK !== undefined && opts.topK > 0 ? Math.floor(opts.topK) : undefined;
+    const handOccluders: OccluderRegion[] | undefined =
+      this.spatial !== null
+        ? state.valid
+            .filter((c) => c.cls === HAND_CLASS)
+            .map((c) => ({ aabb: c.aabb, ...(c.quad !== undefined ? { quad: c.quad } : {}) }))
+        : undefined;
     const tRecognize = this.now();
     const scored = await recognizeFrame(
       state.frame,
@@ -775,9 +813,10 @@ export class Pipeline {
       focusScope ? focus : undefined,
       {
         onlyIndices: missing,
-        cachedProposals: sameScoring ? state.proposals : undefined,
+        cachedProposals,
         ...(allowlist !== undefined ? { allowlist } : {}),
         ...(topK !== undefined ? { topK, names: this.names } : {}),
+        ...(handOccluders !== undefined && handOccluders.length > 0 ? { occluders: handOccluders } : {}),
       },
       this.spatial,
     );

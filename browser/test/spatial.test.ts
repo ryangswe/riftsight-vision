@@ -28,6 +28,10 @@ import {
   type SpatialBits,
 } from "../src/spatial/index.js";
 import { LazyRangeSpatialIndex } from "../src/spatial/range-index.js";
+import { computeHandVisibilityMask } from "../src/spatial/mask.js";
+import { HAND_CLASS } from "../src/detector/decode.js";
+import type { BatchEmbedder } from "../src/embedder.js";
+import type { EmbeddingBank } from "../src/bank.js";
 import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, SpatialStage } from "../src/spatial/stage.js";
 import { createWorkerHost } from "../src/worker-host.js";
 import { createWorkerSession, plainLoad, type WorkerLike } from "../src/worker-session.js";
@@ -705,5 +709,109 @@ describe("spatial.bin format v2 (multi-scale CVSPAT\\0\\x02)", () => {
     await expect(
       loadSpatial(makeLoaded([channels, 15, 15]), "https://example.test/spatial_v2.bin", { fetchFn, lazy: true }),
     ).rejects.toThrow(/incompatible with recognizer \[32, 15, 15\]/);
+  });
+
+  it("auto-masks cls_hand occluders in Pipeline.analyze to rescue a 62.5% hand-occluded card", async () => {
+    const channels = 32;
+    const ids = ["TRUE", "RIVAL", "D1", "D2", "D3"];
+    const feats16 = ids.map((_, i) => makeFeatureMap(900 + i * 73, channels, 16, 16));
+    const bin = buildSpatialBinV2(ids, feats16, channels);
+    const stage = new SpatialStage(parseSpatialIndex(bin), {
+      ...DEFAULT_SPATIAL_CONFIG,
+      embeddingTopK: 5,
+      reorder: true,
+      minEvidence: 0.01,
+      fullEvidence: 0.25,
+    });
+
+    // Query spatial map has TRUE on top 6 rows (37.5%) and RIVAL on bottom 10 rows (62.5%).
+    const queryMap = feats16[1]!.slice();
+    for (let c = 0; c < channels; c++) {
+      for (let r = 0; r < 6; r++) {
+        for (let col = 0; col < 16; col++) {
+          const off = c * 256 + r * 16 + col;
+          queryMap[off] = feats16[0]![off]!;
+        }
+      }
+    }
+
+    // Verify computeHandVisibilityMask marks bottom 10 rows occluded (0) and top 6 rows visible (1).
+    const faceBox = { x: 20, y: 20, width: 80, height: 160 };
+    const handBox = { x: 10, y: 80, width: 100, height: 110 }; // covers y in [80, 180] = bottom 10/16 rows!
+    const mask = computeHandVisibilityMask(faceBox, [{ aabb: handBox }], 16, 16);
+    expect(mask).not.toBeNull();
+    for (let r = 0; r < 16; r++) {
+      for (let c = 0; c < 16; c++) {
+        expect(mask![r * 16 + c]).toBe(r < 6 ? 1 : 0);
+      }
+    }
+
+    // Wire a full Pipeline with a face detection + overlapping cls=2 hand detection.
+    const dim = 4;
+    const bank: EmbeddingBank = {
+      version: 1,
+      model: "test-vit",
+      dim,
+      tau: 0.62,
+      preprocessing: "dinov2_224",
+      ids,
+      matrix: new Float32Array([
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+        -0.5, -0.5, 0.5, 0.5,
+      ]),
+    };
+    const names = new Map(ids.map((id) => [id, id]));
+    const makePipeline = (withHand: boolean) => {
+      const detector: FrameDetector = {
+        lastTimings: null,
+        async propose() {
+          const dets = [
+            { aabb: faceBox, rect: { cx: 60, cy: 100, w: 80, h: 160, angle: 0 }, score: 0.95, cls: 0 },
+          ];
+          if (withHand) {
+            dets.push({ aabb: handBox, rect: { cx: 60, cy: 135, w: 100, h: 110, angle: 0 }, score: 0.8, cls: HAND_CLASS });
+          }
+          return dets;
+        },
+      };
+      // Ambiguous cosine embedding slightly leaning toward RIVAL (below tau=0.62) so SpatialStage runs.
+      const embedder: BatchEmbedder = {
+        async embedBatch(_b, count) {
+          const out = new Float32Array(count * dim);
+          for (let i = 0; i < count; i++) out.set([0.57, 0.59, 0.1, 0.1], i * dim);
+          return out;
+        },
+        async embedBatchWithSpatial(_b, count) {
+          const embeddings = new Float32Array(count * dim);
+          const spatial = new Float32Array(count * channels * 256);
+          for (let i = 0; i < count; i++) {
+            embeddings.set([0.57, 0.59, 0.1, 0.1], i * dim);
+            spatial.set(queryMap, i * channels * 256);
+          }
+          return { embeddings, spatial, channels, gridH: 16, gridW: 16 };
+        },
+      };
+      return new Pipeline({
+        detector,
+        embedder,
+        bank,
+        names,
+        classNames: ["face", "back", "hand"],
+        accept: { tau: 0.62, delta: 0.05, rotationRetry: false },
+        spatial: stage,
+      });
+    };
+
+    const frame = { data: new Uint8ClampedArray(200 * 220 * 4).fill(128), width: 200, height: 220 };
+    const withoutHand = await makePipeline(false).analyze(frame, 0);
+    const withHand = await makePipeline(true).analyze(frame, 0);
+
+    // Without cls_hand mask, RIVAL's 62.5% occluding patch dominates; WITH cls_hand mask, TRUE wins cleanly!
+    expect(withoutHand.boxes[0]!.face!.topId).toBe("RIVAL");
+    expect(withHand.boxes[0]!.face!.cardId).toBe("TRUE");
+    expect(withHand.boxes[0]!.face!.accepted).toBe(true);
   });
 });
