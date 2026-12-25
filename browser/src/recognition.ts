@@ -13,6 +13,7 @@ import { evidenceToJson, fuseRow, type GeometricEvidence } from "./geometric/fus
 import type { GeometricStage, VerifyItem } from "./geometric/stage.js";
 import type { AcceptRule, AllowlistOptions, EmbeddingRecognizer, ScoredMatch, TopKCandidate } from "./recognizer.js";
 import type { SpatialStage } from "./spatial/stage.js";
+import { computeHandVisibilityMask, type OccluderRegion } from "./spatial/mask.js";
 import { outlineRect, tiltedRects, type TiltedRetrySettings } from "./tilt.js";
 
 /** Among boxes whose look reaches tau, one that overlaps a better one by this much is dropped. */
@@ -277,6 +278,9 @@ export interface RecognizeSubsetOptions {
   topK?: number;
   /** Optional card-id -> name map used to populate `TopKCandidate.name`. */
   names?: ReadonlyMap<string, string>;
+  /** Optional physical occluder boxes/quads (e.g. `cls === 2` hands) used to mask occluded
+   *  patch cells automatically when `SpatialStage` verifies a card. */
+  occluders?: readonly OccluderRegion[];
 }
 
 /** Check cropped integer width/height without allocating RGBA pixels. */
@@ -337,12 +341,14 @@ export async function recognizeFrame(
   const allowlistOpts = subset?.allowlist;
   const topKCount = subset?.topK !== undefined && subset.topK > 0 ? Math.floor(subset.topK) : 0;
   const namesMap = subset?.names;
+  const occluders = subset?.occluders;
   const scoringSub: RecognizeSubsetOptions | undefined =
-    allowlistOpts !== undefined || topKCount > 0
+    allowlistOpts !== undefined || topKCount > 0 || (occluders !== undefined && occluders.length > 0)
       ? {
           ...(allowlistOpts !== undefined ? { allowlist: allowlistOpts } : {}),
           ...(topKCount > 0 ? { topK: topKCount } : {}),
           ...(namesMap !== undefined ? { names: namesMap } : {}),
+          ...(occluders !== undefined && occluders.length > 0 ? { occluders } : {}),
         }
       : undefined;
 
@@ -541,7 +547,14 @@ export async function recognizeFrame(
           spGridH = turnedSpatial!.gridH;
           spGridW = turnedSpatial!.gridW;
         }
-        const result = await spatial.verifyFeaturesAsync(spBuf, recognizer.rankCards(row), spOff, spGridH, spGridW);
+        const visMask =
+          occluders !== undefined && occluders.length > 0
+            ? computeHandVisibilityMask(kept[i]!.aabb, occluders, spGridH, spGridW, {
+                ...(kept[i]!.quad !== undefined ? { faceQuad: kept[i]!.quad } : {}),
+                orientation: ori,
+              })
+            : null;
+        const result = await spatial.verifyFeaturesAsync(spBuf, recognizer.rankCards(row), spOff, spGridH, spGridW, visMask);
         const fused = fuseRow(row, result.candidates, (cardId) => recognizer.columnsOf(cardId));
         const look = spatial.reorder ? recognizer.lookOf(fused) : recognizer.lookWithin(fused, recognizer.lookOf(row).row);
         const { row: _top, ...match } = look;

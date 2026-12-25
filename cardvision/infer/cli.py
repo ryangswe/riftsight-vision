@@ -43,6 +43,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                         help="the geometric stage's settings file, which pins its descriptor index: the recognizer's "
                              "candidates are verified with local features (needs the geometric extra). It may be "
                              "given with --release; without it nothing changes")
+    parser.add_argument("--spatial", metavar="S.json",
+                        help="the compact spatial-patch stage's settings file (spatial.json pinning spatial.bin): "
+                             "verifies recognizer candidates with multi-scale patch MaxSim and automatic cls_hand "
+                             "visibility masking (zero OpenCV dependency)")
     parser.add_argument("--art", metavar="DIR_OR_URL",
                         help="folder or URL base that the catalog's art paths are resolved against (contact sheet only)")
     parser.add_argument("--annotate", metavar="DIR", help="write each frame with its boxes and names drawn")
@@ -218,6 +222,8 @@ def _run(args: argparse.Namespace) -> int:
     spec = spec_from_arguments(args.release, args.detector, args.recognizer, args.bank, args.catalog, args.accept)
     if args.geometric:
         spec = spec.replacing(geometric=args.geometric)
+    if args.spatial:
+        spec = spec.replacing(spatial=args.spatial)
     expand_inputs(args.inputs)  # fail on a missing input before any model is loaded
     max_rows = DEFAULT_MAX_ROWS if args.contact_sheet_rows is None else args.contact_sheet_rows
     if max_rows < 1:

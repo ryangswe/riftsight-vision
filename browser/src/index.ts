@@ -118,7 +118,7 @@ export { type EmbeddingBank, parseBank } from "./bank.js";
 export { languageName, viewerLanguage } from "./language.js";
 export { type AnalysisMode, cadenceMs, type GeometricScope, type MeasuredPacingOption, type SessionMode } from "./cadence.js";
 export { analysisSize, captureFrame, type FrameSource, MAX_ANALYSIS_WIDTH, MIN_ANALYSIS_WIDTH } from "./capture.js";
-export { type DecodeSettings, decodeDetections, decodeQuadDetections, DEFAULT_DECODE, validBox, validQuadDetections } from "./detector/decode.js";
+export { BACK_CLASS, type DecodeSettings, decodeDetections, decodeQuadDetections, DEFAULT_DECODE, FACE_CLASS, HAND_CLASS, validBox, validQuadDetections } from "./detector/decode.js";
 export { Detector, type DetectorSettings, type Frame, type FrameDetector } from "./detector/detector.js";
 export { DEFAULT_LETTERBOX, letterboxBgr, letterboxGeometry, type LetterboxSettings, toDetectorTensor } from "./detector/letterbox.js";
 export {
@@ -167,6 +167,12 @@ export {
   type SpatialScale,
 } from "./spatial/index.js";
 export { LazyRangeSpatialIndex, type LazySpatialOptions } from "./spatial/range-index.js";
+export {
+  computeHandVisibilityMask,
+  DEFAULT_MIN_VISIBLE_FRACTION,
+  type OccluderRegion,
+  type VisibilityMaskOptions,
+} from "./spatial/mask.js";
 export { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
 export type { SpatialStatus } from "./messages.js";
 export { type AnalysisState, FrameScheduler, HOVER_MAX_AGE_MS, replyRejection } from "./frame-scheduler.js";

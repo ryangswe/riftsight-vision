@@ -314,3 +314,78 @@ console.log(JSON.stringify({{ formatVersion: idx.formatVersion, stride: idx.stri
             assert p.card_id == t["cardId"]
             assert abs(p.evidence - t["evidence"]) < 1e-4, (p, t)
             assert abs(p.fused - t["fused"]) < 1e-4, (p, t)
+
+
+def test_hand_visibility_mask_geometry_trimming_and_ts_parity() -> None:
+    from cardvision.spatial.mask import compute_hand_visibility_mask
+
+    face_box = (100.0, 100.0, 80.0, 120.0)
+    # No overlapping hand -> None
+    assert compute_hand_visibility_mask(face_box, [((300.0, 300.0, 40.0, 40.0), None)], 16, 16) is None
+
+    # Hand covering bottom half of AABB (y in [160, 220])
+    hand_bot = ((90.0, 160.0, 100.0, 80.0), None)
+    m0 = compute_hand_visibility_mask(face_box, [hand_bot], 16, 16, orientation=0)
+    assert m0 is not None and m0.shape == (16, 16)
+    assert float(m0[:8, :].min()) == 1.0 and float(m0[8:, :].max()) == 0.0
+
+    # Orientation 1 (90 deg CCW): top 8 rows move to left 8 columns
+    m1 = compute_hand_visibility_mask(face_box, [hand_bot], 16, 16, orientation=1)
+    assert m1 is not None and np.array_equal(m1, np.rot90(m0, 1))
+
+    # Nearly full coverage (< 15% visible) -> safely falls back to None
+    giant_hand = ((0.0, 0.0, 400.0, 400.0), None)
+    assert compute_hand_visibility_mask(face_box, [giant_hand], 16, 16) is None
+
+    # Light occlusion (15% hand + 15% glare): visibility mask trims within visible cells instead of losing glare robustness
+    rng = np.random.default_rng(123)
+    ids = ["TRUE", "RIVAL", "D1", "D2"]
+    c = 32
+    maps = rng.standard_normal((len(ids), c, 16, 16)).astype(np.float32)
+    cells16 = normalize_spatial_chw(maps)
+    specs = (SpatialScaleSpec(8, 8, bits=1, threshold=0.05, weight=1.0),)
+    body = encode_spatial_v2(
+        ids,
+        [(sc, pool_spatial_cells(cells16, 16, 16, sc.grid_h, sc.grid_w)) for sc in specs],
+        layer="patch_tokens",
+    )
+    stage = SpatialStage(SpatialConfig(embedding_top_k=4, reorder=True, min_evidence=0.01, full_evidence=0.05), decode_spatial(body))
+    query = maps[0].copy()
+    # Bottom 2 rows occluded by hand, top 2 rows corrupted by specular glare (noise)
+    query[:, 14:, :] = maps[1][:, 14:, :]
+    query[:, :2, :] = rng.standard_normal((c, 2, 16)).astype(np.float32) * 5.0
+    vis = np.ones((16, 16), dtype=np.float32)
+    vis[14:, :] = 0.0
+    res_light = stage.verify_features(query, [(cid, 0.55) for cid in ids], visibility_mask=vis)
+    by_id = {v.card_id: v for v in res_light.candidates}
+    assert by_id["TRUE"].fused > by_id["RIVAL"].fused + 0.05
+
+    # Bit-exact Python <-> TS parity on tilted quad + hand quad across orientations 0..3
+    bundle = Path(__file__).resolve().parents[1] / "browser" / "dist" / "cardvision.js"
+    if not shutil.which("node") or not bundle.is_file():
+        return
+    face_quad = ((120.0, 90.0), (190.0, 110.0), (160.0, 210.0), (90.0, 190.0))
+    hand_quad = ((110.0, 145.0), (205.0, 155.0), (195.0, 225.0), (100.0, 215.0))
+    f_box = (90.0, 90.0, 100.0, 120.0)
+    h_box = (100.0, 145.0, 105.0, 80.0)
+    py_masks = {}
+    for ori in range(4):
+        pm = compute_hand_visibility_mask(f_box, [(h_box, hand_quad)], 16, 16, face_quad=face_quad, orientation=ori)
+        assert pm is not None
+        py_masks[str(ori)] = [int(v) for v in pm.ravel().tolist()]
+
+    script = f"""
+import {{ computeHandVisibilityMask }} from {json.dumps(bundle.as_uri())};
+const faceBox = {{ x: 90, y: 90, width: 100, height: 120 }};
+const faceQuad = {json.dumps([list(p) for p in face_quad])};
+const occ = [{{ aabb: {{ x: 100, y: 145, width: 105, height: 80 }}, quad: {json.dumps([list(p) for p in hand_quad])} }}];
+const out = {{}};
+for (const ori of [0, 1, 2, 3]) {{
+  const m = computeHandVisibilityMask(faceBox, occ, 16, 16, {{ faceQuad, orientation: ori }});
+  out[String(ori)] = m ? Array.from(m) : null;
+}}
+console.log(JSON.stringify(out));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    ts_masks = json.loads(proc.stdout)
+    assert ts_masks == py_masks

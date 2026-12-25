@@ -35,7 +35,7 @@ from typing import Any
 import numpy as np
 
 from cardvision.core.catalog import Catalog
-from cardvision.core.constants import DETECTOR_FACE_CLASS, DETECTOR_MIN_CROP_PX
+from cardvision.core.constants import DETECTOR_FACE_CLASS, DETECTOR_HAND_CLASS, DETECTOR_MIN_CROP_PX
 from cardvision.core.onnx import DEFAULT_PROVIDERS
 from cardvision.detect import Detection, Detector, Quad, class_name, warp_quad_rgb
 from cardvision.infer.frames import MAX_ANALYSIS_WIDTH, MIN_ANALYSIS_WIDTH, Frame, analysis_frame
@@ -547,6 +547,17 @@ class Pipeline:
             )
         if top_k is not None:
             context["top_k"] = top_k
+        if getattr(self.recognizer, "spatial", None) is not None:
+            hand_occluders = [
+                (frame_box(d, 1.0, 1.0, cut.analysis_width, cut.analysis_height), d.quad)
+                for d in cut.detections
+                if d.cls == DETECTOR_HAND_CLASS
+            ]
+            if hand_occluders:
+                context["face_geoms"] = [
+                    (cut.boxes[i], cut.detections[i].quad) for i in cut.crops
+                ]
+                context["occluders"] = hand_occluders
         found = self.recognizer.recognize(crops, **context)
         recognitions = dict(zip(cut.crops, found))
         return cut.result(recognitions, cut.crops, name, source, t, started)
