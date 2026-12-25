@@ -271,6 +271,8 @@ describe("quad decode, release schema, pipeline, and inspector", () => {
     const badAabbHandThr = makeDoc(false);
     (badAabbHandThr.detector.decode as Record<string, unknown>).handThreshold = 0.55;
     expect("error" in parseRelease(badAabbHandThr)).toBe(true);
+    const badAabbCalHandThr = { ...makeDoc(false), calibration: { handThreshold: 0.55 } };
+    expect("error" in parseRelease(badAabbCalHandThr)).toBe(true);
   });
 
   it("threads quad through Pipeline, recognizeFrame, and Inspector hit-test/reconstruction", async () => {

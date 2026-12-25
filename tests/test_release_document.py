@@ -659,3 +659,12 @@ def test_a_tilted_retry_block_that_cannot_be_used_is_refused(folder):
         R.build_release(folder / "other.json", **components(folder, settings={"tiltedRetry": {"scales": [2.0]}}))
     errors = rewrite(folder, lambda doc: doc.update(tiltedRetry={"scales": [1.0], "maxFacesPerFrame": 0, "budgetMs": 10}))
     assert errors == ["tiltedRetry.maxFacesPerFrame must be a whole number above 0"]
+
+
+def test_calibration_hand_threshold_requires_hand_class(folder):
+    # Toy detector has ["face", "back"] only, so calibration.handThreshold must be refused.
+    errors = rewrite(folder, lambda doc: doc.update(calibration={"handThreshold": 0.55}))
+    assert errors == ['calibration.handThreshold requires "hand" in detector.decode.classes']
+    # Non-hand calibration keys (tau, delta, minRawScore) are accepted cleanly.
+    ok_errors = rewrite(folder, lambda doc: doc.update(calibration={"tau": 0.62, "delta": 0.05, "minRawScore": 0.5}))
+    assert ok_errors == []

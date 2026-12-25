@@ -298,7 +298,12 @@ export function parseRelease(raw: unknown): { release: VisionRelease } | { error
       outCal.minRawScore = cal.minRawScore;
     }
     if ("handThreshold" in cal) {
-      if (!isNum(cal.handThreshold) || !(cal.handThreshold > 0 && cal.handThreshold < 1)) return fail("calibration.handThreshold must be a number between 0 and 1");
+      if (!settings.classes.includes("hand")) {
+        return fail('calibration.handThreshold requires "hand" in detector.decode.classes');
+      }
+      if (!isNum(cal.handThreshold) || !(cal.handThreshold > 0 && cal.handThreshold < 1)) {
+        return fail("calibration.handThreshold must be a number between 0 and 1");
+      }
       outCal.handThreshold = cal.handThreshold;
     }
     calibration = outCal;

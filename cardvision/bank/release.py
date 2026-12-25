@@ -611,8 +611,12 @@ def release_errors(doc: Any, root: str | Path) -> list[str]:
                 errors.append("calibration.delta must be a number from 0 to below 1")
             if "minRawScore" in cal and (not _is_number(cal["minRawScore"]) or not 0 <= cal["minRawScore"] <= 1):
                 errors.append("calibration.minRawScore must be a number from 0 to 1")
-            if "handThreshold" in cal and (not _is_number(cal["handThreshold"]) or not 0 < cal["handThreshold"] < 1):
-                errors.append("calibration.handThreshold must be a number between 0 and 1")
+            if "handThreshold" in cal:
+                det_classes = det.get("decode", {}).get("classes") if isinstance(det.get("decode"), Mapping) else None
+                if not isinstance(det_classes, list) or "hand" not in det_classes:
+                    errors.append('calibration.handThreshold requires "hand" in detector.decode.classes')
+                elif not _is_number(cal["handThreshold"]) or not 0 < cal["handThreshold"] < 1:
+                    errors.append("calibration.handThreshold must be a number between 0 and 1")
     hover = doc["hover"]
     if hover.get("selection") not in HOVER_SELECTIONS:
         errors.append(f"hover.selection {hover.get('selection')!r} is not one of {list(HOVER_SELECTIONS)}")

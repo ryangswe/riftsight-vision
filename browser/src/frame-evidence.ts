@@ -142,7 +142,7 @@ export function toFrameEvidence(
     schemaVersion: FRAME_EVIDENCE_SCHEMA_VERSION,
     frame: analysis.frame,
     tSec,
-    discontinuity: boardStep ? boardStep.discontinuity : analysis.discontinuity,
+    discontinuity: Boolean(analysis.discontinuity || boardStep?.discontinuity),
     cards,
     hands,
     tracks,

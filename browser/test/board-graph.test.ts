@@ -15,6 +15,7 @@ import {
   type BoardObservation,
 } from "../src/board-graph.js";
 import type { FrameAnalysis } from "../src/pipeline.js";
+import { toFrameEvidence } from "../src/frame-evidence.js";
 import { solidFrame } from "./support.js";
 
 function unitVec(axis: number, dim = 8): Float32Array {
@@ -382,5 +383,19 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
     const f0Under = vod.consolidateBidirectional().get(0)!.find((s) => s.lockedCardId === "UNDER")!;
     expect(f0Under.provenance).toBe("backfilled");
     expect(f0Under.confirmed).toBe(false);
+
+    // Phase 4 Finding 8d: toFrameEvidence preserves discontinuity when either analysis or boardStep signals one
+    const analysisDisc: FrameAnalysis = {
+      frame: { width: 1280, height: 720 },
+      boxes: [],
+      hover: { selection: "accepted-nms", cards: [] },
+      tracks: { shown: false, cards: [] },
+      discontinuity: true,
+      retried: 0,
+      embeddings: 0,
+      timings: { detectorMs: 1, recognizeMs: 0, analyzeMs: 1 },
+    };
+    const ev = toFrameEvidence(analysisDisc, 1.0, new BoardGraph().step(1.0, []));
+    expect(ev.discontinuity).toBe(true);
   });
 });
