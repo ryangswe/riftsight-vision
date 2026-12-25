@@ -9,6 +9,25 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-25
+
+Consolidated universal-TCG vision milestone preparing the pre-1.0 API freeze: native 4-corner quad
+detection (`13 + C` columns, Polygon NMS, pure projective homography warp), occlusion-aware
+`SpatialStage` auto-masking & `minRawScore` OOB floor, hardened Layer-2/3 `BoardGraph` (hand
+occlusion, decklist & zone soft priors, face↔back flip resets, structured `MISSING` /
+`OCCLUDED_BY` snapshots), dual-tier `requiresWebGpu` remote selection & Tier-1 → Tier-2 cascade,
+native quad YOLOX & `DINOv2-S` spatial trainers/exporters, canonical `FrameEvidenceV1`, optional
+`release.json` `calibration` / `handThreshold` metadata, and the 3-tier `@cardvision/core` API
+split. Existing 2-class AABB, `full128`, and `spatial.bin` v1 (`CVSPAT\0\x01`) releases and
+`PROTOCOL_VERSION` 2 remain fully backward-compatible.
+
+**Changes that may need action:** `@cardvision/core` now splits its exports across three tiers:
+stable `.` / `./wasm` (`<= 45` exports), `@cardvision/core/experimental` (`BoardGraph`,
+`SpatialStage`, `LazyRangeSpatialIndex`, `computeHandVisibilityMask`, quad geometry), and
+`@cardvision/core/internal` (low-level codecs, runners, preprocessing). Consumers importing
+`BoardGraph`, `SpatialStage`, quad helpers, or low-level internals from `@cardvision/core` should
+update those import paths to `@cardvision/core/experimental` or `@cardvision/core/internal`.
+
 ### Added
 
 - **3-tier `@cardvision/core` API freeze, canonical `FrameEvidenceV1`, & optional `release.json` `calibration` metadata (Phase 4):**
@@ -2499,7 +2518,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.17.0...v0.18.0
