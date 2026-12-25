@@ -13,10 +13,12 @@ import pytest
 
 from cardvision import cli
 from cardvision.infer.board_graph import (
+    DETECTOR_HAND_CLASS,
     BoardCandidate,
     BoardGraph,
     BoardGraphConfig,
     BoardObservation,
+    ZonePrior,
     solve_assignment,
 )
 from test_infer_cli import release, run, setup  # noqa: F401
@@ -128,12 +130,16 @@ def test_board_graph_discontinuity_bounded_memory_and_bidirectional_vod() -> Non
     assert f2_under.propagated_backward is True and f2_under.confirmed is True
 
 
-def test_infer_cli_board_graph_flags_and_guards(setup, release, capsys) -> None:  # noqa: F811
+def test_infer_cli_board_graph_flags_and_guards(setup, release, tmp_path, capsys) -> None:  # noqa: F811
     # Fail-fast guards (usage errors exit with code 2)
     assert cli.main(["infer", "a.png", "--bidirectional"]) == 2
     assert "--bidirectional requires --board-graph" in capsys.readouterr().err
     assert cli.main(["infer", "a.png", "--board-graph", "--scan"]) == 2
     assert "--board-graph cannot be combined with --scan" in capsys.readouterr().err
+    assert cli.main(["infer", "a.png", "--board-decklist", "deck.txt"]) == 2
+    assert "--board-decklist and --board-zone-priors require --board-graph" in capsys.readouterr().err
+    assert cli.main(["infer", "a.png", "--board-zone-priors", "zones.json"]) == 2
+    assert "--board-decklist and --board-zone-priors require --board-graph" in capsys.readouterr().err
 
     # Causal --board-graph on toy release image
     code, records, err = run(capsys, str(setup.image), "--release", str(release / "release.json"), "--board-graph")
@@ -142,6 +148,30 @@ def test_infer_cli_board_graph_flags_and_guards(setup, release, capsys) -> None:
     assert records[0]["boardGraph"]["frameIndex"] == 0
     assert isinstance(records[0]["boardGraph"]["tracks"], list)
 
+    # Layer-3 --board-decklist and --board-zone-priors on toy release image
+    deck_file = tmp_path / "deck.json"
+    deck_file.write_text(json.dumps(["CARD-1"]), encoding="utf-8")
+    zones_file = tmp_path / "zones.json"
+    zones_file.write_text(
+        json.dumps([{"name": "seat-a", "rect": [0.0, 0.5, 1.0, 1.0], "cards": ["CARD-1"], "boost": 0.06}]),
+        encoding="utf-8",
+    )
+    code_p, records_p, err_p = run(
+        capsys,
+        str(setup.image),
+        "--release",
+        str(release / "release.json"),
+        "--board-graph",
+        "--board-decklist",
+        str(deck_file),
+        "--board-decklist-boost",
+        "0.05",
+        "--board-zone-priors",
+        str(zones_file),
+    )
+    assert code_p == 0, err_p
+    assert len(records_p) == 1 and "boardGraph" in records_p[0]
+
     # Bidirectional --board-graph --bidirectional on toy release image
     code_b, records_b, err_b = run(
         capsys, str(setup.image), "--release", str(release / "release.json"), "--board-graph", "--bidirectional"
@@ -149,6 +179,110 @@ def test_infer_cli_board_graph_flags_and_guards(setup, release, capsys) -> None:
     assert code_b == 0, err_b
     assert len(records_b) == 1 and records_b[0]["boardGraph"]["bidirectional"] is True
     assert records_b[0]["boardGraph"]["discontinuity"] is False
+
+
+def test_board_graph_hand_class_occlusion_and_stationary_persistence() -> None:
+    graph = BoardGraph(BoardGraphConfig(max_hand_occluded_sec=2.0, empty_remove_sec=0.5))
+    slot = (100.0, 100.0, 100.0, 140.0)
+    hand_partial = (120.0, 140.0, 120.0, 100.0)  # covers ~57% of slot
+    hand_full = (90.0, 90.0, 130.0, 160.0)  # covers 100% of slot
+
+    # Frame 0: Card A + an unrelated hand elsewhere -> hand NEVER spawns a track!
+    far_hand = BoardObservation(det_index=1, box=(400.0, 10.0, 90.0, 90.0), det_score=0.9, cls=DETECTOR_HAND_CLASS)
+    s0 = graph.step(0.0, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.84, margin=0.20, axis=0), far_hand])
+    assert len(s0.tracks) == 1
+    assert s0.tracks[0].track_id == "T1" and s0.tracks[0].state == "VISIBLE" and s0.tracks[0].locked_card_id == "CARD-A"
+
+    # Frame 1: Hand partially overlaps card while recognizer returns noisy misread -> OCCLUDED_BY(["HAND"]), belief frozen!
+    hand_obs = BoardObservation(det_index=1, box=hand_partial, det_score=0.92, cls=DETECTOR_HAND_CLASS)
+    s1 = graph.step(
+        0.2,
+        [
+            _make_obs(0, slot, card_id="WRONG-Z", name="Wrong", sim=0.90, margin=0.30, accepted=True, axis=3, motion=0.0),
+            hand_obs,
+        ],
+    )
+    assert len(s1.tracks) == 1
+    assert s1.tracks[0].state == "OCCLUDED_BY"
+    assert s1.tracks[0].occluded_by == ("HAND",)
+    assert s1.tracks[0].locked_card_id == "CARD-A"
+
+    # Frames 2..3: Stationary hand completely hides card (card missing, local motion = 0) beyond empty_remove_sec (0.5s)
+    # but within max_hand_occluded_sec (2.0s) -> stays OCCLUDED_BY(["HAND"])!
+    s2 = graph.step(0.6, [BoardObservation(det_index=0, box=hand_full, det_score=0.93, cls=DETECTOR_HAND_CLASS)])
+    assert len(s2.tracks) == 1 and s2.tracks[0].state == "OCCLUDED_BY" and s2.tracks[0].occluded_by == ("HAND",)
+    s3 = graph.step(1.8, [], hand_boxes=[hand_full])
+    assert len(s3.tracks) == 1 and s3.tracks[0].state == "OCCLUDED_BY" and s3.tracks[0].occluded_by == ("HAND",)
+
+    # Frame 4: Hand lifts, card reappears -> settles back to VISIBLE with original T1 & CARD-A!
+    graph.step(2.0, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.80, margin=0.18, axis=0)])
+    s5 = graph.step(2.2, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.81, margin=0.19, axis=0)])
+    assert len(s5.tracks) == 1 and s5.tracks[0].track_id == "T1" and s5.tracks[0].state == "VISIBLE"
+
+    # Frame 5..6: Hand covers card longer than max_hand_occluded_sec -> cleanly REMOVED.
+    graph.step(2.4, [], hand_boxes=[hand_full])
+    s_exp = graph.step(4.6, [], hand_boxes=[hand_full])
+    assert s_exp.tracks == ()
+
+
+def test_board_graph_layer3_decklist_and_zone_soft_priors() -> None:
+    with pytest.raises(ValueError, match="empty area"):
+        ZonePrior(name="bad", rect=(0.5, 0.5, 0.5, 1.0), identities=frozenset({"A"}))
+
+    # Ambiguous card: RIVAL-X is 0.57, DECK-1 is 0.55 (raw top1 is RIVAL-X with tiny margin 0.02).
+    # With decklist soft prior (+0.08), DECK-1 becomes 0.63 vs 0.57 (margin 0.06 >= 0.055) -> locks DECK-1!
+    ambig_box = (100.0, 500.0, 100.0, 140.0)
+    ambig_obs = BoardObservation(
+        det_index=0,
+        box=ambig_box,
+        det_score=0.95,
+        cls=0,
+        top_candidates=(
+            BoardCandidate(identity="RIVAL-X", card_id="RIVAL-X", name="Rival", similarity=0.57),
+            BoardCandidate(identity="DECK-1", card_id="DECK-1", name="Deck Card", similarity=0.55),
+        ),
+        top1_sim=0.57,
+        margin=0.02,
+        raw_accepted=False,
+    )
+    # High-confidence off-list card (e.g. token / sideboard surprise): 0.85 vs 0.55 -> NOT hard-blocked!
+    offlist_box = (320.0, 500.0, 100.0, 140.0)
+    offlist_obs = BoardObservation(
+        det_index=1,
+        box=offlist_box,
+        det_score=0.95,
+        cls=0,
+        top_candidates=(
+            BoardCandidate(identity="OFFLIST-TOK", card_id="OFFLIST-TOK", name="Surprise Token", similarity=0.85),
+            BoardCandidate(identity="DECK-1", card_id="DECK-1", name="Deck Card", similarity=0.55),
+        ),
+        top1_sim=0.85,
+        margin=0.30,
+        raw_accepted=True,
+    )
+
+    graph = BoardGraph(BoardGraphConfig(decklist_identities=frozenset({"DECK-1"}), decklist_boost=0.08))
+    s0 = graph.step(0.0, [ambig_obs, offlist_obs], frame_size=(1280, 720))
+    by_det = s0.by_det_index
+    assert by_det[0].locked_card_id == "DECK-1" and by_det[0].state == "VISIBLE"
+    assert by_det[1].locked_card_id == "OFFLIST-TOK" and by_det[1].state == "VISIBLE"
+
+    # Seat-specific ZonePrior: top half boosts SEAT-TOP, bottom half boosts SEAT-BOT.
+    z_graph = BoardGraph()
+    z_graph.set_decklist_prior(None)
+    z_graph.set_zone_priors([
+        ZonePrior(name="seat-top", rect=(0.0, 0.0, 1.0, 0.5), identities=frozenset({"SEAT-TOP"}), boost=0.08),
+        ZonePrior(name="seat-bot", rect=(0.0, 0.5, 1.0, 1.0), identities=frozenset({"SEAT-BOT"}), boost=0.08),
+    ])
+    cands_pair = (
+        BoardCandidate(identity="SEAT-TOP", card_id="SEAT-TOP", name="Top Card", similarity=0.56),
+        BoardCandidate(identity="SEAT-BOT", card_id="SEAT-BOT", name="Bot Card", similarity=0.56),
+    )
+    top_obs = BoardObservation(det_index=0, box=(200.0, 80.0, 100.0, 140.0), det_score=0.95, top_candidates=cands_pair, top1_sim=0.56, margin=0.0)
+    bot_obs = BoardObservation(det_index=1, box=(200.0, 480.0, 100.0, 140.0), det_score=0.95, top_candidates=cands_pair, top1_sim=0.56, margin=0.0)
+    zs = z_graph.step(0.0, [top_obs, bot_obs], frame_size=(1280, 720))
+    assert zs.by_det_index[0].locked_card_id == "SEAT-TOP"
+    assert zs.by_det_index[1].locked_card_id == "SEAT-BOT"
 
 
 def test_python_browser_board_graph_parity() -> None:
@@ -242,3 +376,116 @@ console.log(JSON.stringify({{ steps, bidir }}));
         assert len(ts_out["bidir"][k]) == len(py_bidir[k])
         for ts_t, py_t in zip(ts_out["bidir"][k], py_bidir[k], strict=True):
             _assert_snap_equal(ts_t, py_t)
+
+
+def test_python_browser_board_graph_hand_and_priors_parity() -> None:
+    bundle = Path(__file__).resolve().parents[1] / "browser" / "dist" / "cardvision.js"
+    if not shutil.which("node") or not bundle.is_file():
+        pytest.skip("requires node and built browser/dist/cardvision.js")
+
+    slot_bot = (150.0, 480.0, 100.0, 140.0)
+    slot_top = (150.0, 80.0, 100.0, 140.0)
+    hand_over_bot = (135.0, 470.0, 130.0, 160.0)
+    cands_bot = (
+        BoardCandidate(identity="RIVAL-X", card_id="RIVAL-X", name="Rival", similarity=0.57),
+        BoardCandidate(identity="DECK-BOT", card_id="DECK-BOT", name="Bot Deck", similarity=0.55),
+    )
+    cands_top = (
+        BoardCandidate(identity="RIVAL-Y", card_id="RIVAL-Y", name="Rival Y", similarity=0.57),
+        BoardCandidate(identity="ZONE-TOP", card_id="ZONE-TOP", name="Top Zone", similarity=0.55),
+    )
+    frames = [
+        (
+            0.0,
+            [
+                BoardObservation(det_index=0, box=slot_bot, det_score=0.95, top_candidates=cands_bot, top1_sim=0.57, margin=0.02),
+                BoardObservation(det_index=1, box=slot_top, det_score=0.95, top_candidates=cands_top, top1_sim=0.57, margin=0.02),
+            ],
+            [],
+        ),
+        # Hand covers slot_bot via cls=2 while slot_top stays visible.
+        (
+            0.4,
+            [
+                BoardObservation(det_index=0, box=slot_top, det_score=0.95, top_candidates=cands_top, top1_sim=0.57, margin=0.02),
+                BoardObservation(det_index=1, box=hand_over_bot, det_score=0.92, cls=DETECTOR_HAND_CLASS),
+            ],
+            [],
+        ),
+        # Explicit hand_boxes keeps slot_bot OCCLUDED_BY(["HAND"]) across empty_remove_sec.
+        (
+            2.0,
+            [BoardObservation(det_index=0, box=slot_top, det_score=0.95, top_candidates=cands_top, top1_sim=0.57, margin=0.02)],
+            [hand_over_bot],
+        ),
+        # Hand lifts -> slot_bot reappears and restores T1.
+        (
+            2.4,
+            [
+                BoardObservation(det_index=0, box=slot_bot, det_score=0.95, top_candidates=cands_bot, top1_sim=0.57, margin=0.02),
+                BoardObservation(det_index=1, box=slot_top, det_score=0.95, top_candidates=cands_top, top1_sim=0.57, margin=0.02),
+            ],
+            [],
+        ),
+    ]
+
+    py_graph = BoardGraph(
+        BoardGraphConfig(
+            decklist_identities=frozenset({"DECK-BOT"}),
+            decklist_boost=0.08,
+            zone_priors=(ZonePrior(name="top", rect=(0.0, 0.0, 1.0, 0.5), identities=frozenset({"ZONE-TOP"}), boost=0.08),),
+        )
+    )
+    py_steps = [
+        py_graph.step(t, obs, hand_boxes=hbs, frame_size=(1280, 720)).to_json()
+        for t, obs, hbs in frames
+    ]
+
+    js_frames = [
+        {
+            "t": t,
+            "handBoxes": [list(hb) for hb in hbs],
+            "obs": [
+                {
+                    "detIndex": o.det_index,
+                    "box": list(o.box),
+                    "detScore": o.det_score,
+                    "cls": o.cls,
+                    "topCandidates": [
+                        {"identity": c.identity, "cardId": c.card_id, "name": c.name, "similarity": c.similarity}
+                        for c in o.top_candidates
+                    ],
+                    "top1Sim": o.top1_sim,
+                    "margin": o.margin,
+                    "rawAccepted": o.raw_accepted,
+                }
+                for o in obs_list
+            ],
+        }
+        for t, obs_list, hbs in frames
+    ]
+
+    script = f"""
+import {{ BoardGraph, trackSnapshotToJson }} from {json.dumps(bundle.as_uri())};
+const frames = {json.dumps(js_frames)};
+const g = new BoardGraph({{
+  decklistIdentities: ["DECK-BOT"],
+  decklistBoost: 0.08,
+  zonePriors: [{{ name: "top", rect: [0, 0, 1, 0.5], identities: ["ZONE-TOP"], boost: 0.08 }}],
+}});
+const steps = frames.map((f) => {{
+  const res = g.step(f.t, f.obs, null, {{ handBoxes: f.handBoxes, frameSize: [1280, 720] }});
+  return {{
+    frameIndex: res.frameIndex,
+    tSec: Math.round(res.tSec * 10000) / 10000,
+    discontinuity: res.discontinuity,
+    tracks: res.tracks.map(trackSnapshotToJson),
+  }};
+}});
+console.log(JSON.stringify(steps));
+"""
+    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    ts_steps = json.loads(proc.stdout)
+    assert len(ts_steps) == len(py_steps)
+    for ts_step, py_step in zip(ts_steps, py_steps, strict=True):
+        assert ts_step == py_step

@@ -85,6 +85,13 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--bidirectional", action="store_true",
                         help="with --board-graph: buffer frame history and run offline bidirectional VOD "
                              "propagation before printing output records")
+    parser.add_argument("--board-decklist", metavar="FILE",
+                        help="with --board-graph: Layer-3 decklist soft prior file (JSON array or one card ID per line)")
+    parser.add_argument("--board-decklist-boost", type=float, default=0.05, metavar="DELTA",
+                        help="with --board-decklist: additive cosine prior for decklist identities (default 0.05)")
+    parser.add_argument("--board-zone-priors", metavar="FILE",
+                        help="with --board-graph: JSON array of Layer-3 zone priors "
+                             "([{name, rect: [x0,y0,x1,y1], cards: [...], boost?, offlistPenalty?}])")
     parser.add_argument("--scan", action="store_true",
                         help="emit debounced card-appearance records (CardAppearanceScanner) instead of per-frame JSON")
     parser.add_argument("--exclude-rect", action="append", default=None, metavar="X,Y,W,H",
@@ -199,6 +206,8 @@ def _run(args: argparse.Namespace) -> int:
         raise ValueError("--inspect-out cannot be combined with --scan")
     if args.bidirectional and not args.board_graph:
         raise ValueError("--bidirectional requires --board-graph")
+    if (args.board_decklist or args.board_zone_priors) and not args.board_graph:
+        raise ValueError("--board-decklist and --board-zone-priors require --board-graph")
     if args.board_graph and args.scan:
         raise ValueError("--board-graph cannot be combined with --scan")
     if not args.release:
@@ -293,9 +302,41 @@ def _run(args: argparse.Namespace) -> int:
     board_graph = None
     buffered_records: list[tuple[int, float, bool, dict]] = []
     if args.board_graph:
-        from cardvision.infer.board_graph import BoardGraph, BoardGraphConfig, observations_from_frame_result
+        from cardvision.infer.board_graph import BoardGraph, BoardGraphConfig, ZonePrior, observations_from_frame_result
 
-        board_graph = BoardGraph(BoardGraphConfig(record_history=bool(args.bidirectional)))
+        ident_map = catalog.identities()
+        deck_ids: frozenset[str] | None = None
+        if args.board_decklist:
+            raw_deck = _load_allowlist(args.board_decklist)
+            deck_ids = frozenset(ident_map.get(c, c) if expand_ids else c for c in raw_deck)
+        zone_priors: list[ZonePrior] = []
+        if args.board_zone_priors:
+            zp_path = Path(args.board_zone_priors)
+            if not zp_path.is_file():
+                raise FileNotFoundError(f"{zp_path}: no such zone priors file")
+            raw_zones = json.loads(zp_path.read_text(encoding="utf-8"))
+            if not isinstance(raw_zones, list):
+                raise ValueError(f"{zp_path}: zone priors must be a JSON array")
+            for item in raw_zones:
+                raw_cards = item.get("cards") or item.get("identities") or []
+                z_ids = frozenset(ident_map.get(c, c) if expand_ids else c for c in raw_cards)
+                zone_priors.append(
+                    ZonePrior(
+                        name=str(item.get("name", "zone")),
+                        rect=tuple(float(v) for v in item["rect"]),  # type: ignore[arg-type]
+                        identities=z_ids,
+                        boost=float(item.get("boost", 0.05)),
+                        offlist_penalty=float(item.get("offlistPenalty", 0.0)),
+                    )
+                )
+        board_graph = BoardGraph(
+            BoardGraphConfig(
+                record_history=bool(args.bidirectional),
+                decklist_identities=deck_ids,
+                decklist_boost=float(args.board_decklist_boost),
+                zone_priors=tuple(zone_priors),
+            )
+        )
     try:
         for frame in read_frames(args.inputs, args.every, args.frame_format):
             result = pipeline.analyze_frame(

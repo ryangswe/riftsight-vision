@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { buildFrameInspection } from "../demo/inspector-core.js";
 import {
   BoardGraph,
+  DETECTOR_HAND_CLASS,
   boardTrackHintsFromStep,
   observationsFromAnalysis,
   solveAssignment,
@@ -201,5 +202,105 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
     const inspection = buildFrameInspection(analysis, { tau: 0.62, delta: 0.05 }, { boardTracks: hints });
     expect(inspection.boxes[0]!.trackState).toBe("VISIBLE");
     expect(inspection.boxes[0]!.trackLabel).toContain("T1");
+  });
+
+  it("handles cls=2 hand detections as occluders (never spawning tracks) and preserves stationary-hand persistence", () => {
+    const graph = new BoardGraph({ maxHandOccludedSec: 2.0, emptyRemoveSec: 0.5 });
+    const slot: readonly [number, number, number, number] = [100, 100, 100, 140];
+    const handPartial: readonly [number, number, number, number] = [120, 140, 120, 100];
+    const handFull: readonly [number, number, number, number] = [90, 90, 130, 160];
+
+    const farHand: BoardObservation = { detIndex: 1, box: [400, 10, 90, 90], detScore: 0.9, cls: DETECTOR_HAND_CLASS };
+    const s0 = graph.step(0.0, [makeObs(0, slot, { cardId: "CARD-A", name: "Alpha", sim: 0.84, margin: 0.2, axis: 0 }), farHand]);
+    expect(s0.tracks).toHaveLength(1);
+    expect(s0.tracks[0]!.state).toBe("VISIBLE");
+
+    // Partial hand overlap freezes belief even against a strong wrong read.
+    const s1 = graph.step(0.2, [
+      makeObs(0, slot, { cardId: "WRONG-Z", name: "Wrong", sim: 0.9, margin: 0.3, accepted: true, axis: 3, motion: 0 }),
+      { detIndex: 1, box: handPartial, detScore: 0.92, cls: DETECTOR_HAND_CLASS },
+    ]);
+    expect(s1.tracks).toHaveLength(1);
+    expect(s1.tracks[0]!.state).toBe("OCCLUDED_BY");
+    expect(s1.tracks[0]!.occludedBy).toEqual(["HAND"]);
+    expect(s1.tracks[0]!.lockedCardId).toBe("CARD-A");
+
+    // Full stationary hand keeps card alive beyond emptyRemoveSec (0.5s) up to maxHandOccludedSec (2.0s).
+    const s2 = graph.step(0.6, [{ detIndex: 0, box: handFull, detScore: 0.93, cls: DETECTOR_HAND_CLASS }]);
+    expect(s2.tracks[0]!.state).toBe("OCCLUDED_BY");
+    expect(s2.tracks[0]!.occludedBy).toEqual(["HAND"]);
+    const s3 = graph.step(1.8, [], null, { handBoxes: [handFull] });
+    expect(s3.tracks[0]!.state).toBe("OCCLUDED_BY");
+    expect(s3.tracks[0]!.occludedBy).toEqual(["HAND"]);
+
+    // Hand lifts -> T1 recovers to VISIBLE.
+    graph.step(2.0, [makeObs(0, slot, { cardId: "CARD-A", name: "Alpha", sim: 0.8, margin: 0.18, axis: 0 })]);
+    const s5 = graph.step(2.2, [makeObs(0, slot, { cardId: "CARD-A", name: "Alpha", sim: 0.81, margin: 0.19, axis: 0 })]);
+    expect(s5.tracks[0]!.trackId).toBe("T1");
+    expect(s5.tracks[0]!.state).toBe("VISIBLE");
+
+    // Exceeding maxHandOccludedSec removes track cleanly.
+    graph.step(2.4, [], null, { handBoxes: [handFull] });
+    const sExp = graph.step(4.6, [], null, { handBoxes: [handFull] });
+    expect(sExp.tracks).toHaveLength(0);
+  });
+
+  it("applies Layer-3 decklist and spatial ZonePrior soft boosts without hard-blocking off-list cards", () => {
+    expect(
+      () => new BoardGraph({ zonePriors: [{ name: "bad", rect: [0.5, 0.5, 0.5, 1.0], identities: ["A"] }] }),
+    ).toThrow(/empty rect/);
+
+    const ambigObs: BoardObservation = {
+      detIndex: 0,
+      box: [100, 500, 100, 140],
+      detScore: 0.95,
+      topCandidates: [
+        { identity: "RIVAL-X", cardId: "RIVAL-X", name: "Rival", similarity: 0.57 },
+        { identity: "DECK-1", cardId: "DECK-1", name: "Deck Card", similarity: 0.55 },
+      ],
+      top1Sim: 0.57,
+      margin: 0.02,
+      rawAccepted: false,
+    };
+    const offlistObs: BoardObservation = {
+      detIndex: 1,
+      box: [320, 500, 100, 140],
+      detScore: 0.95,
+      topCandidates: [
+        { identity: "OFFLIST-TOK", cardId: "OFFLIST-TOK", name: "Surprise Token", similarity: 0.85 },
+        { identity: "DECK-1", cardId: "DECK-1", name: "Deck Card", similarity: 0.55 },
+      ],
+      top1Sim: 0.85,
+      margin: 0.3,
+      rawAccepted: true,
+    };
+
+    const graph = new BoardGraph({ decklistIdentities: ["DECK-1"], decklistBoost: 0.08 });
+    const s0 = graph.step(0.0, [ambigObs, offlistObs], null, { frameSize: [1280, 720] });
+    expect(s0.byDetIndex.get(0)!.lockedCardId).toBe("DECK-1");
+    expect(s0.byDetIndex.get(1)!.lockedCardId).toBe("OFFLIST-TOK");
+
+    // Seat-specific ZonePriors with hot-swap setters.
+    const zGraph = new BoardGraph();
+    zGraph.setDecklistPrior(null);
+    zGraph.setZonePriors([
+      { name: "seat-top", rect: [0, 0, 1, 0.5], identities: ["SEAT-TOP"], boost: 0.08 },
+      { name: "seat-bot", rect: [0, 0.5, 1, 1], identities: ["SEAT-BOT"], boost: 0.08 },
+    ]);
+    const pair = [
+      { identity: "SEAT-TOP", cardId: "SEAT-TOP", name: "Top", similarity: 0.56 },
+      { identity: "SEAT-BOT", cardId: "SEAT-BOT", name: "Bot", similarity: 0.56 },
+    ];
+    const zs = zGraph.step(
+      0.0,
+      [
+        { detIndex: 0, box: [200, 80, 100, 140], detScore: 0.95, topCandidates: pair, top1Sim: 0.56, margin: 0 },
+        { detIndex: 1, box: [200, 480, 100, 140], detScore: 0.95, topCandidates: pair, top1Sim: 0.56, margin: 0 },
+      ],
+      null,
+      { frameSize: [1280, 720] },
+    );
+    expect(zs.byDetIndex.get(0)!.lockedCardId).toBe("SEAT-TOP");
+    expect(zs.byDetIndex.get(1)!.lockedCardId).toBe("SEAT-BOT");
   });
 });
