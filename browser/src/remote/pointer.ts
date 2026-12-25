@@ -244,22 +244,62 @@ function skipShape(value: unknown): SkipEntry | null {
   return { id, sha256, reason, at };
 }
 
-/** The skip entry in effect, or null. An entry 24 h old or more, from the future, or malformed is
- *  deleted on read. */
-export async function readSkip(storage: SkipStorage, now: number): Promise<SkipEntry | null> {
+/** Read all valid skip entries in effect (supports both legacy single-object and multi-tier array
+ *  storage under `SKIP_KEY`). Expired, future, or malformed entries are pruned on read. */
+export async function readSkips(storage: SkipStorage, now: number): Promise<SkipEntry[]> {
   const raw = (await storage.get(SKIP_KEY))[SKIP_KEY];
-  if (raw === undefined) return null;
-  const entry = skipShape(raw);
-  if (!entry || now - entry.at >= SKIP_TTL_MS || entry.at > now) {
-    await storage.remove(SKIP_KEY);
-    return null;
+  if (raw === undefined) return [];
+  const rawList = Array.isArray(raw) ? raw : [raw];
+  const valid: SkipEntry[] = [];
+  const seen = new Set<string>();
+  let dirty = false;
+  for (const item of rawList) {
+    const entry = skipShape(item);
+    if (!entry || now - entry.at >= SKIP_TTL_MS || entry.at > now) {
+      dirty = true;
+      continue;
+    }
+    const key = `${entry.id}:${entry.sha256}`;
+    if (seen.has(key)) {
+      dirty = true;
+      continue;
+    }
+    seen.add(key);
+    valid.push(entry);
   }
-  return entry;
+  if (valid.length === 0) {
+    await storage.remove(SKIP_KEY);
+    return [];
+  }
+  if (dirty) {
+    await storage.set({ [SKIP_KEY]: valid.length === 1 ? valid[0]! : valid });
+  }
+  return valid;
 }
 
-/** Record a release not to try again; it replaces any entry. */
+/** The primary skip entry in effect, or null. An entry 24 h old or more, from the future, or
+ *  malformed is deleted on read. */
+export async function readSkip(storage: SkipStorage, now: number): Promise<SkipEntry | null> {
+  const entries = await readSkips(storage, now);
+  return entries[0] ?? null;
+}
+
+/** Record a release not to try again; replaces any prior entry. */
 export async function writeSkip(storage: SkipStorage, entry: SkipEntry): Promise<void> {
   await storage.set({ [SKIP_KEY]: entry });
+}
+
+const MAX_SKIP_ENTRIES = 4;
+
+/** Add or refresh one skip entry while preserving other live entries (for multi-tier cascades so
+ *  two failing remote tiers do not overwrite each other and ping-pong). */
+export async function addSkip(storage: SkipStorage, entry: SkipEntry, now = entry.at): Promise<SkipEntry[]> {
+  const existing = await readSkips(storage, now);
+  const next = existing.filter((e) => !(e.id === entry.id && e.sha256 === entry.sha256));
+  next.push(entry);
+  while (next.length > MAX_SKIP_ENTRIES) next.shift();
+  await storage.set({ [SKIP_KEY]: next.length === 1 ? next[0]! : next });
+  return next;
 }
 
 // ------------------------------------------------------------------ the decision (rules 1-5)
@@ -313,7 +353,7 @@ const FRAME_REASONS = [/^the worker did not start/, /^unexpected error while loa
 
 /** Deterministic WebGPU adapter / shader / GPU-OOM refusals after `preparing` that should still
  *  be skip-listed so a broken GPU tier falls back to Tier-2 WASM instead of crash-looping. */
-const DETERMINISTIC_GPU_REFUSAL = /\b(webgpu|gpu\s*adapter|device[- ]?lost|wgsl|shader\s*compil|out\s*of\s*memory|oom)\b/i;
+const DETERMINISTIC_GPU_REFUSAL = /\b(webgpu|gpu\s*adapter|device[- ]?lost|wgsl|shader\s*compil\w*|out\s*of\s*memory|oom)\b/i;
 
 export interface RefusalRecordedOptions {
   /** Whether the refusing release pointer has `requiresWebGpu: true`. */

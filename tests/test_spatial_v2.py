@@ -356,6 +356,17 @@ def test_hand_visibility_mask_geometry_trimming_and_ts_parity() -> None:
     res_abstain = stage.verify_features(maps[0], [(cid, 0.55) for cid in ids], visibility_mask=abstain_mask)
     assert all(v.evidence == 0.0 and v.fused == pytest.approx(0.55) for v in res_abstain.candidates)
 
+    # Finding 4 regression: non-zero fine mask where no coarse 2x2 block hits >= 75% visible abstains
+    # cleanly (unpenalized fused == cosine) instead of subtracting penalty!
+    stage_pen = SpatialStage(
+        SpatialConfig(embedding_top_k=4, penalty=0.05, min_raw_score=0.2, min_evidence=0.01, full_evidence=0.05),
+        decode_spatial(body),
+    )
+    checker_mask = np.zeros((16, 16), dtype=np.float32)
+    checker_mask[::2, :] = 1.0  # 50% fine visible, 50% per 2x2 coarse block (< 75%)
+    res_coarse_abstain = stage_pen.verify_features(maps[0], [(cid, 0.55) for cid in ids], visibility_mask=checker_mask)
+    assert all(v.evidence == 0.0 and v.fused == pytest.approx(0.55) for v in res_coarse_abstain.candidates)
+
     # min_raw_score OOB gate refuses boost & applies penalty on an out-of-bank query; to_json round-trips all fields
     from cardvision.spatial.stage import parse_spatial_config
 

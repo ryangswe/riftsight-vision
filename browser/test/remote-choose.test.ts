@@ -181,5 +181,22 @@ describe("chooseRelease", () => {
     expect(cCascadeFail.source).toBe("remote");
     if (cCascadeFail.source === "remote") expect(cCascadeFail.pointer.id).toBe(ID);
     expect(tBrokenGpu.data[SKIP_KEY]).toMatchObject({ id: GPU_ID, sha256: gpuPtr.sha256, reason: "doc-sha" });
+
+    // Finding 2 regression: when BOTH Tier-1 WebGPU and Tier-2 WASM fail with recordable errors,
+    // both stay skip-listed (no ping-pong retrying on subsequent page loads!).
+    const tBothBroken = setup({
+      field: null,
+      releases: [pointer, gpuPtr],
+      webGpuAvailable: true,
+      routes: {
+        ...gpuRoutes,
+        [`https://cdn.test/vision/releases/${GPU_ID}/release.json`]: () => new Response("{bad-gpu}"),
+        [`https://cdn.test/vision/releases/${ID}/release.json`]: () => new Response("{bad-wasm}"),
+      },
+    });
+    expect(await chooseRelease(tBothBroken.deps, hooks)).toMatchObject({ source: "bundled", reason: "doc-sha" });
+    const afterFirst = tBothBroken.calls.length;
+    expect(await chooseRelease(tBothBroken.deps, hooks)).toMatchObject({ source: "bundled", reason: "skipped:doc-sha" });
+    expect(tBothBroken.calls.slice(afterFirst).filter((u) => u.startsWith("https://"))).toEqual([]);
   });
 });

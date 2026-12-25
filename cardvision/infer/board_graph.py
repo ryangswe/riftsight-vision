@@ -472,8 +472,10 @@ class _BoardTrack:
     challenger_identity: str | None = None
     challenger_streak: int = 0
     challenger_since_t: float | None = None
+    flip_epoch: int = 0
     unstacked_above: set[str] = field(default_factory=set)
     history: list[TrackSnapshot] = field(default_factory=list)
+    history_epochs: list[int] = field(default_factory=list)
 
 
 def observations_from_frame_result(
@@ -700,7 +702,7 @@ class BoardGraph:
                         not app_dissimilar
                         and tr.challenger_streak >= 3
                         and tr.challenger_since_t is not None
-                        and (t_sec - tr.challenger_since_t) >= 0.4
+                        and (t_sec - tr.challenger_since_t) >= 0.4 - 1e-6
                     )
                 )
                 if allow_break:
@@ -742,7 +744,11 @@ class BoardGraph:
         tr.belief_best_margin[top1.identity] = max(tr.belief_best_margin.get(top1.identity, 0.0), margin)
         tr.belief_meta[top1.identity] = (top1.card_id, top1.name)
 
-        raw_lookup = {c.identity: float(c.similarity) for c in obs.top_candidates}
+        raw_lookup: dict[str, float] = {}
+        for c in obs.top_candidates:
+            sim_c = float(c.similarity)
+            if c.identity not in raw_lookup or sim_c > raw_lookup[c.identity]:
+                raw_lookup[c.identity] = sim_c
         for cand in cands[1:4]:
             if cand.identity != top1.identity and (top1_s - cand.similarity) < 0.04:
                 tr.belief_weight[cand.identity] += 0.35 * w * max(0.1, cand.similarity)
@@ -1029,6 +1035,7 @@ class BoardGraph:
             # Handle in-place face <-> back flip cleanly: reset face identity & belief.
             if tr.cls != obs.cls:
                 tr.cls = obs.cls
+                tr.flip_epoch += 1
                 tr.locked_identity = None
                 tr.locked_card_id = None
                 tr.locked_name = None
@@ -1270,6 +1277,7 @@ class BoardGraph:
             )
             if self.config.record_history:
                 tr.history.append(snap)
+                tr.history_epochs.append(tr.flip_epoch)
             snaps.append(snap)
             if obs is not None:
                 by_det[obs.det_index] = snap
@@ -1366,13 +1374,20 @@ class BoardGraph:
                 for s in tr.history
             ]
             future_lock: tuple[str, str | None, str, float] | None = None
+            future_epoch: int | None = None
             for i in range(len(hist_copy) - 1, -1, -1):
                 s = hist_copy[i]
+                ep = tr.history_epochs[i] if i < len(tr.history_epochs) else 0
                 if s.cls != 0:
                     future_lock = None
+                    future_epoch = None
                     continue
+                if future_epoch is not None and ep != future_epoch:
+                    future_lock = None
+                    future_epoch = None
                 if s.locked_identity is not None and s.locked_card_id is not None:
                     future_lock = (s.locked_card_id, s.locked_name, s.locked_identity, s.lock_confidence)
+                    future_epoch = ep
                 elif future_lock is not None:
                     s.locked_card_id = future_lock[0]
                     s.locked_name = future_lock[1]
@@ -1386,7 +1401,8 @@ class BoardGraph:
                 bidir_frames[s.frame_index].append(s)
 
             first = hist_copy[0]
-            if first.cls == 0 and first.locked_identity is not None and first.frame_index > 0:
+            first_epoch = tr.history_epochs[0] if tr.history_epochs else 0
+            if first_epoch == 0 and first.cls == 0 and first.locked_identity is not None and first.frame_index > 0:
                 anchor_box = first.box
                 anchor_quad = first.quad
                 for pf in range(first.frame_index - 1, -1, -1):

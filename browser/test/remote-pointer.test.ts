@@ -189,6 +189,8 @@ describe("the skip-list (rule 2.1)", () => {
     expect(refusalRecorded("bank: sha256 of bank.json does not match the release", false)).toBe(true);
     expect(refusalRecorded("detector: the model did not initialize", true)).toBe(false);
     expect(refusalRecorded("detector: WebGPU shader compilation failed", true)).toBe(true);
+    expect(refusalRecorded("detector: shader compilation failed", true)).toBe(true);
+    expect(refusalRecorded("detector: shader compile error", true)).toBe(true);
     expect(refusalRecorded("detector: GPU device lost during compile", true)).toBe(true);
     expect(refusalRecorded("detector: the model did not initialize", true, { requiresWebGpu: true, consecutiveFailures: 2 })).toBe(true);
     expect(refusalRecorded("unexpected: TypeError: x", false)).toBe(false);

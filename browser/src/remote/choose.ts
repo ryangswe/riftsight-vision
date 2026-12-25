@@ -7,15 +7,16 @@
 import type { WorkerRequest } from "../messages.js";
 import type { CardTable } from "./card-table.js";
 import {
+  addSkip,
   clearStaleSkip,
   decide,
   parsePointer,
   parsePointers,
   rankPointers,
-  readSkip,
+  readSkips,
   SKIP_KEY,
+  type SkipEntry,
   type SkipStorage,
-  writeSkip,
 } from "./pointer.js";
 import type { ReleasePointer } from "./pointer.js";
 import { loadRemoteRelease, type RemoteLoadDeps } from "./remote-load.js";
@@ -103,22 +104,31 @@ export async function chooseRelease(deps: ChooseDeps, hooks: { onDownloading(): 
       ? [{ pointer: primaryField.pointer, raw: releaseRaw }]
       : [];
 
-  let skip = await readSkip(deps.storage, Date.now());
-  if (skip !== null) {
+  const nowMs = Date.now();
+  let skips: SkipEntry[] = await readSkips(deps.storage, nowMs);
+  if (skips.length > 0) {
     if (ranked.length <= 1) {
-      skip = await clearStaleSkip(deps.storage, primaryField, skip);
+      const kept = await clearStaleSkip(deps.storage, primaryField, skips[0]!);
+      skips = kept ? [kept] : [];
     } else {
-      const matchesAny = ranked.some((r) => r.pointer.id === skip!.id && r.pointer.sha256 === skip!.sha256);
-      if (!matchesAny) {
-        await deps.storage.remove(SKIP_KEY);
-        skip = null;
+      const kept = skips.filter((s) => ranked.some((r) => r.pointer.id === s.id && r.pointer.sha256 === s.sha256));
+      if (kept.length !== skips.length) {
+        if (kept.length === 0) await deps.storage.remove(SKIP_KEY);
+        else await deps.storage.set({ [SKIP_KEY]: kept.length === 1 ? kept[0]! : kept });
       }
+      skips = kept;
     }
   }
 
   const currentBundledId = await bundledId(deps);
   if (ranked.length === 0) {
-    const d = decide({ field: primaryField, running: deps.running, bundledId: currentBundledId, skip, webGpuAvailable });
+    const d = decide({
+      field: primaryField,
+      running: deps.running,
+      bundledId: currentBundledId,
+      skip: skips[0] ?? null,
+      webGpuAvailable,
+    });
     return { source: "bundled", reason: d.source === "bundled" ? d.reason : "absent", pointer: d.pointer, downloaded: 0, ms: ms() };
   }
 
@@ -129,11 +139,12 @@ export async function chooseRelease(deps: ChooseDeps, hooks: { onDownloading(): 
   for (let i = 0; i < ranked.length; i += 1) {
     const cand = ranked[i]!.pointer;
     const hasFallback = i + 1 < ranked.length;
+    const candSkip = skips.find((s) => s.id === cand.id && s.sha256 === cand.sha256) ?? null;
     const d = decide({
       field: { kind: "pointer", pointer: cand },
       running: deps.running,
       bundledId: currentBundledId,
-      skip,
+      skip: candSkip,
       webGpuAvailable,
     });
     if (d.source === "bundled") {
@@ -149,7 +160,7 @@ export async function chooseRelease(deps: ChooseDeps, hooks: { onDownloading(): 
     const loaded = await loadRemoteRelease(d.pointer, { ...deps, onDownloading: hooks.onDownloading });
     totalDownloaded += loaded.downloaded;
     if (!loaded.ok) {
-      if (loaded.record) await recordSkip(deps.storage, d.pointer, loaded.reason);
+      if (loaded.record) skips = await addSkip(deps.storage, { id: d.pointer.id, sha256: d.pointer.sha256, reason: loaded.reason, at: Date.now() });
       lastReason = loaded.reason;
       lastPointer = d.pointer;
       if (hasFallback) continue;
@@ -188,7 +199,7 @@ export async function chooseRelease(deps: ChooseDeps, hooks: { onDownloading(): 
 
 /** Record a release not to try again for 24 h (docs/remote-releases.md, "The skip-list"). */
 export async function recordSkip(storage: SkipStorage, pointer: ReleasePointer, reason: string): Promise<void> {
-  await writeSkip(storage, { id: pointer.id, sha256: pointer.sha256, reason, at: Date.now() });
+  await addSkip(storage, { id: pointer.id, sha256: pointer.sha256, reason, at: Date.now() });
 }
 
 /** The log line of one decision (docs/remote-releases.md, "Logging"): no page, channel, video, frame or card. */

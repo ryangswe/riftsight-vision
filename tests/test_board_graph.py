@@ -520,15 +520,40 @@ def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_mi
     # Backward propagation must never leak CARD-B onto the face-down frame 1
     assert bidir[1][0].cls == 1 and bidir[1][0].locked_card_id is None
 
-    # G1: Wrong twin lock with high appearance cosine (>= 0.62) still heals after >= 3 clean frames & >= 0.4s
+    # Finding 3 regression: default include_backs=False must ALSO block backward fill across a face->back->face flip!
+    g_flip_def = BoardGraph(BoardGraphConfig(include_backs=False, record_history=True))
+    g_flip_def.step(0.0, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.49, margin=0.04, accepted=False, axis=0, cls=0)])
+    g_flip_def.step(0.2, [BoardObservation(det_index=0, box=slot, det_score=0.95, cls=1)])
+    g_flip_def.step(0.4, [_make_obs(0, slot, card_id="CARD-B", name="Beta", sim=0.85, margin=0.25, accepted=True, axis=2, cls=0)])
+    bidir_def = g_flip_def.consolidate_bidirectional()
+    assert bidir_def[0][0].locked_card_id is None and bidir_def[0][0].propagated_backward is False
+
+    # G1 + Finding 6 regression: wrong twin lock heals even at exact 5 Hz (0.2, 0.4, 0.6 where 0.6-0.2 = 0.39999999999999997)
     g_twin = BoardGraph()
-    v_twin = _unit_vec(0)
     g_twin.step(0.0, [_make_obs(0, slot, card_id="WRONG-TWIN", name="Wrong", sim=0.78, margin=0.12, axis=0)])
     assert g_twin.step(0.2, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)]).tracks[0].locked_card_id == "WRONG-TWIN"
     g_twin.step(0.4, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)])
-    healed = g_twin.step(0.65, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)])
+    healed = g_twin.step(0.6, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)])
     assert healed.tracks[0].locked_card_id == "TRUE-TWIN"
-    assert float(np.dot(v_twin, v_twin)) == pytest.approx(1.0)
+
+    # Finding 5 regression: multi-printing identity keeps max raw similarity (not last-write-wins)
+    g_multi = BoardGraph(BoardGraphConfig(min_raw_sim_for_lock=0.50))
+    mp_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="TWIN", card_id="TWIN-HIGH", name="Twin", similarity=0.55),
+            BoardCandidate(identity="TWIN", card_id="TWIN-LOW", name="Twin Alt", similarity=0.40),
+            BoardCandidate(identity="OTHER", card_id="OTHER-1", name="Other", similarity=0.45),
+        ),
+        top1_sim=0.55,
+        margin=0.10,
+        raw_accepted=False,
+    )
+    g_multi.step(0.0, [mp_obs])
+    s_mp = g_multi.step(0.2, [mp_obs])
+    assert s_mp.tracks[0].locked_identity == "TWIN"
 
     # Layer-3 boost cap (0.08) + raw visual floor (0.48) blocks a low-raw-sim card even with stacked priors
     g_prior = BoardGraph(

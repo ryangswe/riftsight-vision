@@ -342,7 +342,16 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
     expect(f2.tracks[0]!.lockedCardId).toBe("CARD-B");
     expect(gFlip.consolidateBidirectional().get(1)![0]!.lockedCardId).toBeNull();
 
-    // G1: wrong twin lock heals even when appCos >= 0.62 after >= 3 clean frames over >= 0.4s
+    // Finding 3 regression: default includeBacks=false must ALSO block backward fill across face->back->face flip
+    const gFlipDef = new BoardGraph({ includeBacks: false, recordHistory: true });
+    gFlipDef.step(0.0, [makeObs(0, slot, { cardId: "CARD-A", name: "Alpha", sim: 0.49, margin: 0.04, accepted: false, axis: 0, cls: 0 })]);
+    gFlipDef.step(0.2, [{ detIndex: 0, box: slot, detScore: 0.95, cls: 1 }]);
+    gFlipDef.step(0.4, [makeObs(0, slot, { cardId: "CARD-B", name: "Beta", sim: 0.85, margin: 0.25, accepted: true, axis: 2, cls: 0 })]);
+    const f0Def = gFlipDef.consolidateBidirectional().get(0)![0]!;
+    expect(f0Def.lockedCardId).toBeNull();
+    expect(f0Def.propagatedBackward).toBe(false);
+
+    // G1 + Finding 6 regression: wrong twin lock heals even at exact 5 Hz (0.2, 0.4, 0.6)
     const gTwin = new BoardGraph();
     gTwin.step(0.0, [makeObs(0, slot, { cardId: "WRONG-TWIN", name: "Wrong", sim: 0.78, margin: 0.12, axis: 0 })]);
     expect(
@@ -350,7 +359,7 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
         .lockedCardId,
     ).toBe("WRONG-TWIN");
     gTwin.step(0.4, [makeObs(0, slot, { cardId: "TRUE-TWIN", name: "True", sim: 0.84, margin: 0.18, axis: 0 })]);
-    const healed = gTwin.step(0.65, [makeObs(0, slot, { cardId: "TRUE-TWIN", name: "True", sim: 0.84, margin: 0.18, axis: 0 })]);
+    const healed = gTwin.step(0.6, [makeObs(0, slot, { cardId: "TRUE-TWIN", name: "True", sim: 0.84, margin: 0.18, axis: 0 })]);
     expect(healed.tracks[0]!.lockedCardId).toBe("TRUE-TWIN");
 
     // G2 + G8: MISSING state + replacementClearSec + pre-birth confirmed=false + raw floor

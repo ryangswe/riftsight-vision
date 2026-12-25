@@ -273,6 +273,22 @@ export class SpatialStage {
     }
 
     const rawScores = this.scoreCandidates(queryCells, qH, qW, payloads, mask);
+    if (rawScores === null) {
+      const abstain: Verified[] = order.slice(0, this.config.embeddingTopK).map((cardId) => ({
+        cardId,
+        cosine: seen.get(cardId)!,
+        foundBy: EMBEDDING,
+        votes: 0,
+        matches: 0,
+        inliers: 0,
+        evidence: 0,
+        fused: seen.get(cardId)!,
+        indexed: this.position.has(cardId),
+        rawScore: 0,
+      }));
+      const ms = Math.round((nowMs() - t0) * 1000) / 1000;
+      return { candidates: abstain, cropKeypoints: this.cellsCount, ms };
+    }
     const rawMap = new Map<string, number>();
     indexedIds.forEach((cid, i) => rawMap.set(cid, rawScores[i]!));
     const minRaw = this.config.minRawScore ?? 0;
@@ -332,6 +348,9 @@ export class SpatialStage {
         }
       }
       return { cells: queryCells, vis, supported: any > 0 };
+    }
+    if (srcH % dstH !== 0 || srcW % dstW !== 0) {
+      throw new Error(`spatial grid ${srcH}x${srcW} is not divisible by scale ${dstH}x${dstW}`);
     }
     const stepH = srcH / dstH;
     const stepW = srcW / dstW;
@@ -483,12 +502,12 @@ export class SpatialStage {
     srcW: number,
     payloads: readonly Uint8Array[],
     visibilityMask: Float32Array | Uint8Array | null,
-  ): number[] {
+  ): number[] | null {
     if (payloads.length === 0) return [];
     if (this.scales.length === 1) {
       const sc = this.scales[0]!;
       const { cells: qS, vis: visS, supported } = this.poolQueryAndMask(queryCells, visibilityMask, srcH, srcW, sc.gridH, sc.gridW, sc.channels);
-      if (!supported) return new Array<number>(payloads.length).fill(0);
+      if (!supported) return null;
       return this.scoreScale(0, sc, qS, payloads, visS);
     }
     const totals = new Array<number>(payloads.length).fill(0);
@@ -501,7 +520,7 @@ export class SpatialStage {
       for (let i = 0; i < payloads.length; i++) totals[i] = totals[i]! + sc.weight * scScores[i]!;
       activeW += sc.weight;
     }
-    if (activeW <= 0) return new Array<number>(payloads.length).fill(0);
+    if (activeW <= 0) return null;
     for (let i = 0; i < payloads.length; i++) totals[i] = totals[i]! / activeW;
     return totals;
   }

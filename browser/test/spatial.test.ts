@@ -828,6 +828,27 @@ describe("spatial.bin format v2 (multi-scale CVSPAT\\0\\x02)", () => {
     );
     expect(abstained.candidates.every((c) => c.evidence === 0 && c.fused === 0.55)).toBe(true);
 
+    // Finding 4 regression: non-zero fine mask whose coarse blocks all fall below 75% visible abstains cleanly (no penalty!)
+    const penStage = new SpatialStage(parseSpatialIndex(bin), {
+      ...DEFAULT_SPATIAL_CONFIG,
+      embeddingTopK: 5,
+      penalty: 0.05,
+      minRawScore: 0.2,
+      minEvidence: 0.01,
+      fullEvidence: 0.25,
+    });
+    const checker = new Float32Array(256);
+    for (let r = 0; r < 16; r += 2) for (let c = 0; c < 16; c++) checker[r * 16 + c] = 1;
+    const coarseAbstained = penStage.verifyFeatures(
+      feats16[0]!,
+      ids.map((cardId) => ({ cardId, cosine: 0.55 })),
+      0,
+      16,
+      16,
+      checker,
+    );
+    expect(coarseAbstained.candidates.every((c) => c.evidence === 0 && c.fused === 0.55)).toBe(true);
+
     // minRawScore OOB floor blocks boost and applies penalty on an out-of-bank query;
     // singleton median baseline stays positive for a real match.
     const floorStage = new SpatialStage(parseSpatialIndex(bin), {

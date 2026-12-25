@@ -506,8 +506,10 @@ interface InternalTrack {
   challengerIdentity: string | null;
   challengerStreak: number;
   challengerSinceT: number | null;
+  flipEpoch: number;
   unstackedAbove: Set<string>;
   history: TrackSnapshot[];
+  historyEpochs: number[];
 }
 
 /** Build `BoardObservation` items from a `Pipeline.analyze(...)` `FrameAnalysis`. */
@@ -757,7 +759,7 @@ export class BoardGraph {
           (!appDissimilar &&
             tr.challengerStreak >= 3 &&
             tr.challengerSinceT !== null &&
-            tSec - tr.challengerSinceT >= 0.4);
+            tSec - tr.challengerSinceT >= 0.4 - 1e-6);
         if (allowBreak) {
           tr.beliefWeight.clear();
           tr.beliefMaxSim.clear();
@@ -798,7 +800,10 @@ export class BoardGraph {
     tr.beliefMeta.set(top1.identity, { cardId: top1.cardId, name: top1.name });
 
     const rawLookup = new Map<string, number>();
-    for (const c of ro.topCandidates) rawLookup.set(c.identity, c.similarity);
+    for (const c of ro.topCandidates) {
+      const prev = rawLookup.get(c.identity);
+      if (prev === undefined || c.similarity > prev) rawLookup.set(c.identity, c.similarity);
+    }
     for (let i = 1; i < Math.min(4, cands.length); i++) {
       const c = cands[i]!;
       if (c.identity !== top1.identity && top1Sim - c.similarity < 0.04) {
@@ -1058,8 +1063,10 @@ export class BoardGraph {
         challengerIdentity: null,
         challengerStreak: 0,
         challengerSinceT: null,
+        flipEpoch: 0,
         unstackedAbove: new Set(),
         history: [],
+        historyEpochs: [],
       };
       this.tracks.set(numId, tr);
       detToTid.set(obs.detIndex, numId);
@@ -1124,6 +1131,7 @@ export class BoardGraph {
       // Handle in-place face <-> back flip cleanly: reset face identity & belief.
       if (tr.cls !== ro.cls) {
         tr.cls = ro.cls;
+        tr.flipEpoch += 1;
         tr.lockedIdentity = null;
         tr.lockedCardId = null;
         tr.lockedName = null;
@@ -1365,7 +1373,10 @@ export class BoardGraph {
         propagatedBackward: false,
         detIndex: obs ? obs.detIndex : null,
       };
-      if (this.config.recordHistory) tr.history.push(snap);
+      if (this.config.recordHistory) {
+        tr.history.push(snap);
+        tr.historyEpochs.push(tr.flipEpoch);
+      }
       snaps.push(snap);
       if (obs) byDet.set(obs.detIndex, snap);
     }
@@ -1439,14 +1450,22 @@ export class BoardGraph {
         occlusionReasons: [...s.occlusionReasons],
       }));
       let futureLock: { cardId: string; name: string | null; identity: string; confidence: number } | null = null;
+      let futureEpoch: number | null = null;
       for (let i = histCopy.length - 1; i >= 0; i--) {
         const s = histCopy[i]!;
+        const ep = tr.historyEpochs[i] ?? 0;
         if (s.cls !== 0) {
           futureLock = null;
+          futureEpoch = null;
           continue;
+        }
+        if (futureEpoch !== null && ep !== futureEpoch) {
+          futureLock = null;
+          futureEpoch = null;
         }
         if (s.lockedIdentity !== null && s.lockedCardId !== null) {
           futureLock = { cardId: s.lockedCardId, name: s.lockedName, identity: s.lockedIdentity, confidence: s.lockConfidence };
+          futureEpoch = ep;
         } else if (futureLock !== null) {
           histCopy[i] = {
             ...s,
@@ -1463,7 +1482,8 @@ export class BoardGraph {
       for (const s of histCopy) pushFrame(s.frameIndex, s);
 
       const first = histCopy[0]!;
-      if (first.cls === 0 && first.lockedIdentity !== null && first.frameIndex > 0) {
+      const firstEpoch = tr.historyEpochs[0] ?? 0;
+      if (firstEpoch === 0 && first.cls === 0 && first.lockedIdentity !== null && first.frameIndex > 0) {
         const anchorBox = first.box;
         const anchorQuad = first.quad;
         for (let pf = first.frameIndex - 1; pf >= 0; pf--) {

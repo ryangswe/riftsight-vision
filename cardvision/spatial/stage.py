@@ -380,18 +380,22 @@ class SpatialStage:
         src_h: int | None = None,
         src_w: int | None = None,
         visibility_mask: np.ndarray | None = None,
-    ) -> np.ndarray:
-        """Compute multi-scale trimmed/masked local-neighborhood MaxSim between query and candidates."""
+    ) -> tuple[np.ndarray, bool]:
+        """Compute multi-scale trimmed/masked local-neighborhood MaxSim between query and candidates.
+
+        Returns ``(scores, supported)`` where ``supported`` is ``False`` when every scale was
+        skipped due to insufficient masked cell support (caller should abstain without penalizing).
+        """
         if len(positions) == 0:
-            return np.zeros((0,), dtype=np.float32)
+            return np.zeros((0,), dtype=np.float32), True
         qh = self.index.grid_h if src_h is None else src_h
         qw = self.index.grid_w if src_w is None else src_w
         if len(self._scales) == 1:
             sc = self._scales[0]
             q_s, vis_s, ok = self._pool_query_and_mask(query_cells, visibility_mask, qh, qw, sc.grid_h, sc.grid_w)
             if not ok:
-                return np.zeros((len(positions),), dtype=np.float32)
-            return self._score_scale(0, sc, q_s, positions, vis_s)
+                return np.zeros((len(positions),), dtype=np.float32), False
+            return self._score_scale(0, sc, q_s, positions, vis_s), True
         total = np.zeros((len(positions),), dtype=np.float32)
         active_w = 0.0
         for idx, sc in enumerate(self._scales):
@@ -401,8 +405,8 @@ class SpatialStage:
             total += np.float32(sc.weight) * self._score_scale(idx, sc, q_s, positions, vis_s)
             active_w += sc.weight
         if active_w <= 0.0:
-            return np.zeros((len(positions),), dtype=np.float32)
-        return (total / np.float32(active_w)).astype(np.float32)
+            return np.zeros((len(positions),), dtype=np.float32), False
+        return (total / np.float32(active_w)).astype(np.float32), True
 
     def verify_features(
         self,
@@ -447,7 +451,16 @@ class SpatialStage:
         chosen = order[:top_limit]
         indexed_cids = [cid for cid in chosen if cid in self._position]
         positions = [self._position[cid] for cid in indexed_cids]
-        raw = self._raw_scores(query_cells, positions, src_h=src_h, src_w=src_w, visibility_mask=mask_arr)
+        raw, supported = self._raw_scores(query_cells, positions, src_h=src_h, src_w=src_w, visibility_mask=mask_arr)
+        if not supported:
+            # Every scale lacked visible masked cells (e.g., coarse 75% pooling dropped every block):
+            # abstain safely without applying low_evidence_penalty.
+            abstain = tuple(
+                SpatialVerified(cid, seen[cid], EMBEDDING, 0, 0, 0, 0.0, seen[cid], indexed=(cid in self._position), raw_score=0.0)
+                for cid in order[: self.config.embedding_top_k]
+            )
+            ms = round((time.perf_counter() - started) * 1000.0, 3)
+            return SpatialStageResult(abstain, self._cells_count, ms)
         raw_map = {cid: float(val) for cid, val in zip(indexed_cids, raw)}
         if self.config.baseline == "median" and len(raw) > 0:
             baseline = self.config.min_raw_score if len(raw) == 1 else float(np.median(raw))

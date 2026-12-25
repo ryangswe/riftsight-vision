@@ -374,7 +374,20 @@ export function warpQuadRgba(
     const d10 = h6 * hi + h8;
     const d11 = h6 * hi + h7 * hi + h8;
     const d01 = h7 * hi + h8;
-    if (!(d00 > 1e-3 && d10 > 1e-3 && d11 > 1e-3 && d01 > 1e-3)) H = null;
+    if (
+      !(
+        Number.isFinite(d00) &&
+        d00 > 1e-3 &&
+        Number.isFinite(d10) &&
+        d10 > 1e-3 &&
+        Number.isFinite(d11) &&
+        d11 > 1e-3 &&
+        Number.isFinite(d01) &&
+        d01 > 1e-3
+      )
+    ) {
+      H = null;
+    }
   }
   if (H === null) {
     // Degenerate quad fallback: nearest sample from enclosing AABB

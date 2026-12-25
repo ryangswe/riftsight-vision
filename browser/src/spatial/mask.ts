@@ -64,7 +64,22 @@ export function computeHandVisibilityMask(
         const h6 = candH[6]!;
         const h7 = candH[7]!;
         const h8 = candH[8]!;
-        if (h8 > 1e-3 && h6 + h8 > 1e-3 && h6 + h7 + h8 > 1e-3 && h7 + h8 > 1e-3) H = candH;
+        const d00 = h8;
+        const d10 = h6 + h8;
+        const d11 = h6 + h7 + h8;
+        const d01 = h7 + h8;
+        if (
+          Number.isFinite(d00) &&
+          d00 > 1e-3 &&
+          Number.isFinite(d10) &&
+          d10 > 1e-3 &&
+          Number.isFinite(d11) &&
+          d11 > 1e-3 &&
+          Number.isFinite(d01) &&
+          d01 > 1e-3
+        ) {
+          H = candH;
+        }
       }
     }
   }
