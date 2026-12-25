@@ -333,9 +333,10 @@ def test_hand_visibility_mask_geometry_trimming_and_ts_parity() -> None:
     m1 = compute_hand_visibility_mask(face_box, [hand_bot], 16, 16, orientation=1)
     assert m1 is not None and np.array_equal(m1, np.rot90(m0, 1))
 
-    # Nearly full coverage (< 15% visible) -> safely falls back to None
+    # Nearly full coverage (< 15% visible) -> returns all-zeros abstain sentinel (distinct from None = no overlap)
     giant_hand = ((0.0, 0.0, 400.0, 400.0), None)
-    assert compute_hand_visibility_mask(face_box, [giant_hand], 16, 16) is None
+    abstain_mask = compute_hand_visibility_mask(face_box, [giant_hand], 16, 16)
+    assert abstain_mask is not None and abstain_mask.shape == (16, 16) and float(abstain_mask.sum()) == 0.0
 
     # Light occlusion (15% hand + 15% glare): visibility mask trims within visible cells instead of losing glare robustness
     rng = np.random.default_rng(123)
@@ -350,6 +351,40 @@ def test_hand_visibility_mask_geometry_trimming_and_ts_parity() -> None:
         layer="patch_tokens",
     )
     stage = SpatialStage(SpatialConfig(embedding_top_k=4, reorder=True, min_evidence=0.01, full_evidence=0.05), decode_spatial(body))
+
+    # All-zeros abstain sentinel causes SpatialStage to abstain cleanly (zero evidence, no bogus rescue)
+    res_abstain = stage.verify_features(maps[0], [(cid, 0.55) for cid in ids], visibility_mask=abstain_mask)
+    assert all(v.evidence == 0.0 and v.fused == pytest.approx(0.55) for v in res_abstain.candidates)
+
+    # min_raw_score OOB gate refuses boost & applies penalty on an out-of-bank query; to_json round-trips all fields
+    from cardvision.spatial.stage import parse_spatial_config
+
+    cfg_floor = SpatialConfig(
+        embedding_top_k=4,
+        masked_embedding_top_k=12,
+        top_k_fraction=0.75,
+        min_raw_score=0.85,
+        penalty=0.05,
+        reorder=True,
+        min_evidence=0.01,
+        full_evidence=0.05,
+        index_path=Path("spatial.bin"),
+    )
+    cfg_rt = parse_spatial_config(cfg_floor.to_json())
+    assert cfg_rt.top_k_fraction == pytest.approx(0.75)
+    assert cfg_rt.masked_embedding_top_k == 12
+    assert cfg_rt.min_raw_score == pytest.approx(0.85)
+    assert cfg_rt.index_path == Path("spatial.bin")
+    stage_floor = SpatialStage(cfg_floor, decode_spatial(body))
+    oob_query = rng.standard_normal((c, 16, 16)).astype(np.float32)
+    res_floor = stage_floor.verify_features(oob_query, [(cid, 0.55) for cid in ids])
+    assert all(v.fused == pytest.approx(0.50) and v.raw_score < 0.85 for v in res_floor.candidates)
+
+    # Singleton median baseline returns 0 instead of self-subtracting to zero evidence
+    stage_single = SpatialStage(SpatialConfig(embedding_top_k=1, baseline="median", min_evidence=0.01, full_evidence=0.2), decode_spatial(body))
+    res_single = stage_single.verify_features(maps[0], [("TRUE", 0.55)])
+    assert res_single.candidates[0].evidence > 0.5
+
     query = maps[0].copy()
     # Bottom 2 rows occluded by hand, top 2 rows corrupted by specular glare (noise)
     query[:, 14:, :] = maps[1][:, 14:, :]

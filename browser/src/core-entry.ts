@@ -102,6 +102,7 @@ export {
   DETECTOR_HAND_CLASS,
   observationsFromAnalysis,
   solveAssignment,
+  solveGatedAssignment,
   trackSnapshotToJson,
   type BoardCandidate,
   type BoardGraphConfig,
@@ -111,6 +112,7 @@ export {
   type BoardTrackInspectorHint,
   type BoardTrackState,
   type PixelBox,
+  type TrackProvenance,
   type TrackSnapshot,
   type ZonePrior,
 } from "./board-graph.js";
@@ -122,11 +124,13 @@ export { Detector, type DetectorSettings, type Frame, type FrameDetector } from 
 export { DEFAULT_LETTERBOX, letterboxBgr, letterboxGeometry, type LetterboxSettings, toDetectorTensor } from "./detector/letterbox.js";
 export {
   canonicalizeQuad,
+  isConvexQuad,
   pointInQuad,
   polygonArea,
   QUAD_BOX_COLUMNS,
   QUAD_CORNER_COLUMNS,
   quadAabb,
+  quadCoverFrac,
   quadIou,
   quadNms,
   quadRect,

@@ -10,6 +10,7 @@ import {
   boardTrackHintsFromStep,
   observationsFromAnalysis,
   solveAssignment,
+  solveGatedAssignment,
   trackSnapshotToJson,
   type BoardObservation,
 } from "../src/board-graph.js";
@@ -74,6 +75,25 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
       [0, 1],
       [1, 0],
     ]);
+    // G4 regression: dummy unmatched columns prevent infeasible/high-cost rows from stealing or dropping feasible matches
+    expect(
+      solveGatedAssignment(
+        [
+          [0.0, 0.8],
+          [0.8, 1.2],
+        ],
+        1.15,
+      ),
+    ).toEqual([[0, 0]]);
+    expect(
+      solveGatedAssignment(
+        [
+          [0.0, 1.379],
+          [1.379, 1e6],
+        ],
+        1.15,
+      ),
+    ).toEqual([[0, 0]]);
   });
 
   it("handles lock -> MOVING fidget debounce -> Z-stack burial -> Z-unstack recovery without overwriting", () => {
@@ -302,5 +322,56 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
     );
     expect(zs.byDetIndex.get(0)!.lockedCardId).toBe("SEAT-TOP");
     expect(zs.byDetIndex.get(1)!.lockedCardId).toBe("SEAT-BOT");
+  });
+
+  it("handles face<->back flips, twin wrong-lock healing, boost caps, replacement grace, and MISSING provenance", () => {
+    expect(() => new BoardGraph({ maxRemovedTracks: -1 })).toThrow(/maxRemovedTracks/);
+    const slot: readonly [number, number, number, number] = [100, 100, 100, 140];
+
+    // G3: face <-> back flip resets face identity and never leaks backward across cls=1
+    const gFlip = new BoardGraph({ includeBacks: true, recordHistory: true });
+    const f0 = gFlip.step(0.0, [makeObs(0, slot, { cardId: "CARD-A", name: "Alpha", sim: 0.82, margin: 0.2, axis: 0, cls: 0 })]);
+    expect(f0.tracks[0]!.cls).toBe(0);
+    expect(f0.tracks[0]!.lockedCardId).toBe("CARD-A");
+    const f1 = gFlip.step(0.2, [{ detIndex: 0, box: slot, detScore: 0.95, cls: 1 }]);
+    expect(f1.tracks[0]!.trackId).toBe("T1");
+    expect(f1.tracks[0]!.cls).toBe(1);
+    expect(f1.tracks[0]!.lockedCardId).toBeNull();
+    const f2 = gFlip.step(0.4, [makeObs(0, slot, { cardId: "CARD-B", name: "Beta", sim: 0.85, margin: 0.22, axis: 2, cls: 0 })]);
+    expect(f2.tracks[0]!.trackId).toBe("T1");
+    expect(f2.tracks[0]!.lockedCardId).toBe("CARD-B");
+    expect(gFlip.consolidateBidirectional().get(1)![0]!.lockedCardId).toBeNull();
+
+    // G1: wrong twin lock heals even when appCos >= 0.62 after >= 3 clean frames over >= 0.4s
+    const gTwin = new BoardGraph();
+    gTwin.step(0.0, [makeObs(0, slot, { cardId: "WRONG-TWIN", name: "Wrong", sim: 0.78, margin: 0.12, axis: 0 })]);
+    expect(
+      gTwin.step(0.2, [makeObs(0, slot, { cardId: "TRUE-TWIN", name: "True", sim: 0.84, margin: 0.18, axis: 0 })]).tracks[0]!
+        .lockedCardId,
+    ).toBe("WRONG-TWIN");
+    gTwin.step(0.4, [makeObs(0, slot, { cardId: "TRUE-TWIN", name: "True", sim: 0.84, margin: 0.18, axis: 0 })]);
+    const healed = gTwin.step(0.65, [makeObs(0, slot, { cardId: "TRUE-TWIN", name: "True", sim: 0.84, margin: 0.18, axis: 0 })]);
+    expect(healed.tracks[0]!.lockedCardId).toBe("TRUE-TWIN");
+
+    // G2 + G8: MISSING state + replacementClearSec + pre-birth confirmed=false + raw floor
+    const gRep = new BoardGraph({ recordHistory: true, replacementClearSec: 3.0, maxCardOccludedSec: 25.0 });
+    gRep.step(0.0, [makeObs(0, slot, { cardId: "CARD-A", name: "Alpha", sim: 0.85, margin: 0.2, axis: 0 })]);
+    const sMiss = gRep.step(0.4, []);
+    expect(sMiss.tracks[0]!.state).toBe("MISSING");
+    expect(sMiss.tracks[0]!.provenance).toBe("carried");
+    expect(sMiss.tracks[0]!.occlusionReasons).toEqual(["PENDING_CLEAR"]);
+    expect(trackSnapshotToJson(sMiss.tracks[0]!).schemaVersion).toBe(1);
+
+    gRep.step(0.6, [makeObs(0, slot, { cardId: "CARD-A", name: "Alpha", sim: 0.85, margin: 0.2, axis: 0 })]);
+    gRep.step(1.0, [makeObs(0, slot, { cardId: "CARD-B", name: "Beta", sim: 0.86, margin: 0.22, axis: 3 })]);
+    const sAfter = gRep.step(4.2, [makeObs(0, slot, { cardId: "CARD-B", name: "Beta", sim: 0.86, margin: 0.22, axis: 3 })]);
+    expect(sAfter.tracks.map((t) => t.trackId)).toEqual(["T2"]);
+
+    const vod = new BoardGraph({ recordHistory: true });
+    vod.step(0.0, [makeObs(0, slot, { cardId: "TOP", name: "Top", sim: 0.85, margin: 0.2, axis: 0 })]);
+    vod.step(0.2, [makeObs(0, slot, { cardId: "UNDER", name: "Under", sim: 0.84, margin: 0.2, axis: 4 })]);
+    const f0Under = vod.consolidateBidirectional().get(0)!.find((s) => s.lockedCardId === "UNDER")!;
+    expect(f0Under.provenance).toBe("backfilled");
+    expect(f0Under.confirmed).toBe(false);
   });
 });

@@ -8,9 +8,11 @@ import { clipToFrame, decodeQuadDetections, validQuadDetections } from "../src/d
 import type { Frame, FrameDetector } from "../src/detector/detector.js";
 import {
   canonicalizeQuad,
+  isConvexQuad,
   pointInQuad,
   QUAD_BOX_COLUMNS,
   quadAabb,
+  quadCoverFrac,
   quadIou,
   quadNms,
   quadRect,
@@ -323,5 +325,56 @@ describe("quad decode, release schema, pipeline, and inspector", () => {
     expect(recon.modelInput.width).toBe(128);
     const serialized = inspectedBoxToJson(insp.boxes[0]!);
     expect(serialized.quad).toBeDefined();
+  });
+
+  it("guards bowtie/degenerate quads, isolates hand cap in quadNms, and applies handThreshold", () => {
+    const rect: Quad = [[10, 10], [50, 10], [50, 70], [10, 70]];
+    const bowtie: Quad = [[10, 10], [50, 70], [50, 10], [10, 70]];
+    const coincident: Quad = [[50, 50], [50, 50], [50, 50], [50, 50]];
+    expect(isConvexQuad(rect)).toBe(true);
+    expect(isConvexQuad(bowtie)).toBe(false);
+    expect(isConvexQuad(coincident)).toBe(false);
+    expect(pointInQuad(50, 50, coincident)).toBe(false);
+    expect(pointInQuad(30, 40, bowtie)).toBe(false);
+    expect(quadIou(rect, bowtie)).toBeCloseTo(1, 6);
+    expect(quadCoverFrac(rect, [[10, 40], [50, 40], [50, 70], [10, 70]])).toBeCloseTo(0.5, 5);
+
+    const frame: Frame = { data: new Uint8ClampedArray(100 * 100 * 4).fill(120), width: 100, height: 100 };
+    expect(warpQuadRgba(frame, bowtie, 32).rgba.length).toBe(32 * 32 * 4);
+
+    // 20 hands cannot evict cards when maxProposals=3 and maxHandProposals=5
+    const quads: Quad[] = [];
+    const scores: number[] = [];
+    const classes: number[] = [];
+    for (let k = 0; k < 20; k++) {
+      const x = k * 30;
+      quads.push([[x, 0], [x + 20, 0], [x + 20, 20], [x, 20]]);
+      scores.push(0.99 - k * 0.001);
+      classes.push(2);
+    }
+    for (let k = 0; k < 4; k++) {
+      const x = k * 50;
+      quads.push([[x, 50], [x + 40, 50], [x + 40, 100], [x, 100]]);
+      scores.push(0.7 - k * 0.01);
+      classes.push(0);
+    }
+    const keep = quadNms(quads, scores, classes, 0.45, 3, 2, 5);
+    expect(keep.filter((i) => classes[i] === 0)).toHaveLength(3);
+    expect(keep.filter((i) => classes[i] === 2)).toHaveLength(5);
+
+    // Per-class handThreshold filters weak hands without dropping cards
+    const rows = new Float32Array([
+      100, 120, 60, 80, 70, 80, 130, 80, 130, 160, 70, 160, 0.9, 0.5, 0.01, 0.01,
+      200, 120, 60, 80, 170, 80, 230, 80, 230, 160, 170, 160, 0.9, 0.01, 0.01, 0.5,
+      300, 120, 60, 80, 270, 80, 330, 80, 330, 160, 270, 160, 0.95, 0.01, 0.01, 0.8,
+    ]);
+    const dets = decodeQuadDetections(
+      rows,
+      QUAD_BOX_COLUMNS + 3,
+      1.0,
+      { threshold: 0.3, handThreshold: 0.6, nmsIou: 0.45, maxProposals: 80 },
+      2,
+    );
+    expect(dets.map((d) => d.cls)).toEqual([2, 0]);
   });
 });

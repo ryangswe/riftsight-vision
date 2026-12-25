@@ -40,11 +40,13 @@ class SpatialConfig:
     """Settings for ``SpatialStage``."""
 
     embedding_top_k: int = 5
+    masked_embedding_top_k: int = 20
     top_k_cells: int = 32
     top_k_fraction: float = 0.5
     neighborhood_radius: int = 1
     min_evidence: float = 0.032
     full_evidence: float = 0.09
+    min_raw_score: float = 0.0
     weight: float = 0.10
     penalty: float = 0.0
     baseline: str = "median"
@@ -55,13 +57,21 @@ class SpatialConfig:
     index_sha256: str | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "kind": "spatial-stage",
-            "candidates": {"embeddingTopK": self.embedding_top_k},
-            "match": {"topKCells": self.top_k_cells, "neighborhoodRadius": self.neighborhood_radius},
+            "candidates": {
+                "embeddingTopK": self.embedding_top_k,
+                "maskedEmbeddingTopK": self.masked_embedding_top_k,
+            },
+            "match": {
+                "topKCells": self.top_k_cells,
+                "topKFraction": self.top_k_fraction,
+                "neighborhoodRadius": self.neighborhood_radius,
+            },
             "fusion": {
                 "minEvidence": self.min_evidence,
                 "fullEvidence": self.full_evidence,
+                "minRawScore": self.min_raw_score,
                 "weight": self.weight,
                 "penalty": self.penalty,
                 "baseline": self.baseline,
@@ -69,6 +79,14 @@ class SpatialConfig:
             },
             "gate": {"belowAccept": self.below_accept, "sources": list(self.sources) if self.sources is not None else None},
         }
+        if self.index_path is not None or self.index_sha256 is not None:
+            idx_obj: dict[str, Any] = {}
+            if self.index_path is not None:
+                idx_obj["path"] = str(self.index_path)
+            if self.index_sha256 is not None:
+                idx_obj["sha256"] = self.index_sha256
+            out["index"] = idx_obj
+        return out
 
 
 def parse_spatial_config(raw: Mapping[str, Any], base_dir: Path | None = None) -> SpatialConfig:
@@ -93,11 +111,13 @@ def parse_spatial_config(raw: Mapping[str, Any], base_dir: Path | None = None) -
     sources = tuple(str(s) for s in sources_raw) if isinstance(sources_raw, list) else None
     cfg = SpatialConfig(
         embedding_top_k=int(cand.get("embeddingTopK", 5)),
+        masked_embedding_top_k=int(cand.get("maskedEmbeddingTopK", 20)),
         top_k_cells=int(match.get("topKCells", 32)),
         top_k_fraction=float(match.get("topKFraction", 0.5)),
         neighborhood_radius=int(match.get("neighborhoodRadius", 1)),
         min_evidence=float(fusion.get("minEvidence", 0.032)),
         full_evidence=float(fusion.get("fullEvidence", 0.09)),
+        min_raw_score=float(fusion.get("minRawScore", 0.0)),
         weight=float(fusion.get("weight", 0.10)),
         penalty=float(fusion.get("penalty", 0.0)),
         baseline=baseline,
@@ -107,7 +127,15 @@ def parse_spatial_config(raw: Mapping[str, Any], base_dir: Path | None = None) -
         index_path=index_path,
         index_sha256=index_sha256,
     )
-    if cfg.embedding_top_k < 1 or cfg.top_k_cells < 1 or not (0.0 < cfg.top_k_fraction <= 1.0) or cfg.neighborhood_radius < 0 or cfg.full_evidence <= 0:
+    if (
+        cfg.embedding_top_k < 1
+        or cfg.masked_embedding_top_k < 1
+        or cfg.top_k_cells < 1
+        or not (0.0 < cfg.top_k_fraction <= 1.0)
+        or cfg.neighborhood_radius < 0
+        or cfg.full_evidence <= 0
+        or cfg.min_raw_score < 0.0
+    ):
         raise ValueError("invalid spatial stage numeric settings")
     return cfg
 
@@ -152,6 +180,7 @@ class SpatialVerified:
     evidence: float
     fused: float
     indexed: bool = True
+    raw_score: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -163,6 +192,8 @@ class SpatialVerified:
             "inliers": self.inliers,
             "evidence": round(self.evidence, 6),
             "fused": round(self.fused, 6),
+            "indexed": self.indexed,
+            "rawScore": round(self.raw_score, 6),
         }
 
 
@@ -238,21 +269,32 @@ class SpatialStage:
             return True
         return source_type is not None and any(fnmatch.fnmatchcase(source_type, pat) for pat in self.config.sources)
 
-    def fused_score(self, cosine: float, evidence: float) -> float:
-        if evidence >= self.config.min_evidence:
+    def fused_score(self, cosine: float, evidence: float, raw_score: float | None = None) -> float:
+        if evidence >= self.config.min_evidence and (raw_score is None or raw_score >= self.config.min_raw_score):
             return cosine + self.config.weight * min(evidence, self.config.full_evidence) / self.config.full_evidence
         return cosine - self.config.penalty
 
-    def _pool_visibility_mask(
+    def _pool_query_and_mask(
         self,
+        query_cells: np.ndarray,
         visibility_mask: np.ndarray | None,
         src_h: int,
         src_w: int,
         dst_h: int,
         dst_w: int,
-    ) -> np.ndarray | None:
+    ) -> tuple[np.ndarray, np.ndarray | None, bool]:
+        """Pool query features and optional visibility mask to ``(dst_h, dst_w)``.
+
+        Returns ``(pooled_cells, vis_flat_or_none, scale_supported)``. When a visibility mask is
+        supplied:
+        - fine sub-cells are masked-averaged (only visible cells contribute to coarse descriptors);
+        - a coarse cell is marked visible only when at least 75% of its sub-cells are visible
+          (50% when ``src == dst``);
+        - if zero cells survive at this scale, ``scale_supported`` is ``False`` (the caller skips
+          this scale instead of silently falling back to unmasked scoring).
+        """
         if visibility_mask is None:
-            return None
+            return pool_spatial_cells(query_cells, src_h, src_w, dst_h, dst_w), None, True
         mask = np.asarray(visibility_mask, dtype=np.float32)
         if mask.shape == (src_h, src_w):
             grid = mask
@@ -261,12 +303,24 @@ class SpatialStage:
         else:
             raise ValueError(f"visibility_mask shape {mask.shape} does not match spatial grid {src_h}x{src_w}")
         if src_h == dst_h and src_w == dst_w:
-            pooled = grid
-        else:
-            step_h, step_w = src_h // dst_h, src_w // dst_w
-            pooled = grid.reshape(dst_h, step_h, dst_w, step_w).mean(axis=(1, 3))
-        flat = pooled.reshape(-1) >= 0.5
-        return flat if bool(flat.any()) else None
+            flat = grid.reshape(-1) >= 0.5
+            return query_cells, flat, bool(flat.any())
+
+        step_h, step_w = src_h // dst_h, src_w // dst_w
+        bin_grid = (grid >= 0.5).astype(np.float32)
+        vis_blocks = bin_grid.reshape(dst_h, step_h, dst_w, step_w)
+        vis_frac = vis_blocks.mean(axis=(1, 3))
+        flat = vis_frac.reshape(-1) >= 0.75
+        if not bool(flat.any()):
+            return np.zeros((dst_h * dst_w, query_cells.shape[-1]), dtype=np.float32), flat, False
+        c = query_cells.shape[-1]
+        q4 = query_cells.reshape(dst_h, step_h, dst_w, step_w, c)
+        weights = vis_blocks[:, :, :, :, None]
+        w_sum = np.maximum(weights.sum(axis=(1, 3)), 1e-6)
+        pooled = ((q4 * weights).sum(axis=(1, 3)) / w_sum).reshape(dst_h * dst_w, c)
+        norms = np.linalg.norm(pooled, axis=-1, keepdims=True)
+        pooled = np.where(norms > 1e-12, pooled / np.where(norms > 1e-12, norms, 1.0), 0.0).astype(np.float32)
+        return pooled, flat, True
 
     def _score_scale(
         self,
@@ -309,9 +363,13 @@ class SpatialStage:
         if vis_flat is not None:
             visible = best[:, vis_flat]
             v_count = int(visible.shape[1])
-            if v_count <= top_k:
+            if v_count == 0:
+                return np.zeros((k,), dtype=np.float32)
+            # Proportional visible trimming keeps glare/fingertip-bleed protection even above 50% occlusion.
+            vis_k = max(1, min(top_k, int(round(v_count * 0.75)))) if v_count >= 8 else v_count
+            if v_count <= vis_k:
                 return visible.mean(axis=1)
-            return np.sort(visible, axis=1)[:, v_count - top_k :].mean(axis=1)
+            return np.sort(visible, axis=1)[:, v_count - vis_k :].mean(axis=1)
         return np.sort(best, axis=1)[:, p - top_k :].mean(axis=1)
 
     def _raw_scores(
@@ -330,15 +388,21 @@ class SpatialStage:
         qw = self.index.grid_w if src_w is None else src_w
         if len(self._scales) == 1:
             sc = self._scales[0]
-            q_s = pool_spatial_cells(query_cells, qh, qw, sc.grid_h, sc.grid_w)
-            vis_s = self._pool_visibility_mask(visibility_mask, qh, qw, sc.grid_h, sc.grid_w)
+            q_s, vis_s, ok = self._pool_query_and_mask(query_cells, visibility_mask, qh, qw, sc.grid_h, sc.grid_w)
+            if not ok:
+                return np.zeros((len(positions),), dtype=np.float32)
             return self._score_scale(0, sc, q_s, positions, vis_s)
         total = np.zeros((len(positions),), dtype=np.float32)
+        active_w = 0.0
         for idx, sc in enumerate(self._scales):
-            q_s = pool_spatial_cells(query_cells, qh, qw, sc.grid_h, sc.grid_w)
-            vis_s = self._pool_visibility_mask(visibility_mask, qh, qw, sc.grid_h, sc.grid_w)
-            total += np.float32(sc.weight / self._weight_sum) * self._score_scale(idx, sc, q_s, positions, vis_s)
-        return total
+            q_s, vis_s, ok = self._pool_query_and_mask(query_cells, visibility_mask, qh, qw, sc.grid_h, sc.grid_w)
+            if not ok:
+                continue
+            total += np.float32(sc.weight) * self._score_scale(idx, sc, q_s, positions, vis_s)
+            active_w += sc.weight
+        if active_w <= 0.0:
+            return np.zeros((len(positions),), dtype=np.float32)
+        return (total / np.float32(active_w)).astype(np.float32)
 
     def verify_features(
         self,
@@ -363,19 +427,40 @@ class SpatialStage:
         for cid, cos in ranked:
             seen.setdefault(cid, float(cos))
         order = sorted(seen, key=lambda cid: -seen[cid])
-        chosen = order[: self.config.embedding_top_k]
+
+        mask_arr = np.asarray(visibility_mask, dtype=np.float32) if visibility_mask is not None else None
+        if mask_arr is not None:
+            if mask_arr.shape not in ((src_h, src_w), (src_h * src_w,)):
+                raise ValueError(f"visibility_mask shape {mask_arr.shape} does not match spatial grid {src_h}x{src_w}")
+            if not bool((mask_arr >= 0.5).any()):
+                # Explicit insufficient-visibility sentinel (< min_visible_fraction) -> abstain safely!
+                abstain = tuple(
+                    SpatialVerified(cid, seen[cid], EMBEDDING, 0, 0, 0, 0.0, seen[cid], indexed=(cid in self._position), raw_score=0.0)
+                    for cid in order[: self.config.embedding_top_k]
+                )
+                ms = round((time.perf_counter() - started) * 1000.0, 3)
+                return SpatialStageResult(abstain, self._cells_count, ms)
+            top_limit = max(self.config.embedding_top_k, self.config.masked_embedding_top_k)
+        else:
+            top_limit = self.config.embedding_top_k
+
+        chosen = order[:top_limit]
         indexed_cids = [cid for cid in chosen if cid in self._position]
         positions = [self._position[cid] for cid in indexed_cids]
-        raw = self._raw_scores(query_cells, positions, src_h=src_h, src_w=src_w, visibility_mask=visibility_mask)
+        raw = self._raw_scores(query_cells, positions, src_h=src_h, src_w=src_w, visibility_mask=mask_arr)
         raw_map = {cid: float(val) for cid, val in zip(indexed_cids, raw)}
-        baseline = float(np.median(raw)) if self.config.baseline == "median" and len(raw) > 0 else 0.0
+        if self.config.baseline == "median" and len(raw) > 0:
+            baseline = self.config.min_raw_score if len(raw) == 1 else float(np.median(raw))
+        else:
+            baseline = 0.0
         results: list[SpatialVerified] = []
         for cid in chosen:
             cos = seen[cid]
             if cid not in raw_map:
-                results.append(SpatialVerified(cid, cos, EMBEDDING, 0, 0, 0, 0.0, cos, indexed=False))
+                results.append(SpatialVerified(cid, cos, EMBEDDING, 0, 0, 0, 0.0, cos, indexed=False, raw_score=0.0))
                 continue
-            ev = max(0.0, raw_map[cid] - baseline)
+            r_val = raw_map[cid]
+            ev = max(0.0, r_val - baseline)
             results.append(
                 SpatialVerified(
                     card_id=cid,
@@ -385,8 +470,9 @@ class SpatialStage:
                     matches=self._cells_count,
                     inliers=int(round(ev * 1000)),
                     evidence=ev,
-                    fused=self.fused_score(cos, ev),
+                    fused=self.fused_score(cos, ev, r_val),
                     indexed=True,
+                    raw_score=r_val,
                 )
             )
         ms = round((time.perf_counter() - started) * 1000.0, 3)

@@ -813,5 +813,49 @@ describe("spatial.bin format v2 (multi-scale CVSPAT\\0\\x02)", () => {
     expect(withoutHand.boxes[0]!.face!.topId).toBe("RIVAL");
     expect(withHand.boxes[0]!.face!.cardId).toBe("TRUE");
     expect(withHand.boxes[0]!.face!.accepted).toBe(true);
+
+    // Tri-state abstain sentinel (< 15% visible) returns all-zeros mask and makes SpatialStage abstain cleanly
+    const giantMask = computeHandVisibilityMask(faceBox, [{ aabb: { x: 0, y: 0, width: 400, height: 400 } }], 16, 16);
+    expect(giantMask).not.toBeNull();
+    expect(Array.from(giantMask!).every((v) => v === 0)).toBe(true);
+    const abstained = stage.verifyFeatures(
+      queryMap,
+      ids.map((cardId) => ({ cardId, cosine: 0.55 })),
+      0,
+      16,
+      16,
+      giantMask,
+    );
+    expect(abstained.candidates.every((c) => c.evidence === 0 && c.fused === 0.55)).toBe(true);
+
+    // minRawScore OOB floor blocks boost and applies penalty on an out-of-bank query;
+    // singleton median baseline stays positive for a real match.
+    const floorStage = new SpatialStage(parseSpatialIndex(bin), {
+      ...DEFAULT_SPATIAL_CONFIG,
+      embeddingTopK: 5,
+      minRawScore: 0.85,
+      penalty: 0.05,
+      minEvidence: 0.01,
+      fullEvidence: 0.25,
+    });
+    const oobQuery = makeFeatureMap(99999, channels, 16, 16);
+    const floored = floorStage.verifyFeatures(
+      oobQuery,
+      ids.map((cardId) => ({ cardId, cosine: 0.55 })),
+      0,
+      16,
+      16,
+    );
+    expect(floored.candidates.every((c) => Math.abs(c.fused - 0.5) < 1e-6 && c.rawScore! < 0.85)).toBe(true);
+
+    const singleStage = new SpatialStage(parseSpatialIndex(bin), {
+      ...DEFAULT_SPATIAL_CONFIG,
+      embeddingTopK: 1,
+      baseline: "median",
+      minEvidence: 0.01,
+      fullEvidence: 0.2,
+    });
+    const single = singleStage.verifyFeatures(feats16[0]!, [{ cardId: "TRUE", cosine: 0.55 }], 0, 16, 16);
+    expect(single.candidates[0]!.evidence).toBeGreaterThan(0.5);
   });
 });

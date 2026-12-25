@@ -104,8 +104,30 @@ export function quadRect(quad: Quad): Rect {
   };
 }
 
-/** Whether `(x, y)` lies inside (or on the boundary of) a convex quad. */
+/** Return true iff the 4 corners are finite, strictly convex, and have area >= `minArea`. */
+export function isConvexQuad(quad: Quad, minArea = 1e-3): boolean {
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = quad[i]!;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  }
+  let pos = 0;
+  let neg = 0;
+  for (let i = 0; i < 4; i++) {
+    const [x0, y0] = quad[i]!;
+    const [x1, y1] = quad[(i + 1) % 4]!;
+    const [x2, y2] = quad[(i + 2) % 4]!;
+    const cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1);
+    if (cross > 1e-6) pos += 1;
+    else if (cross < -1e-6) neg += 1;
+    else return false;
+  }
+  if (pos !== 4 && neg !== 4) return false;
+  return polygonArea(quad) >= minArea;
+}
+
+/** Whether `(x, y)` lies inside (or on the boundary of) a strictly convex quad. */
 export function pointInQuad(x: number, y: number, quad: Quad): boolean {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !isConvexQuad(quad, 1e-6)) return false;
   const pts = ensureCw(quad);
   for (let i = 0; i < 4; i++) {
     const [ax, ay] = pts[i]!;
@@ -124,6 +146,26 @@ function ensureCw(quad: Quad): Point[] {
   ];
   if (signedArea2(pts) < 0) pts.reverse();
   return pts;
+}
+
+function orderCwSafe(quad: Quad): Point[] | null {
+  for (let i = 0; i < 4; i++) {
+    if (!Number.isFinite(quad[i]![0]) || !Number.isFinite(quad[i]![1])) return null;
+  }
+  if (isConvexQuad(quad, 1e-6)) return ensureCw(quad);
+  const cx = 0.25 * (quad[0][0] + quad[1][0] + quad[2][0] + quad[3][0]);
+  const cy = 0.25 * (quad[0][1] + quad[1][1] + quad[2][1] + quad[3][1]);
+  const ordered: Point[] = (
+    [
+      [quad[0][0], quad[0][1]],
+      [quad[1][0], quad[1][1]],
+      [quad[2][0], quad[2][1]],
+      [quad[3][0], quad[3][1]],
+    ] as Point[]
+  ).sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+  if (signedArea2(ordered) < 0) ordered.reverse();
+  const qOrd: Quad = [ordered[0]!, ordered[1]!, ordered[2]!, ordered[3]!];
+  return isConvexQuad(qOrd, 1e-6) ? ordered : null;
 }
 
 function clipEdge(subject: readonly Point[], ax: number, ay: number, bx: number, by: number): Point[] {
@@ -160,15 +202,16 @@ function clipEdge(subject: readonly Point[], ax: number, ay: number, bx: number,
   return out;
 }
 
-/** Exact convex-quad intersection over union via Sutherland-Hodgman clipping. */
+/** Exact quad intersection over union via Sutherland-Hodgman clipping (repairs bowties safely). */
 export function quadIou(q1: Quad, q2: Quad): number {
-  const b1 = quadAabb(q1);
-  const b2 = quadAabb(q2);
+  const p1 = orderCwSafe(q1);
+  const p2 = orderCwSafe(q2);
+  if (p1 === null || p2 === null) return 0;
+  const b1 = quadAabb([p1[0]!, p1[1]!, p1[2]!, p1[3]!]);
+  const b2 = quadAabb([p2[0]!, p2[1]!, p2[2]!, p2[3]!]);
   if (b1.x + b1.width <= b2.x || b2.x + b2.width <= b1.x || b1.y + b1.height <= b2.y || b2.y + b2.height <= b1.y) {
     return 0;
   }
-  const p1 = ensureCw(q1);
-  const p2 = ensureCw(q2);
   const a1 = polygonArea(p1);
   const a2 = polygonArea(p2);
   if (a1 <= 1e-6 || a2 <= 1e-6) return 0;
@@ -183,10 +226,32 @@ export function quadIou(q1: Quad, q2: Quad): number {
   return inter / Math.max(1e-9, a1 + a2 - inter);
 }
 
+/** Fraction of `targetQuad` area covered by `occluderQuad` via Sutherland-Hodgman clipping. */
+export function quadCoverFrac(targetQuad: Quad, occluderQuad: Quad): number {
+  const p1 = orderCwSafe(targetQuad);
+  const p2 = orderCwSafe(occluderQuad);
+  if (p1 === null || p2 === null) return 0;
+  const b1 = quadAabb([p1[0]!, p1[1]!, p1[2]!, p1[3]!]);
+  const b2 = quadAabb([p2[0]!, p2[1]!, p2[2]!, p2[3]!]);
+  if (b1.x + b1.width <= b2.x || b2.x + b2.width <= b1.x || b1.y + b1.height <= b2.y || b2.y + b2.height <= b1.y) {
+    return 0;
+  }
+  const a1 = polygonArea(p1);
+  if (a1 <= 1e-6) return 0;
+  let clipped: Point[] = p1;
+  for (let i = 0; i < 4; i++) {
+    const [ax, ay] = p2[i]!;
+    const [bx, by] = p2[(i + 1) % 4]!;
+    clipped = clipEdge(clipped, ax, ay, bx, by);
+    if (clipped.length < 3) return 0;
+  }
+  return Math.max(0, Math.min(1, polygonArea(clipped) / a1));
+}
+
 /**
- * Greedy polygon NMS in descending score order (equal scores preserve row order).
- * Cards suppress each other across classes; when `handClass` is non-null, hands suppress only
- * hands and never suppress cards (and vice versa).
+ * Greedy polygon NMS in descending score order with separate card and hand caps.
+ * Cards suppress each other across classes up to `maxProposals`; when `handClass` is non-null,
+ * hands suppress only hands up to `maxHandProposals` and never suppress or evict cards.
  */
 export function quadNms(
   quads: readonly Quad[],
@@ -195,12 +260,20 @@ export function quadNms(
   iouThreshold: number,
   maxProposals: number,
   handClass: number | null = null,
+  maxHandProposals = 16,
 ): number[] {
   const order = Array.from({ length: quads.length }, (_, k) => k).sort((a, b) => scores[b]! - scores[a]! || a - b);
   const keep: number[] = [];
+  let cardCount = 0;
+  let handCount = 0;
   for (let oi = 0; oi < order.length; oi++) {
     const i = order[oi]!;
     const isHandI = handClass !== null && classes[i] === handClass;
+    if (isHandI) {
+      if (handCount >= maxHandProposals) continue;
+    } else if (cardCount >= maxProposals) {
+      continue;
+    }
     let suppressed = false;
     for (let ki = 0; ki < keep.length; ki++) {
       const j = keep[ki]!;
@@ -213,7 +286,9 @@ export function quadNms(
     }
     if (!suppressed) {
       keep.push(i);
-      if (keep.length >= maxProposals) break;
+      if (isHandI) handCount += 1;
+      else cardCount += 1;
+      if (cardCount >= maxProposals && (handClass === null || handCount >= maxHandProposals)) break;
     }
   }
   return keep;
@@ -290,7 +365,17 @@ export function warpQuadRgba(
     [hi, hi],
     [0, hi],
   ];
-  const H = solveHomography(dstSq, canon);
+  let H = isConvexQuad(canon, 1) ? solveHomography(dstSq, canon) : null;
+  if (H !== null) {
+    const h6 = H[6]!;
+    const h7 = H[7]!;
+    const h8 = H[8]!;
+    const d00 = h8;
+    const d10 = h6 * hi + h8;
+    const d11 = h6 * hi + h7 * hi + h8;
+    const d01 = h7 * hi + h8;
+    if (!(d00 > 1e-3 && d10 > 1e-3 && d11 > 1e-3 && d01 > 1e-3)) H = null;
+  }
   if (H === null) {
     // Degenerate quad fallback: nearest sample from enclosing AABB
     const b = quadAabb(canon);

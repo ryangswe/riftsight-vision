@@ -14,7 +14,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from cardvision.detect.quad import Quad, canonicalize_quad, point_in_quad, solve_homography
+from cardvision.detect.quad import Quad, canonicalize_quad, is_convex_quad, point_in_quad, solve_homography
 
 DEFAULT_MIN_VISIBLE_FRACTION = 0.15
 
@@ -41,12 +41,13 @@ def compute_hand_visibility_mask(
     orientation: int = 0,
     min_visible_fraction: float = DEFAULT_MIN_VISIBLE_FRACTION,
 ) -> np.ndarray | None:
-    """Return a ``(grid_h, grid_w)`` float32 visibility mask (``1.0`` visible, ``0.0`` occluded),
-    or ``None`` when no occluder overlaps the face or fewer than ``min_visible_fraction`` of
-    cells remain visible.
+    """Return a tri-state ``(grid_h, grid_w)`` float32 visibility mask (``1.0`` visible, ``0.0`` occluded):
 
-    ``orientation`` is the number of counter-clockwise quarter turns (``0..3``) applied to the
-    upright crop tensor before extracting its spatial map (matching ``rot4`` / ``rotateTensor90``).
+    - ``None`` when no occluder overlaps any spatial cell center (clear / unmasked);
+    - an all-zeros ``(grid_h, grid_w)`` array when fewer than ``min_visible_fraction`` of cells
+      remain visible (insufficient visibility -> ``SpatialStage`` abstains instead of scoring
+      occluded hand pixels unmasked);
+    - a mixed ``0.0``/``1.0`` array rotated by ``orientation`` CCW quarter turns otherwise.
     """
     if grid_h < 1 or grid_w < 1 or not occluders:
         return None
@@ -60,10 +61,14 @@ def compute_hand_visibility_mask(
     homography: tuple[float, ...] | None = None
     if face_quad is not None:
         canon = canonicalize_quad(face_quad, is_card=True)
-        try:
-            homography = solve_homography(((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)), canon)
-        except ValueError:
-            homography = None
+        if is_convex_quad(canon, min_area=1.0):
+            try:
+                cand_h = solve_homography(((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)), canon)
+                h6, h7, h8 = cand_h[6], cand_h[7], cand_h[8]
+                if all(d > 1e-3 for d in (h8, h6 + h8, h6 + h7 + h8, h7 + h8)):
+                    homography = cand_h
+            except ValueError:
+                homography = None
 
     upright = np.ones((grid_h, grid_w), dtype=np.float32)
     occluded_count = 0
@@ -97,8 +102,10 @@ def compute_hand_visibility_mask(
 
     total = grid_h * grid_w
     visible_count = total - occluded_count
-    if occluded_count == 0 or (visible_count / total) < min_visible_fraction:
+    if occluded_count == 0:
         return None
+    if (visible_count / total) < min_visible_fraction:
+        return np.zeros((grid_h, grid_w), dtype=np.float32)
 
     if ori == 0:
         return upright

@@ -68,9 +68,11 @@ class Detector:
         pad: int = PAD_VALUE,
         quad_output: bool | None = None,
         classes: Sequence[str] | None = None,
+        hand_threshold: float | None = None,
     ) -> None:
         self.session = session
         self.threshold = threshold
+        self.hand_threshold = hand_threshold
         self.nms_iou = nms_iou
         self.max_detections = max_detections
         self.pad = pad
@@ -102,7 +104,15 @@ class Detector:
 
     def _decode(self, rows: np.ndarray, ratio: float, threshold: float) -> list[Detection]:
         if self.quad_output:
-            return decode_quad(rows, ratio, threshold, self.nms_iou, self.max_detections, classes=self.classes)
+            return decode_quad(
+                rows,
+                ratio,
+                threshold,
+                self.nms_iou,
+                self.max_detections,
+                classes=self.classes,
+                hand_threshold=self.hand_threshold,
+            )
         return decode(rows, ratio, threshold, self.nms_iou, self.max_detections)
 
     def look(self, rgb: np.ndarray, threshold: float | None = None) -> tuple[list[Detection], float]:
