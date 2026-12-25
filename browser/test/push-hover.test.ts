@@ -178,6 +178,54 @@ describe("PushHoverController", () => {
     expect(h.sent.at(-1)?.kind).toBe("hover-cached");
   });
 
+  it("queries hover-cached immediately on playing-video pointer moves within cadenceMs, without extra grabs or stalling", () => {
+    const h = harness({ ambientMode: "recognized-idle" });
+    h.ctrl.onPointer({ isTrusted: true, x: 0.2, y: 0.2, touch: false });
+    h.emit({ kind: "ready" });
+    expect(h.grabs).toBe(1);
+    expect(h.sent[0]).toMatchObject({ kind: "identify", frameId: 1, point: { x: 0.2, y: 0.2 } });
+
+    // Pointer moves to Card B WHILE initial identify for Card A is still in flight on a playing video!
+    h.advance(30);
+    h.setFrame(2);
+    h.ctrl.onPointer({ isTrusted: true, x: 0.6, y: 0.2, touch: false });
+    h.advance(30);
+    h.setFrame(3);
+    h.emit({ kind: "answer", seq: 1, frameId: 1, card: CARD_A, boxAtPoint: true, pendingAmbient: 2 });
+
+    // Must immediately dispatch hover-cached for Card B against cached frame 1 (NOT wait for 500 ms cadence)!
+    expect(h.grabs).toBe(1);
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1]).toMatchObject({ kind: "hover-cached", frameId: 1, point: { x: 0.6, y: 0.2 } });
+    h.emit({ kind: "answer", seq: 2, frameId: 1, card: CARD_B, boxAtPoint: true, pendingAmbient: 1 });
+    expect(h.shownLog.at(-1)?.cardId).toBe("B");
+
+    // Subsequent video frames within cadenceMs while pointer rests on Card B do NOT spam hover-cached or grab.
+    h.advance(100);
+    h.setFrame(6);
+    h.advance(100);
+    h.setFrame(9);
+    expect(h.grabs).toBe(1);
+    expect(h.sent).toHaveLength(2);
+
+    // Moving back to Card A at t=300 ms (< 500 ms cadence) immediately hits hover-cached with 0 extra grabs!
+    h.advance(40);
+    h.setFrame(10);
+    h.ctrl.onPointer({ isTrusted: true, x: 0.2, y: 0.2, touch: false });
+    expect(h.grabs).toBe(1);
+    expect(h.sent).toHaveLength(3);
+    expect(h.sent[2]).toMatchObject({ kind: "hover-cached", frameId: 1, point: { x: 0.2, y: 0.2 } });
+    h.emit({ kind: "answer", seq: 3, frameId: 1, card: CARD_A, boxAtPoint: true, pendingAmbient: 0 });
+    expect(h.shownLog.at(-1)?.cardId).toBe("A");
+
+    // Once cadenceMs (500 ms) elapses, the next playing video frame triggers a fresh identify capture.
+    h.advance(250);
+    h.setFrame(18);
+    expect(h.grabs).toBe(2);
+    expect(h.sent).toHaveLength(4);
+    expect(h.sent[3]).toMatchObject({ kind: "identify", frameId: 18, point: { x: 0.2, y: 0.2 } });
+  });
+
   it("supports ambientMode boxes and recognized-idle with immediate pointer preemption", () => {
     const hBoxes = harness({ ambientMode: "boxes" });
     hBoxes.ctrl.onPointer({ isTrusted: true, x: 0.2, y: 0.2, touch: false });

@@ -272,6 +272,7 @@ export class PushHoverController {
   private workerCachedFrameId: number | null = null;
   private lastAnsweredFrameId: number | null = null;
   private lastAnsweredPoint: { x: number; y: number } | null = null;
+  private inFlightPoint: { x: number; y: number } | null = null;
   private currentFrameId = 0;
   private pendingAmbient = 0;
   private pointer: PointerState | null = null;
@@ -332,6 +333,7 @@ export class PushHoverController {
     this.pointerNeedsPush = false;
     this.lastAnsweredPoint = null;
     this.lastAnsweredFrameId = null;
+    this.inFlightPoint = null;
     this.cancelScheduledAmbient();
     this.publish(null);
   }
@@ -353,6 +355,7 @@ export class PushHoverController {
     this.workerCachedFrameId = null;
     this.lastAnsweredFrameId = null;
     this.lastAnsweredPoint = null;
+    this.inFlightPoint = null;
     this.pendingAmbient = 0;
     this.hold = null;
     this.cancelScheduledAmbient();
@@ -419,6 +422,7 @@ export class PushHoverController {
     this.workerCachedFrameId = null;
     this.lastAnsweredFrameId = null;
     this.lastAnsweredPoint = null;
+    this.inFlightPoint = null;
     this.pendingAmbient = 0;
     this.pointer = null;
     this.hold = null;
@@ -443,6 +447,7 @@ export class PushHoverController {
     this.workerCachedFrameId = null;
     this.lastAnsweredFrameId = null;
     this.lastAnsweredPoint = null;
+    this.inFlightPoint = null;
     this.pendingAmbient = 0;
     this.port = this.deps.spawnWorker(bundledFallback, (res) => this.onWorkerMessage(res));
   }
@@ -465,9 +470,10 @@ export class PushHoverController {
     if (this.holdMode === "reading" && this.shown !== null && t - this.pointer.lastTrustedAt > this.limits.graceMs) return;
 
     const frameChanged = this.workerCachedFrameId !== this.currentFrameId;
-    if (!frameChanged && this.workerCachedFrameId !== null) {
+    const withinCadence = !slowStart && t - this.lastSentAt < this.limits.cadenceMs;
+    if (this.workerCachedFrameId !== null && (!frameChanged || withinCadence)) {
       if (
-        this.lastAnsweredFrameId === this.currentFrameId &&
+        this.lastAnsweredFrameId === this.workerCachedFrameId &&
         this.lastAnsweredPoint !== null &&
         this.lastAnsweredPoint.x === this.pointer.x &&
         this.lastAnsweredPoint.y === this.pointer.y
@@ -476,19 +482,22 @@ export class PushHoverController {
         return;
       }
       // Zero-capture lazy hover query against worker's cached frame + detector boxes.
+      // Works both on paused/still video (!frameChanged) and on playing video between
+      // cadence captures (withinCadence), avoiding a full cadenceMs stall on card switches.
       this.cancelScheduledAmbient();
       this.pointerNeedsPush = false;
       this.inFlight = true;
       this.lastActivityAt = t;
+      const point = { x: this.pointer.x, y: this.pointer.y };
+      this.inFlightPoint = point;
       this.port.post({
         kind: "hover-cached",
         seq: ++this.seq,
-        frameId: this.currentFrameId,
-        point: { x: this.pointer.x, y: this.pointer.y },
+        frameId: this.workerCachedFrameId,
+        point,
       });
       return;
     }
-    if (!slowStart && t - this.lastSentAt < this.limits.cadenceMs && this.workerCachedFrameId !== null) return;
     const grabbed = this.deps.grabFrame();
     if (!grabbed) return;
     if (isPromiseLike<GrabbedFrame | null>(grabbed)) {
@@ -521,11 +530,13 @@ export class PushHoverController {
           this.inFlight = true;
           this.lastActivityAt = this.deps.now();
           this.currentFrameId = frame.frameId;
+          const point = { x: this.pointer.x, y: this.pointer.y };
+          this.inFlightPoint = point;
           targetPort.post({
             kind: "identify",
             seq: ++this.seq,
             frameId: frame.frameId,
-            point: { x: this.pointer.x, y: this.pointer.y },
+            point,
             ambientMode: this.ambientMode,
             bitmap: frame.bitmap,
           });
@@ -544,11 +555,13 @@ export class PushHoverController {
     this.lastSentAt = t;
     this.lastActivityAt = t;
     this.currentFrameId = grabbed.frameId;
+    const point = { x: this.pointer.x, y: this.pointer.y };
+    this.inFlightPoint = point;
     this.port.post({
       kind: "identify",
       seq: ++this.seq,
       frameId: grabbed.frameId,
-      point: { x: this.pointer.x, y: this.pointer.y },
+      point,
       ambientMode: this.ambientMode,
       bitmap: grabbed.bitmap,
     });
@@ -570,6 +583,7 @@ export class PushHoverController {
       this.port?.close();
       this.port = null;
       this.inFlight = false;
+      this.inFlightPoint = null;
       this.ambientInFlight = false;
       this.pointerNeedsPush = false;
       this.pendingAmbient = 0;
@@ -604,9 +618,11 @@ export class PushHoverController {
     }
     if (res.seq !== this.seq) return; // stale response after discontinuity/restart
     this.inFlight = false;
+    const answeredPoint = this.inFlightPoint;
+    this.inFlightPoint = null;
     this.workerCachedFrameId = res.frameId;
     this.lastAnsweredFrameId = res.frameId;
-    this.lastAnsweredPoint = this.pointer ? { x: this.pointer.x, y: this.pointer.y } : null;
+    this.lastAnsweredPoint = answeredPoint;
     this.pendingAmbient = Math.max(0, res.pendingAmbient ?? 0);
 
     // Phase-1 tooltip publication always completes before any Phase-2 ambient work.

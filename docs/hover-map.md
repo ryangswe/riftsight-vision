@@ -222,9 +222,9 @@ machine (`PushHoverController`) over a nonce-bound private `MessagePort` (`creat
 ↔ `acceptPushPortHost`, authenticating the parent origin via extension IPC with no
 `location.ancestorOrigins` dependency). A presented video frame advances `frameId`
 (`attachVideoFrameCounter`), triggering a fresh `identify` request (Phase-1 focus-only
-recognition, optionally gated by 8x6 Tile-Max MAD static skip). Pointer moves over the same
-presented frame issue a zero-capture `hover-cached` query against the worker's cached frame and
-detector boxes (`Pipeline.hoverCached`). When `ambientMode` is `"recognized-idle"`, remaining
+recognition, optionally gated by 8x6 Tile-Max MAD static skip). Pointer moves over the same presented frame — or on a playing video while the next cadence capture
+is not yet due (`cadenceMs`) — issue a zero-capture `hover-cached` query against the worker's
+cached frame and detector boxes (`Pipeline.hoverCached`). When `ambientMode` is `"recognized-idle"`, remaining
 off-pointer faces run incrementally in Phase-2 `ambient-step` slices (`Pipeline.stepAmbientIdle`)
 strictly after tooltip publication, preempted immediately by any trusted pointer move.
 
