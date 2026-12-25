@@ -98,17 +98,20 @@ export {
   boxCoverFrac,
   boxIou,
   DEFAULT_BOARD_GRAPH_CONFIG,
+  DETECTOR_HAND_CLASS,
   observationsFromAnalysis,
   solveAssignment,
   trackSnapshotToJson,
   type BoardCandidate,
   type BoardGraphConfig,
   type BoardObservation,
+  type BoardStepOptions,
   type BoardStepResult,
   type BoardTrackInspectorHint,
   type BoardTrackState,
   type PixelBox,
   type TrackSnapshot,
+  type ZonePrior,
 } from "./board-graph.js";
 export { type AABB, type Candidate, iou, nonMaxSuppression, type Point, type Quad, type Rect } from "./boxes.js";
 export { type EmbeddingBank, parseBank } from "./bank.js";

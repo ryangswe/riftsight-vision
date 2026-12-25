@@ -12,6 +12,7 @@ import { DISCONTINUITY_FORWARD_SEC, type FrameAnalysis, isDiscontinuity } from "
 
 export type BoardTrackState = "TENTATIVE" | "VISIBLE" | "MOVING" | "OCCLUDED_BY" | "REMOVED";
 
+export const DETECTOR_HAND_CLASS = 2;
 const ASSIGN_INF = 1e6;
 
 /** Pixel-space `[x, y, width, height]` bounding box. */
@@ -42,6 +43,20 @@ export interface BoardObservation {
   readonly usedSpatialEscalation?: boolean;
 }
 
+export interface ZonePrior {
+  readonly name: string;
+  /** Normalized `[x0, y0, x1, y1]` in `[0, 1]` frame coordinates. */
+  readonly rect: readonly [number, number, number, number];
+  readonly identities: readonly string[] | ReadonlySet<string>;
+  readonly boost?: number;
+  readonly offlistPenalty?: number;
+}
+
+export interface BoardStepOptions {
+  readonly handBoxes?: readonly PixelBox[];
+  readonly frameSize?: readonly [number, number];
+}
+
 export interface BoardGraphConfig {
   tauSingle?: number;
   deltaSingle?: number;
@@ -50,6 +65,7 @@ export interface BoardGraphConfig {
   minConsensusObs?: number;
   moveVelFrac?: number;
   motionHandThresh?: number;
+  handCoverThresh?: number;
   settleFramesNeeded?: number;
   partialOccThresh?: number;
   buriedCoverThresh?: number;
@@ -59,6 +75,10 @@ export interface BoardGraphConfig {
   blinkMaxSec?: number;
   patchStillThresh?: number;
   matchMemoryBoost?: number;
+  decklistIdentities?: readonly string[] | ReadonlySet<string> | null;
+  decklistBoost?: number;
+  decklistOfflistPenalty?: number;
+  zonePriors?: readonly ZonePrior[];
   discontinuityForwardSec?: number;
   /** Strictly opt-in VOD history buffering; false (default) keeps bounded O(active) memory. */
   recordHistory?: boolean;
@@ -66,7 +86,10 @@ export interface BoardGraphConfig {
   maxRemovedTracks?: number;
 }
 
-export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<BoardGraphConfig>> = Object.freeze({
+export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<Omit<BoardGraphConfig, "decklistIdentities" | "zonePriors">>> & {
+  readonly decklistIdentities: null;
+  readonly zonePriors: readonly ZonePrior[];
+} = Object.freeze({
   tauSingle: 0.56,
   deltaSingle: 0.055,
   tauConsensus: 0.46,
@@ -74,6 +97,7 @@ export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<BoardGraphConfig>> = 
   minConsensusObs: 2,
   moveVelFrac: 0.14,
   motionHandThresh: 11.0,
+  handCoverThresh: 0.15,
   settleFramesNeeded: 2,
   partialOccThresh: 0.28,
   buriedCoverThresh: 0.22,
@@ -83,6 +107,10 @@ export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<BoardGraphConfig>> = 
   blinkMaxSec: 2.0,
   patchStillThresh: 18.0,
   matchMemoryBoost: 0.04,
+  decklistIdentities: null,
+  decklistBoost: 0.05,
+  decklistOfflistPenalty: 0.0,
+  zonePriors: Object.freeze([]),
   discontinuityForwardSec: DISCONTINUITY_FORWARD_SEC,
   recordHistory: false,
   maxRemovedTracks: 256,
@@ -329,8 +357,32 @@ interface ResolvedObs {
   usedSpatialEscalation: boolean;
   overlapFrac: number;
   overlapDetIndices: readonly number[];
+  handCoverFrac: number;
   motionScore: number;
   qualityScore: number;
+}
+
+interface NormalizedZonePrior {
+  readonly name: string;
+  readonly rect: readonly [number, number, number, number];
+  readonly identities: ReadonlySet<string>;
+  readonly boost: number;
+  readonly offlistPenalty: number;
+}
+
+function normalizeZonePriors(priors: readonly ZonePrior[] | undefined): NormalizedZonePrior[] {
+  if (!priors || priors.length === 0) return [];
+  return priors.map((zp) => {
+    const [x0, y0, x1, y1] = zp.rect;
+    if (x1 <= x0 || y1 <= y0) throw new Error(`ZonePrior "${zp.name}" has empty rect [${zp.rect.join(", ")}]`);
+    return {
+      name: zp.name,
+      rect: [x0, y0, x1, y1] as const,
+      identities: zp.identities instanceof Set ? zp.identities : new Set(zp.identities),
+      boost: zp.boost ?? 0.05,
+      offlistPenalty: zp.offlistPenalty ?? 0.0,
+    };
+  });
 }
 
 interface InternalTrack {
@@ -441,6 +493,10 @@ export class BoardGraph {
   private lastT: number | null = null;
   private prevLuma: LumaImage | null = null;
   private readonly matchSeen = new Set<string>();
+  private decklistIdentities: ReadonlySet<string> = new Set();
+  private decklistBoost: number;
+  private decklistOfflistPenalty: number;
+  private zonePriors: NormalizedZonePrior[];
   private readonly removedOrder: number[] = [];
   private readonly frameAllBoxes = new Map<number, Array<{ box: PixelBox; label: string }>>();
   private readonly frameTimes = new Map<number, number>();
@@ -448,6 +504,29 @@ export class BoardGraph {
 
   constructor(config: BoardGraphConfig = {}) {
     this.config = Object.freeze({ ...DEFAULT_BOARD_GRAPH_CONFIG, ...config });
+    this.decklistIdentities = this.config.decklistIdentities
+      ? this.config.decklistIdentities instanceof Set
+        ? this.config.decklistIdentities
+        : new Set(this.config.decklistIdentities)
+      : new Set();
+    this.decklistBoost = this.config.decklistBoost;
+    this.decklistOfflistPenalty = this.config.decklistOfflistPenalty;
+    this.zonePriors = normalizeZonePriors(this.config.zonePriors);
+  }
+
+  /** Hot-swap the Layer-3 decklist soft prior (e.g. when a streamer shares or changes deck). */
+  setDecklistPrior(
+    identities: readonly string[] | ReadonlySet<string> | null,
+    opts?: { boost?: number; offlistPenalty?: number },
+  ): void {
+    this.decklistIdentities = identities ? (identities instanceof Set ? identities : new Set(identities)) : new Set();
+    if (opts?.boost !== undefined) this.decklistBoost = opts.boost;
+    if (opts?.offlistPenalty !== undefined) this.decklistOfflistPenalty = opts.offlistPenalty;
+  }
+
+  /** Hot-swap Layer-3 spatial zone soft priors. */
+  setZonePriors(priors: readonly ZonePrior[]): void {
+    this.zonePriors = normalizeZonePriors(priors);
   }
 
   reset(): void {
@@ -476,14 +555,42 @@ export class BoardGraph {
     }
   }
 
-  private applyMatchPrior(ro: ResolvedObs): { cands: BoardCandidate[]; top1Sim: number; margin: number } {
+  private applyMatchPrior(
+    ro: ResolvedObs,
+    frameSize: readonly [number, number] | null,
+  ): { cands: BoardCandidate[]; top1Sim: number; margin: number } {
     if (ro.topCandidates.length === 0) return { cands: [], top1Sim: 0, margin: 0 };
     const ambiguous = ro.overlapFrac >= 0.15 || ro.glareFrac >= 0.12 || ro.margin < 0.06;
-    const boost = ambiguous && this.matchSeen.size > 0 ? this.config.matchMemoryBoost : 0;
-    if (boost <= 0) return { cands: [...ro.topCandidates], top1Sim: ro.top1Sim, margin: ro.margin };
+    const memBoost = ambiguous && this.matchSeen.size > 0 ? this.config.matchMemoryBoost : 0;
+    const hasDeck =
+      this.decklistIdentities.size > 0 && (this.decklistBoost !== 0 || this.decklistOfflistPenalty !== 0);
+    const activeZones: NormalizedZonePrior[] = [];
+    if (this.zonePriors.length > 0 && frameSize && frameSize[0] > 0 && frameSize[1] > 0) {
+      const [cx, cy] = boxCenter(ro.obs.box);
+      const nx = cx / frameSize[0];
+      const ny = cy / frameSize[1];
+      for (const zp of this.zonePriors) {
+        if (nx >= zp.rect[0] && nx <= zp.rect[2] && ny >= zp.rect[1] && ny <= zp.rect[3]) {
+          activeZones.push(zp);
+        }
+      }
+    }
+    if (memBoost <= 0 && !hasDeck && activeZones.length === 0) {
+      return { cands: [...ro.topCandidates], top1Sim: ro.top1Sim, margin: ro.margin };
+    }
     const adj = ro.topCandidates
-      .map((c) => ({ ...c, similarity: c.similarity + (this.matchSeen.has(c.identity) ? boost : 0) }))
-      .sort((a, b) => b.similarity - a.similarity);
+      .map((c) => {
+        let delta = 0;
+        if (memBoost > 0 && this.matchSeen.has(c.identity)) delta += memBoost;
+        if (hasDeck) {
+          delta += this.decklistIdentities.has(c.identity) ? this.decklistBoost : -this.decklistOfflistPenalty;
+        }
+        for (const zp of activeZones) {
+          delta += zp.identities.has(c.identity) ? zp.boost : -zp.offlistPenalty;
+        }
+        return { ...c, similarity: c.similarity + delta };
+      })
+      .sort((a, b) => b.similarity - a.similarity || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
     const top1 = adj[0]!;
     let rival = top1.similarity - ro.margin;
     for (let i = 1; i < adj.length; i++) {
@@ -495,9 +602,14 @@ export class BoardGraph {
     return { cands: adj, top1Sim: top1.similarity, margin: top1.similarity - rival };
   }
 
-  private updateBelief(tr: InternalTrack, ro: ResolvedObs): void {
+  private updateBelief(
+    tr: InternalTrack,
+    ro: ResolvedObs,
+    frameSize: readonly [number, number] | null,
+    newlySeen?: Set<string>,
+  ): void {
     if (tr.cls !== 0 || ro.topCandidates.length === 0) return;
-    const { cands, top1Sim, margin } = this.applyMatchPrior(ro);
+    const { cands, top1Sim, margin } = this.applyMatchPrior(ro, frameSize);
     const top1 = cands[0]!;
 
     if (tr.lockedIdentity !== null && top1.identity !== tr.lockedIdentity) {
@@ -527,7 +639,7 @@ export class BoardGraph {
           if (emb) tr.appearanceEma = toFloat32Copy(emb);
           tr.challengerIdentity = null;
           tr.challengerStreak = 0;
-          this.matchSeen.add(top1.identity);
+          (newlySeen ?? this.matchSeen).add(top1.identity);
           return;
         }
       } else {
@@ -597,12 +709,13 @@ export class BoardGraph {
       tr.lockedCardId = meta.cardId;
       tr.lockedName = meta.name;
       tr.lockConfidence = Math.max(tr.lockConfidence, bestSim);
-      this.matchSeen.add(bestId);
+      (newlySeen ?? this.matchSeen).add(bestId);
     }
   }
 
   private resolveObservations(
     observations: readonly BoardObservation[],
+    handBoxes: readonly PixelBox[],
     prevLuma: LumaImage | null,
     curLuma: LumaImage | null,
   ): ResolvedObs[] {
@@ -621,12 +734,17 @@ export class BoardGraph {
         if (ovFrac === undefined) ovFrac = maxCov;
         if (ovIndices === undefined) ovIndices = list;
       }
+      let handCov = 0;
+      for (const hb of handBoxes) {
+        const c = boxCoverFrac(obs.box, hb);
+        if (c > handCov) handCov = c;
+      }
       const glareFrac = obs.glareFrac ?? 0;
       const motionScore = obs.motionScore !== undefined ? obs.motionScore : boxMotionLuma(obs.box, prevLuma, curLuma);
       const qualityScore =
         obs.qualityScore !== undefined
           ? obs.qualityScore
-          : Math.max(0, 1 - 1.2 * ovFrac) *
+          : Math.max(0, 1 - 1.2 * Math.max(ovFrac, handCov)) *
             Math.max(0, 1 - motionScore / Math.max(1, this.config.motionHandThresh * 2)) *
             Math.max(0, 1 - 1.2 * glareFrac) *
             Math.min(1, Math.max(0.2, obs.detScore));
@@ -641,6 +759,7 @@ export class BoardGraph {
         usedSpatialEscalation: obs.usedSpatialEscalation ?? false,
         overlapFrac: ovFrac,
         overlapDetIndices: ovIndices,
+        handCoverFrac: handCov,
         motionScore,
         qualityScore,
       };
@@ -648,10 +767,17 @@ export class BoardGraph {
   }
 
   /** Process one frame causally and return live track states. */
-  step(tSec: number, observations: readonly BoardObservation[], frame?: Frame | null): BoardStepResult {
+  step(
+    tSec: number,
+    observations: readonly BoardObservation[],
+    frame?: Frame | null,
+    opts?: BoardStepOptions,
+  ): BoardStepResult {
     const fIdx = this.frameIndex;
     this.frameIndex += 1;
     const curLuma = frame ? frameToLuma(frame) : null;
+    const frameSize: readonly [number, number] | null =
+      opts?.frameSize ?? (curLuma ? [curLuma.width, curLuma.height] : null);
     const discontinuity = this.lastT !== null && isDiscontinuity(this.lastT, tSec, this.config.discontinuityForwardSec);
     if (discontinuity) {
       for (const tr of this.tracks.values()) {
@@ -662,7 +788,16 @@ export class BoardGraph {
     }
 
     const prevLuma = this.prevLuma;
-    const resolved = this.resolveObservations(observations, prevLuma, curLuma);
+    const cardObs: BoardObservation[] = [];
+    const allHands: PixelBox[] = [];
+    for (const o of observations) {
+      if ((o.cls ?? 0) === DETECTOR_HAND_CLASS) allHands.push(o.box);
+      else cardObs.push(o);
+    }
+    if (opts?.handBoxes) {
+      for (const hb of opts.handBoxes) allHands.push(hb);
+    }
+    const resolved = this.resolveObservations(cardObs, allHands, prevLuma, curLuma);
     const activeIds = [...this.tracks.values()]
       .filter((tr) => tr.state !== "REMOVED")
       .map((tr) => tr.numId)
@@ -670,6 +805,7 @@ export class BoardGraph {
 
     const matchedOids = new Set<number>();
     const detToTid = new Map<number, number>();
+    const frameNewlySeen = new Set<string>();
 
     // 1. Exact Kuhn-Munkres association with Z-Stack Appearance Gate + Z-Unstack Identity Bonus
     if (activeIds.length > 0 && resolved.length > 0) {
@@ -689,7 +825,13 @@ export class BoardGraph {
           if (bestIou < 0.08 && distNorm > maxDist) continue;
 
           const obsTopIdent = ro.topCandidates[0]?.identity ?? null;
-          if (tr.lockedIdentity !== null && ro.rawAccepted && obsTopIdent !== null && obsTopIdent !== tr.lockedIdentity) {
+          if (
+            ro.handCoverFrac < this.config.handCoverThresh &&
+            tr.lockedIdentity !== null &&
+            ro.rawAccepted &&
+            obsTopIdent !== null &&
+            obsTopIdent !== tr.lockedIdentity
+          ) {
             if (obs.embedding && tr.appearanceEma) {
               const cSim = dotVec(tr.appearanceEma, obs.embedding);
               if (ro.qualityScore >= 0.2 && cSim < 0.56) continue;
@@ -760,11 +902,18 @@ export class BoardGraph {
       };
       this.tracks.set(numId, tr);
       detToTid.set(obs.detIndex, numId);
-      if (ro.motionScore < this.config.motionHandThresh && ro.overlapFrac < this.config.partialOccThresh) {
+      if (
+        ro.motionScore < this.config.motionHandThresh &&
+        ro.overlapFrac < this.config.partialOccThresh &&
+        ro.handCoverFrac < this.config.handCoverThresh
+      ) {
         tr.settledStreak = 1;
         tr.settledThumb = boxThumb8x8(obs.box, curLuma);
-        this.updateBelief(tr, ro);
+        this.updateBelief(tr, ro, frameSize, frameNewlySeen);
         if (fIdx === 0 || tr.lockedIdentity !== null) tr.state = "VISIBLE";
+      } else if (ro.handCoverFrac >= this.config.handCoverThresh) {
+        tr.state = "OCCLUDED_BY";
+        tr.occludedBy = ["HAND"];
       }
     }
 
@@ -828,18 +977,24 @@ export class BoardGraph {
         const ntid = detToTid.get(od);
         if (ntid !== undefined && ntid !== tid) occNeighbors.push(`T${ntid}`);
       }
+      const isHandCovered = ro.handCoverFrac >= this.config.handCoverThresh;
       const isMoving = velFrac > this.config.moveVelFrac || aspectFlip || ro.motionScore >= this.config.motionHandThresh;
       const isHeavyOverlap = ro.overlapFrac >= this.config.partialOccThresh;
 
       if (isMoving) {
         tr.state = "MOVING";
         tr.settledStreak = 0;
-        tr.occludedBy = ro.motionScore >= this.config.motionHandThresh ? ["HAND/MOTION"] : [];
+        tr.occludedBy = isHandCovered ? ["HAND"] : ro.motionScore >= this.config.motionHandThresh ? ["HAND/MOTION"] : [];
+      } else if (isHandCovered) {
+        tr.state = "OCCLUDED_BY";
+        tr.occludedBy = ["HAND"];
+        tr.settledStreak = 0;
+        if (tr.lockedIdentity === null && ro.usedSpatialEscalation) this.updateBelief(tr, ro, frameSize, frameNewlySeen);
       } else if (isHeavyOverlap) {
         tr.state = "OCCLUDED_BY";
         tr.occludedBy = occNeighbors.length > 0 ? occNeighbors : ["NEIGHBOR"];
         tr.settledStreak = 0;
-        if (tr.lockedIdentity === null && ro.usedSpatialEscalation) this.updateBelief(tr, ro);
+        if (tr.lockedIdentity === null && ro.usedSpatialEscalation) this.updateBelief(tr, ro, frameSize, frameNewlySeen);
       } else {
         tr.settledStreak += 1;
         tr.occludedBy = [];
@@ -847,9 +1002,9 @@ export class BoardGraph {
           tr.state = "VISIBLE";
           tr.settledBox = [tr.box[0], tr.box[1], tr.box[2], tr.box[3]];
           tr.settledThumb = boxThumb8x8(tr.box, curLuma);
-          this.updateBelief(tr, ro);
+          this.updateBelief(tr, ro, frameSize, frameNewlySeen);
         } else if (tr.state === "TENTATIVE") {
-          this.updateBelief(tr, ro);
+          this.updateBelief(tr, ro, frameSize, frameNewlySeen);
           if (tr.lockedIdentity !== null) tr.state = "VISIBLE";
         }
       }
@@ -876,6 +1031,8 @@ export class BoardGraph {
         }
       }
 
+      const coveringHand = allHands.some((hb) => boxCoverFrac(tr.settledBox, hb) >= this.config.handCoverThresh);
+
       const localMotion = boxMotionLuma(tr.settledBox, prevLuma, curLuma);
       const thumbNow = boxThumb8x8(tr.settledBox, curLuma);
       let patchDiff = 30;
@@ -891,6 +1048,15 @@ export class BoardGraph {
         if (tSec - tr.occludedSinceT <= this.config.maxCardOccludedSec) {
           tr.state = "OCCLUDED_BY";
           tr.occludedBy = coveringCards;
+          tr.emptySinceT = null;
+        } else {
+          this.markRemoved(tr);
+        }
+      } else if (coveringHand) {
+        if (tr.occludedSinceT === null) tr.occludedSinceT = tSec;
+        if (tSec - tr.occludedSinceT <= this.config.maxHandOccludedSec) {
+          tr.state = "OCCLUDED_BY";
+          tr.occludedBy = ["HAND"];
           tr.emptySinceT = null;
         } else {
           this.markRemoved(tr);
@@ -970,6 +1136,7 @@ export class BoardGraph {
         }),
       );
     }
+    for (const ident of frameNewlySeen) this.matchSeen.add(ident);
     this.lastT = tSec;
     this.prevLuma = curLuma;
     return { frameIndex: fIdx, tSec, discontinuity, tracks: snaps, byDetIndex: byDet };

@@ -11,6 +11,9 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **`BoardGraph` `cls_hand` (`cls == 2`) occlusion & Layer-3 decklist / spatial zone soft priors (Python, `@cardvision/core`, & CLI):**
+  - Partitioned detector `cls == 2` (`DETECTOR_HAND_CLASS`) boxes (and optional explicit `hand_boxes` / `handBoxes`) as physical occluders rather than card tracks: hands covering a card penalize crop quality, freeze locked track belief (`OCCLUDED_BY(["HAND"])`), and keep stationary hand-covered cards alive up to `max_hand_occluded_sec`.
+  - Added Layer-3 soft priors to `BoardGraph` (`decklist_identities` / `decklist_boost` / `decklist_offlist_penalty`, normalized-coordinate `ZonePrior` seat/zone boosts, and hot-swap `set_decklist_prior` / `set_zone_priors` / `setDecklistPrior` / `setZonePriors` methods) plus CLI flags `--board-decklist`, `--board-decklist-boost`, and `--board-zone-priors` with bit-exact Python↔TypeScript parity.
 - **4-corner quad detector support, Polygon NMS, and pure projective homography warp (Python, `@cardvision/core`, & Vision Debug Inspector):**
   - Strictly additive `13 + C` quad detector output contract (`cx, cy, w, h, x0..y3, obj, cls_*`, optional `cls_hand` and `nms.polygon: true`) under `arm: "yolox"`, leaving existing 2-class AABB releases and hashes untouched.
   - Pure-NumPy (`cardvision/detect/quad.py`) and pure-TypeScript (`browser/src/detector/quad.ts`) 4-corner canonicalization, Sutherland–Hodgman Polygon NMS (keeping hands separate from card suppression), and 8×8 projective homography crop rectification (`warp_quad_rgb` / `warpQuadRgba`, zero OpenCV dependency).
