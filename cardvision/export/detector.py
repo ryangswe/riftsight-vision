@@ -45,19 +45,24 @@ import numpy as np
 from cardvision.core.constants import DETECTOR_PARITY_SCORE_FLOOR
 from cardvision.detect.decode import CLASS_NAMES, scores_and_classes
 from cardvision.detect.letterbox import INPUT_HEIGHT, INPUT_WIDTH, letterbox_bgr, to_input_tensor
+from cardvision.detect.quad import QUAD_BOX_COLUMNS, QUAD_CLASS_NAMES, QUAD_CORNER_COLUMNS
 from cardvision.export.checkpoint import save_safetensors
-from cardvision.export.onnx_tools import fp16_weights, output_shape
+from cardvision.export.onnx_tools import fp16_weights, int8_weights, output_shape
 from cardvision.export.torch_export import ParityError, claim_outputs, environment, export_onnx, file_record, run_onnx
 
 INPUT_NAME = "images"
 OUTPUT_NAME = "output"
 OPSET = 13
+QUAD_OPSET = 17
+DETECTOR_ARCHS = ("yolox-nano", "yolox-s")
 # Largest box coordinate difference, in canvas pixels, on an anchor a decode could keep.
 MAX_BOX_DIFFERENCE = 1e-2
 # Largest score difference on any anchor: scores decide which anchors a threshold keeps.
 MAX_SCORE_DIFFERENCE = 1e-4
 # Largest score difference for the half-precision-weights copy, whose weights were rounded.
 MAX_SCORE_DIFFERENCE_FP16 = 3e-2
+# Largest score difference for the per-channel int8-weights copy.
+MAX_SCORE_DIFFERENCE_INT8 = 5e-2
 # Boxes are held to MAX_BOX_DIFFERENCE on the anchors any threshold of 0.01 or more keeps (the
 # operating threshold is 0.3); release validation refuses a lower threshold.
 KEPT_SCORE_FLOOR = DETECTOR_PARITY_SCORE_FLOOR
@@ -90,6 +95,22 @@ def build_yolox_nano(num_classes: int = len(CLASS_NAMES)) -> Any:
     that conflict with this package's, hence ``--no-deps``, and its build script imports
     PyTorch, hence ``--no-build-isolation``. The ``train`` extra brings what YOLOX imports.
     """
+    return build_yolox_detector("yolox-nano", num_classes=num_classes, quad=False)
+
+
+def build_yolox_detector(
+    arch: str = "yolox-nano",
+    num_classes: int = len(CLASS_NAMES),
+    *,
+    quad: bool = False,
+) -> Any:
+    """Build an untrained YOLOX detector (``yolox-nano`` or ``yolox-s``), AABB or 4-corner quad."""
+    if arch not in DETECTOR_ARCHS:
+        raise ValueError(f"unsupported detector arch {arch!r}; expected one of {DETECTOR_ARCHS}")
+    if quad:
+        from cardvision.train_detector.quad import build_yolox_quad
+
+        return build_yolox_quad(arch=arch, num_classes=num_classes)
     try:
         from yolox.exp import get_exp
     except ImportError as error:
@@ -97,7 +118,7 @@ def build_yolox_nano(num_classes: int = len(CLASS_NAMES)) -> Any:
             f"the detector network is built by the YOLOX package, which could not be imported ({error}). "
             f"Install the train extra first, then: {YOLOX_INSTALL}"
         ) from None
-    experiment = get_exp(None, "yolox-nano")
+    experiment = get_exp(None, arch)
     experiment.num_classes = num_classes
     return experiment.get_model()
 
@@ -116,22 +137,33 @@ def parity_inputs(width: int = INPUT_WIDTH, height: int = INPUT_HEIGHT) -> list[
     return inputs
 
 
-def _scores(rows: np.ndarray) -> np.ndarray:
-    return rows[..., 4:5] * rows[..., 5:]
+def _scores(rows: np.ndarray, *, quad: bool = False) -> np.ndarray:
+    obj_col = QUAD_BOX_COLUMNS - 1 if quad else 4
+    return rows[..., obj_col:obj_col + 1] * rows[..., obj_col + 1:]
 
 
 def _largest(differences: list[np.ndarray]) -> float:
     return float(max(np.abs(d).max() for d in differences))
 
 
-def kept_anchors(output: np.ndarray, reference: np.ndarray, floor: float = KEPT_SCORE_FLOOR) -> np.ndarray:
+def kept_anchors(
+    output: np.ndarray,
+    reference: np.ndarray,
+    floor: float = KEPT_SCORE_FLOOR,
+    *,
+    quad: bool = False,
+) -> np.ndarray:
     """Which anchors of one input the box bound covers: a boolean per anchor.
 
-    An anchor is covered when its score (``cardvision.detect.decode.scores_and_classes``) is at
-    least ``floor`` in either runtime. The highest-scoring anchor is always covered, so that the
-    bound never measures nothing.
+    An anchor is covered when its score is at least ``floor`` in either runtime. The
+    highest-scoring anchor is always covered, so that the bound never measures nothing.
     """
-    scores = np.maximum(scores_and_classes(output)[0], scores_and_classes(reference)[0])
+    if quad:
+        out_scores = _scores(output[0], quad=True).max(axis=-1)
+        ref_scores = _scores(reference[0], quad=True).max(axis=-1)
+        scores = np.maximum(out_scores, ref_scores)
+    else:
+        scores = np.maximum(scores_and_classes(output)[0], scores_and_classes(reference)[0])
     kept = scores >= floor
     if len(scores):
         kept[int(np.argmax(scores))] = True
@@ -155,16 +187,23 @@ class BoxParity:
     bounded: list[int]
 
 
-def box_differences(outputs: list[np.ndarray], references: list[np.ndarray],
-                    floor: float = KEPT_SCORE_FLOOR, slack: float = MAX_BOX_DIFFERENCE) -> BoxParity:
-    """Compare the boxes of ONNX ``outputs`` with PyTorch ``references``, one array per input."""
+def box_differences(
+    outputs: list[np.ndarray],
+    references: list[np.ndarray],
+    floor: float = KEPT_SCORE_FLOOR,
+    slack: float = MAX_BOX_DIFFERENCE,
+    *,
+    quad: bool = False,
+) -> BoxParity:
+    """Compare the boxes (and 4-corner quads when ``quad`` is true) of ONNX ``outputs`` with PyTorch ``references``."""
+    coord_cols = QUAD_BOX_COLUMNS - 1 if quad else 4
     kept, every, relative, bounded = [], [], [], []
     for output, reference in zip(outputs, references):
-        difference = np.abs(output[0, :, :4] - reference[0, :, :4])
-        covered = kept_anchors(output, reference, floor)
+        difference = np.abs(output[0, :, :coord_cols] - reference[0, :, :coord_cols])
+        covered = kept_anchors(output, reference, floor, quad=quad)
         kept.append(difference[covered])
         every.append(difference)
-        size = np.maximum(np.abs(reference[0, :, :4]), 1.0)
+        size = np.maximum(np.abs(reference[0, :, :coord_cols]), 1.0)
         relative.append(np.maximum(difference - slack, 0.0) / size)
         bounded.append(int(covered.sum()))
     return BoxParity(_largest(kept), _largest(every), _largest(relative), bounded)
@@ -177,37 +216,47 @@ def export_detector(
     *,
     width: int = INPUT_WIDTH,
     height: int = INPUT_HEIGHT,
-    opset: int = OPSET,
+    opset: int | None = None,
     overwrite: bool = False,
     max_box_difference: float = MAX_BOX_DIFFERENCE,
     max_score_difference: float = MAX_SCORE_DIFFERENCE,
     max_score_difference_fp16: float = MAX_SCORE_DIFFERENCE_FP16,
+    max_score_difference_int8: float = MAX_SCORE_DIFFERENCE_INT8,
     fp16_weights_copy: bool = True,
+    int8_weights_copy: bool = False,
+    quad: bool = False,
     max_relative_box_difference: float = MAX_RELATIVE_BOX_DIFFERENCE,
     kept_score_floor: float = KEPT_SCORE_FLOOR,
 ) -> dict[str, Any]:
     """Export ``model`` (a ``torch.nn.Module`` with its weights loaded) into ``out_dir``.
 
-    Writes ``<name>.onnx`` (float32), ``<name>-fp16w.onnx`` (the same graph with weights stored
-    in half precision; left out when ``fp16_weights_copy`` is false, and with it its parity check),
-    ``<name>.safetensors`` (the weights alone) and ``<name>.export.json``
-    (the report, which is also returned).
-
-    A YOLOX head decodes its outputs only when told to; this is switched on before the export,
-    so that the graph emits canvas pixels. Existing files are not replaced unless ``overwrite``
-    is true. Raises ``ParityError`` when the ONNX outputs miss the bounds; the files are left
-    in place for inspection, and the report is not written.
+    Writes ``<name>.onnx`` (float32), optionally ``<name>-fp16w.onnx`` (half precision),
+    optionally ``<name>-int8w.onnx`` (per-channel int8 weights via ``int8_weights``),
+    ``<name>.safetensors`` (the weights alone) and ``<name>.export.json`` (the report, which is
+    also returned). Supports both standard 2-class AABB heads (``5 + C``) and 4-corner quad
+    heads (``13 + C`` when ``quad=True``).
     """
     import torch
 
     if not 0 <= kept_score_floor < 1:
         raise ValueError(f"kept_score_floor must be at least 0 and below 1, got {kept_score_floor}")
+    eff_opset = (QUAD_OPSET if quad else OPSET) if opset is None else opset
     out_dir = Path(out_dir)
     fp32 = out_dir / f"{name}.onnx"
     fp16 = out_dir / f"{name}-fp16w.onnx"
+    int8_file = out_dir / f"{name}-int8w.onnx"
     weights = out_dir / f"{name}.safetensors"
     report_path = out_dir / f"{name}.export.json"
-    claim_outputs([fp32, *([fp16] if fp16_weights_copy else []), weights, report_path], overwrite)
+    claim_outputs(
+        [
+            fp32,
+            *([fp16] if fp16_weights_copy else []),
+            *([int8_file] if int8_weights_copy else []),
+            weights,
+            report_path,
+        ],
+        overwrite,
+    )
 
     model = model.to("cpu").eval()
     head = getattr(model, "head", None)
@@ -216,16 +265,18 @@ def export_detector(
     inputs = parity_inputs(width, height)
     with torch.no_grad():
         references = [model(torch.from_numpy(x)).numpy() for x in inputs]
-    if references[0].ndim != 3 or references[0].shape[-1] < 6:
+    min_cols = QUAD_BOX_COLUMNS + 1 if quad else 6
+    if references[0].ndim != 3 or references[0].shape[-1] < min_cols:
+        expected_desc = f"{QUAD_BOX_COLUMNS} + classes" if quad else "5 + classes"
         raise ValueError(
-            f"the model returned shape {references[0].shape}; expected (1, anchors, 5 + classes) decoded rows"
+            f"the model returned shape {references[0].shape}; expected (1, anchors, {expected_desc}) decoded rows"
         )
     export_onnx(model, torch.from_numpy(inputs[0]), fp32,
-                input_name=INPUT_NAME, output_name=OUTPUT_NAME, opset=opset, dynamic_batch=False)
+                input_name=INPUT_NAME, output_name=OUTPUT_NAME, opset=eff_opset, dynamic_batch=False)
 
     outputs = run_onnx(fp32, inputs)
-    boxes = box_differences(outputs, references, kept_score_floor, max_box_difference)
-    score_difference = _largest([_scores(o) - _scores(r) for o, r in zip(outputs, references)])
+    boxes = box_differences(outputs, references, kept_score_floor, max_box_difference, quad=quad)
+    score_difference = _largest([_scores(o, quad=quad) - _scores(r, quad=quad) for o, r in zip(outputs, references)])
     if not (boxes.kept <= max_box_difference and boxes.relative <= max_relative_box_difference
             and score_difference <= max_score_difference):
         raise ParityError(
@@ -240,43 +291,74 @@ def export_detector(
     score_difference_fp16 = None
     if fp16_weights_copy:
         outputs_fp16 = run_onnx(fp16, inputs)
-        score_difference_fp16 = _largest([_scores(o) - _scores(r) for o, r in zip(outputs_fp16, references)])
+        score_difference_fp16 = _largest([_scores(o, quad=quad) - _scores(r, quad=quad) for o, r in zip(outputs_fp16, references)])
     if fp16_weights_copy and not score_difference_fp16 <= max_score_difference_fp16:
         raise ParityError(
             f"{fp16.name}: against PyTorch the largest score difference is {score_difference_fp16:.6g} "
             f"(allowed {max_score_difference_fp16})"
         )
+    converted_int8 = int8_weights(fp32, int8_file) if int8_weights_copy else None
+    score_difference_int8 = None
+    if int8_weights_copy:
+        outputs_int8 = run_onnx(int8_file, inputs)
+        score_difference_int8 = _largest([_scores(o, quad=quad) - _scores(r, quad=quad) for o, r in zip(outputs_int8, references)])
+        if not score_difference_int8 <= max_score_difference_int8:
+            raise ParityError(
+                f"{int8_file.name}: against PyTorch the largest score difference is {score_difference_int8:.6g} "
+                f"(allowed {max_score_difference_int8})"
+            )
     tensors = save_safetensors(model.state_dict(), weights)
 
-    classes = references[0].shape[-1] - 5
-    report = {
+    if quad:
+        classes = references[0].shape[-1] - QUAD_BOX_COLUMNS
+        columns = [
+            "cx", "cy", "w", "h",
+            *QUAD_CORNER_COLUMNS,
+            "obj",
+            *[f"cls_{c}" for c in QUAD_CLASS_NAMES[:classes]],
+            *[f"cls_{i}" for i in range(len(QUAD_CLASS_NAMES), classes)],
+        ]
+    else:
+        classes = references[0].shape[-1] - 5
+        columns = [
+            "cx", "cy", "w", "h", "obj",
+            *[f"cls_{c}" for c in CLASS_NAMES[:classes]],
+            *[f"cls_{i}" for i in range(len(CLASS_NAMES), classes)],
+        ]
+    parity_block: dict[str, Any] = {
+        "inputs": f"{len(inputs)} generated frames, seed {PARITY_SEED}, through the letterbox",
+        "measure": "largest difference between PyTorch and ONNX Runtime: scores over every anchor; boxes "
+                   "over the anchors scoring at least keptScoreFloor in either runtime and each input's "
+                   "highest-scoring anchor (boxDifferencePx; boundedAnchors per input); boxes over every "
+                   "anchor (boxDifferencePxEveryAnchor, not bounded), and the part of it beyond "
+                   "allowedBoxDifferencePx divided by max(|coordinate|, 1) (boxRelativeDifferenceEveryAnchor)",
+        "fp32": {"boxDifferencePx": boxes.kept, "allowedBoxDifferencePx": max_box_difference,
+                 "keptScoreFloor": kept_score_floor, "boundedAnchors": boxes.bounded,
+                 "boxDifferencePxEveryAnchor": boxes.every,
+                 "boxRelativeDifferenceEveryAnchor": boxes.relative,
+                 "allowedBoxRelativeDifferenceEveryAnchor": max_relative_box_difference,
+                 "scoreDifference": score_difference, "allowedScoreDifference": max_score_difference},
+        "fp16Weights": ({"scoreDifference": score_difference_fp16,
+                         "allowedScoreDifference": max_score_difference_fp16} if fp16_weights_copy else None),
+    }
+    if int8_weights_copy:
+        parity_block["int8Weights"] = {
+            "scoreDifference": score_difference_int8,
+            "allowedScoreDifference": max_score_difference_int8,
+        }
+    report: dict[str, Any] = {
         "kind": "detector",
         "input": {"name": INPUT_NAME, "shape": [1, 3, height, width], "dtype": "float32",
                   "layout": "blue-green-red, 0..255, letterboxed top-left, padded with 114"},
-        "output": {"name": OUTPUT_NAME, "shape": output_shape(fp32), "dtype": "float32",
-                   "columns": ["cx", "cy", "w", "h", "obj", *[f"cls_{c}" for c in CLASS_NAMES[:classes]],
-                               *[f"cls_{i}" for i in range(len(CLASS_NAMES), classes)]]},
-        "opset": opset,
+        "output": {"name": OUTPUT_NAME, "shape": output_shape(fp32), "dtype": "float32", "columns": columns},
+        "opset": eff_opset,
         "fp32": file_record(fp32),
         "fp16Weights": {**file_record(fp16), **converted} if fp16_weights_copy else None,
         "safetensors": {**file_record(weights), "tensors": tensors},
-        "parity": {
-            "inputs": f"{len(inputs)} generated frames, seed {PARITY_SEED}, through the letterbox",
-            "measure": "largest difference between PyTorch and ONNX Runtime: scores over every anchor; boxes "
-                       "over the anchors scoring at least keptScoreFloor in either runtime and each input's "
-                       "highest-scoring anchor (boxDifferencePx; boundedAnchors per input); boxes over every "
-                       "anchor (boxDifferencePxEveryAnchor, not bounded), and the part of it beyond "
-                       "allowedBoxDifferencePx divided by max(|coordinate|, 1) (boxRelativeDifferenceEveryAnchor)",
-            "fp32": {"boxDifferencePx": boxes.kept, "allowedBoxDifferencePx": max_box_difference,
-                     "keptScoreFloor": kept_score_floor, "boundedAnchors": boxes.bounded,
-                     "boxDifferencePxEveryAnchor": boxes.every,
-                     "boxRelativeDifferenceEveryAnchor": boxes.relative,
-                     "allowedBoxRelativeDifferenceEveryAnchor": max_relative_box_difference,
-                     "scoreDifference": score_difference, "allowedScoreDifference": max_score_difference},
-            "fp16Weights": ({"scoreDifference": score_difference_fp16,
-                             "allowedScoreDifference": max_score_difference_fp16} if fp16_weights_copy else None),
-        },
+        "parity": parity_block,
         "environment": environment(),
     }
+    if int8_weights_copy and converted_int8 is not None:
+        report["int8Weights"] = {**file_record(int8_file), **converted_int8}
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return report

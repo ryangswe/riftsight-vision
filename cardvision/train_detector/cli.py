@@ -30,6 +30,10 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Declare the subcommand's arguments."""
     parser.add_argument("--config", required=True, type=Path, metavar="FILE",
                         help="the recipe: a .toml or .json file (see cardvision/train_detector/default.toml)")
+    parser.add_argument("--quad", action="store_true",
+                        help="train a 3-class 4-corner quad YOLOX detector (YOLOX-S 960x544 or YOLOX-Nano 640x384)")
+    parser.add_argument("--arch", choices=("yolox-s", "yolox-nano"), default=None,
+                        help="with --quad: override the config's detector backbone (yolox-s or yolox-nano)")
     parser.add_argument("--out", required=True, type=Path, metavar="DIR",
                         help="the folder to write the run into: run.json, train-log.jsonl, last.pth, metrics.json")
     parser.add_argument("--init", metavar="CKPT",
@@ -77,6 +81,43 @@ def _run(args: argparse.Namespace) -> int:
 
     from cardvision.train_detector.config import load_config
     from cardvision.train_detector.sources import file_sha256
+
+    if getattr(args, "quad", False):
+        from cardvision.train_detector.quad import QUAD_ARCHS, fetch_quad_pretrained, load_quad_config, train_quad
+
+        qcfg = load_quad_config(args.config)
+        q_changes: dict = {}
+        if args.arch is not None:
+            info = QUAD_ARCHS[args.arch]
+            q_changes.update(arch=args.arch, input_w=info["input_w"], input_h=info["input_h"])
+        if args.steps is not None:
+            q_changes["steps"] = args.steps
+        if args.seed is not None:
+            q_changes["seed"] = args.seed
+        if args.workers is not None:
+            q_changes["workers"] = args.workers
+        if q_changes:
+            qcfg = replace(qcfg, **q_changes)
+        if args.download_pretrained and args.init is None and qcfg.init is None:
+            path = fetch_quad_pretrained(qcfg.arch, download=True)
+            print(f"pretrained weights: {path}", flush=True)
+        _require_train_extra()
+        train_quad(
+            qcfg,
+            args.out,
+            init=args.init,
+            download_pretrained=args.download_pretrained,
+            trust_checkpoint=args.trust_checkpoint,
+            device=args.device,
+            overwrite=args.overwrite,
+            config_sha256=file_sha256(args.config),
+            log=lambda line: print(line, flush=True),
+        )
+        print(
+            f"next: cardvision export detector {args.out / 'last.pth'} --quad --arch {qcfg.arch} "
+            f"--int8-weights --out {args.out}"
+        )
+        return 0
 
     config = load_config(args.config)
     changes = {}

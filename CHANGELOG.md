@@ -27,6 +27,10 @@ break the public surface; this file names each break and how to migrate.
   - Added bit-exact `compute_hand_visibility_mask` (`cardvision/spatial/mask.py`) and `computeHandVisibilityMask` (`browser/src/spatial/mask.ts`) projecting `cls == 2` (`HAND_CLASS`) occluder boxes/quads through the card's rectified homography and chosen `0..3` rotation into the spatial patch grid, automatically wired into `Pipeline` / `Recognizer` / `recognizeFrame` when `SpatialStage` is active, with top-K trimming preserved inside visible cells on light occlusions.
   - Added `--spatial S.json` to `cardvision infer` so CLI runs can attach `spatial.bin` v1/v2 directly.
   - Fixed static-frame `TileMadGate` and `hoverCached` caching in `browser/src/pipeline.ts` so moving pointer `focus` onto a previously `tiltedSkipped` card immediately evicts and retries it.
+- **Native 4-corner quad detector & DINOv2-Small spatial recognizer training and export (`train_detector/quad.py`, `train_recognizer/dinov2.py`, `export/`):**
+  - Added `cardvision/train_detector/quad.py` and `cardvision train-detector --quad [--arch yolox-s|yolox-nano]` supporting 3-class (`face`, `back`, `hand`) 4-corner quad YOLOX training (`QuadIgnoreHead`, permutation-invariant Smooth-L1 corner loss + enclosing-AABB GIoU, ignore-region objectness & `hand_supervised` masking, 3D projective homography, anisotropic aspect jitter, and 4-tile Mosaic over weighted multi-stream recipes).
+  - Added `cardvision/train_recognizer/dinov2.py` and `cardvision train-recognizer --backbone dinov2_vits14` (`dinov2_224` contract with built-in ImageNet normalization, occlusion cutout training, and dual `(embedding, patch_tokens)` output).
+  - Extended `cardvision export detector` (`--quad`, `--arch`, `--width`, `--height`, `--int8-weights`) and `cardvision export recognizer` (`--backbone`, `--dim`, `--spatial-output`, `--int8-weights`) with full PyTorch↔ONNX parity verification for quad coordinates, spatial patch tokens, and per-channel `int8w` exports.
 
 ## [0.19.0] - 2026-12-24
 

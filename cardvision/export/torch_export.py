@@ -58,26 +58,31 @@ def export_onnx(
     *,
     input_name: str,
     output_name: str,
+    extra_outputs: tuple[str, ...] = (),
     opset: int,
     dynamic_batch: bool,
 ) -> None:
-    """Write ``model`` as an ONNX file with one named input and one named output.
+    """Write ``model`` as an ONNX file with one named input and one or more named outputs.
 
-    ``example`` is a tensor of the input's shape. With ``dynamic_batch`` the first axis of both
-    the input and the output is left free; otherwise the example's shape is fixed in the graph.
+    ``example`` is a tensor of the input's shape. With ``dynamic_batch`` the first axis of the
+    input and every output is left free; otherwise the example's shape is fixed in the graph.
     The file is validated with the ONNX checker before returning.
     """
     import onnx
     import torch
 
+    output_names = [output_name, *extra_outputs]
     options: dict[str, Any] = {
         "input_names": [input_name],
-        "output_names": [output_name],
+        "output_names": output_names,
         "opset_version": opset,
         "do_constant_folding": True,
     }
     if dynamic_batch:
-        options["dynamic_axes"] = {input_name: {0: "batch"}, output_name: {0: "batch"}}
+        axes: dict[str, dict[int, str]] = {input_name: {0: "batch"}}
+        for name in output_names:
+            axes[name] = {0: "batch"}
+        options["dynamic_axes"] = axes
     if "dynamo" in inspect.signature(torch.onnx.export).parameters:
         options["dynamo"] = False
     with warnings.catch_warnings():
@@ -93,6 +98,13 @@ def run_onnx(path: str | Path, batches: list[np.ndarray]) -> list[np.ndarray]:
     session = create_session(path)
     name = session.get_inputs()[0].name
     return [session.run(None, {name: batch})[0] for batch in batches]
+
+
+def run_onnx_all(path: str | Path, batches: list[np.ndarray]) -> list[list[np.ndarray]]:
+    """Run each input array through an ONNX file on the CPU and return every output tensor."""
+    session = create_session(path)
+    name = session.get_inputs()[0].name
+    return [list(session.run(None, {name: batch})) for batch in batches]
 
 
 def environment() -> dict[str, str]:
