@@ -48,6 +48,7 @@ QUAD_ARCHS: dict[str, dict[str, Any]] = {
         "input_h": 544,
         "url": "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.pth",
         "ckpt_name": "yolox_s.pth",
+        "expected_bytes": 72_089_125,
         "sha256": None,
     },
     "yolox-nano": {
@@ -56,6 +57,7 @@ QUAD_ARCHS: dict[str, dict[str, Any]] = {
         "input_h": 384,
         "url": "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.pth",
         "ckpt_name": "yolox_nano.pth",
+        "expected_bytes": 7_694_953,
         "sha256": NANO_PRETRAINED_SHA256,
     },
 }
@@ -72,27 +74,36 @@ class QuadStreamSpec:
     root: str | None = None
     hand_supervised: bool = True
     has_cards: bool = True
+    allow_empty_ignores: bool = False
 
 
 @dataclass(frozen=True)
 class QuadAugment:
-    """Projective homography, aspect jitter, photometric, and Mosaic settings."""
+    """Virtual-camera 3D homography, scale/aspect jitter, glare/blur/HSV, and Mosaic settings."""
 
     mosaic_prob: float = 0.45
     tilt_prob: float = 0.55
     max_tilt_deg: float = 45.0
-    scale_range: tuple[float, float] = (0.66, 1.36)
+    scale_range: tuple[float, float] = (0.48, 1.60)
     aspect_jitter_prob: float = 0.45
-    aspect_range: tuple[float, float] = (0.80, 1.25)
-    perspective_prob: float = 0.45
+    aspect_range: tuple[float, float] = (0.88, 1.14)
+    perspective_prob: float = 0.50
+    max_pitch_deg: float = 55.0
+    focal_range: tuple[float, float] = (0.85, 1.55)
+    min_proj_denom: float = 0.25
     perspective_x: float = 3.0e-4
     perspective_y: float = 4.0e-4
     flip_prob: float = 0.50
+    hsv_prob: float = 0.45
+    glare_prob: float = 0.25
+    motion_blur_prob: float = 0.12
+    downscale_prob: float = 0.15
     gamma_prob: float = 0.30
     gamma_range: tuple[float, float] = (0.68, 1.48)
     blur_prob: float = 0.18
     jpeg_prob: float = 0.25
     no_augment_share: float = 0.10
+    final_aug_intensity: float = 0.65
     max_targets: int = 120
 
 
@@ -125,7 +136,12 @@ class QuadTrainConfig:
     init: str | None = None
     quad_loss_weight: float = 8.0
     quad_giou_weight: float = 2.0
+    quad_convex_weight: float = 4.0
+    four_way_corners: bool = True
     ignore_overlap: float = 0.5
+    checkpoint_every: int = 500
+    val_jsonl: str | None = None
+    val_root: str | None = None
     streams: tuple[QuadStreamSpec, ...] = ()
     augment: QuadAugment = field(default_factory=QuadAugment)
     optimizer: QuadOptimizer = field(default_factory=QuadOptimizer)
@@ -136,6 +152,12 @@ class QuadTrainConfig:
 
     def to_json(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def _require_bool(val: Any, name: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    raise ValueError(f"{name} must be a boolean, got {val!r}")
 
 
 def _read_toml_or_json(path: Path) -> dict[str, Any]:
@@ -185,6 +207,7 @@ def parse_quad_config(raw: Mapping[str, Any], *, base_dir: Path | None = None) -
         items = list(raw_streams)
     else:
         raise ValueError("streams must be a list or mapping of stream specifications")
+    seen_stream_names: set[str] = set()
     for idx, item in enumerate(items):
         if not isinstance(item, Mapping):
             raise ValueError(f"streams[{idx}] must be an object")
@@ -194,14 +217,21 @@ def parse_quad_config(raw: Mapping[str, Any], *, base_dir: Path | None = None) -
         weight = float(item.get("weight", 1.0))
         if not math.isfinite(weight) or weight <= 0.0:
             raise ValueError(f"streams[{idx}].weight must be positive, got {weight!r}")
+        sname = str(item.get("name", f"stream_{idx}"))
+        if sname in seen_stream_names:
+            raise ValueError(f"duplicate stream name {sname!r}")
+        seen_stream_names.add(sname)
         streams.append(
             QuadStreamSpec(
-                name=str(item.get("name", f"stream_{idx}")),
+                name=sname,
                 jsonl=_resolve(jsonl) or jsonl,
                 weight=weight,
                 root=_resolve(item.get("root")) if item.get("root") is not None else None,
-                hand_supervised=bool(item.get("hand_supervised", True)),
-                has_cards=bool(item.get("has_cards", True)),
+                hand_supervised=_require_bool(item.get("hand_supervised", True), f"streams[{idx}].hand_supervised"),
+                has_cards=_require_bool(item.get("has_cards", True), f"streams[{idx}].has_cards"),
+                allow_empty_ignores=_require_bool(
+                    item.get("allow_empty_ignores", False), f"streams[{idx}].allow_empty_ignores"
+                ),
             )
         )
     if not streams:
@@ -210,33 +240,42 @@ def parse_quad_config(raw: Mapping[str, Any], *, base_dir: Path | None = None) -
     aug_raw = raw.get("augment") or {}
     if not isinstance(aug_raw, Mapping):
         raise ValueError("augment must be a mapping")
+    sc_rng = aug_raw.get("scale_range") or (0.48, 1.60)
+    asp_rng = aug_raw.get("aspect_range") or (0.88, 1.14)
+    foc_rng = aug_raw.get("focal_range") or (0.85, 1.55)
+    gam_rng = aug_raw.get("gamma_range") or (0.68, 1.48)
     aug = QuadAugment(
         mosaic_prob=float(aug_raw.get("mosaic_prob", 0.45)),
         tilt_prob=float(aug_raw.get("tilt_prob", 0.55)),
         max_tilt_deg=float(aug_raw.get("max_tilt_deg", 45.0)),
-        scale_range=(
-            float((aug_raw.get("scale_range") or (0.66, 1.36))[0]),
-            float((aug_raw.get("scale_range") or (0.66, 1.36))[1]),
-        ),
+        scale_range=(float(sc_rng[0]), float(sc_rng[1])),
         aspect_jitter_prob=float(aug_raw.get("aspect_jitter_prob", 0.45)),
-        aspect_range=(
-            float((aug_raw.get("aspect_range") or (0.80, 1.25))[0]),
-            float((aug_raw.get("aspect_range") or (0.80, 1.25))[1]),
-        ),
-        perspective_prob=float(aug_raw.get("perspective_prob", 0.45)),
+        aspect_range=(float(asp_rng[0]), float(asp_rng[1])),
+        perspective_prob=float(aug_raw.get("perspective_prob", 0.50)),
+        max_pitch_deg=float(aug_raw.get("max_pitch_deg", 55.0)),
+        focal_range=(float(foc_rng[0]), float(foc_rng[1])),
+        min_proj_denom=float(aug_raw.get("min_proj_denom", 0.25)),
         perspective_x=float(aug_raw.get("perspective_x", 3.0e-4)),
         perspective_y=float(aug_raw.get("perspective_y", 4.0e-4)),
         flip_prob=float(aug_raw.get("flip_prob", 0.50)),
+        hsv_prob=float(aug_raw.get("hsv_prob", 0.45)),
+        glare_prob=float(aug_raw.get("glare_prob", 0.25)),
+        motion_blur_prob=float(aug_raw.get("motion_blur_prob", 0.12)),
+        downscale_prob=float(aug_raw.get("downscale_prob", 0.15)),
         gamma_prob=float(aug_raw.get("gamma_prob", 0.30)),
-        gamma_range=(
-            float((aug_raw.get("gamma_range") or (0.68, 1.48))[0]),
-            float((aug_raw.get("gamma_range") or (0.68, 1.48))[1]),
-        ),
+        gamma_range=(float(gam_rng[0]), float(gam_rng[1])),
         blur_prob=float(aug_raw.get("blur_prob", 0.18)),
         jpeg_prob=float(aug_raw.get("jpeg_prob", 0.25)),
         no_augment_share=float(aug_raw.get("no_augment_share", 0.10)),
+        final_aug_intensity=float(aug_raw.get("final_aug_intensity", 0.65)),
         max_targets=int(aug_raw.get("max_targets", 120)),
     )
+    if aug.scale_range[0] <= 0.0 or aug.scale_range[0] > aug.scale_range[1]:
+        raise ValueError(f"augment.scale_range must be 0 < lo <= hi, got {aug.scale_range}")
+    if aug.min_proj_denom <= 0.0 or aug.min_proj_denom >= 1.0:
+        raise ValueError(f"augment.min_proj_denom must be in (0, 1), got {aug.min_proj_denom}")
+    if not (0.0 <= aug.max_pitch_deg < 80.0):
+        raise ValueError(f"augment.max_pitch_deg must be in [0, 80), got {aug.max_pitch_deg}")
 
     opt_raw = raw.get("optimizer") or {}
     if not isinstance(opt_raw, Mapping):
@@ -260,6 +299,8 @@ def parse_quad_config(raw: Mapping[str, Any], *, base_dir: Path | None = None) -
         str(init_raw) if str(init_raw) == "random" else _resolve(str(init_raw))
     )
 
+    val_jsonl_raw = raw.get("val_jsonl")
+    val_root_raw = raw.get("val_root")
     return QuadTrainConfig(
         arch=arch,
         input_w=input_w,
@@ -272,7 +313,12 @@ def parse_quad_config(raw: Mapping[str, Any], *, base_dir: Path | None = None) -
         init=init_val,
         quad_loss_weight=float(raw.get("quad_loss_weight", 8.0)),
         quad_giou_weight=float(raw.get("quad_giou_weight", 2.0)),
+        quad_convex_weight=float(raw.get("quad_convex_weight", 4.0)),
+        four_way_corners=_require_bool(raw.get("four_way_corners", True), "four_way_corners"),
         ignore_overlap=float(raw.get("ignore_overlap", 0.5)),
+        checkpoint_every=max(0, int(raw.get("checkpoint_every", 500))),
+        val_jsonl=_resolve(str(val_jsonl_raw)) if val_jsonl_raw else None,
+        val_root=_resolve(str(val_root_raw)) if val_root_raw else None,
         streams=tuple(streams),
         augment=aug,
         optimizer=opt,
@@ -307,6 +353,30 @@ def canonicalize_quad_np(pts: np.ndarray, *, is_card: bool = True) -> tuple[np.n
     return pts, s_len / max(1e-6, l_len)
 
 
+def _is_convex_quad_np(pts: np.ndarray, *, min_area: float = 16.0) -> bool:
+    """Return True iff 4 points form a strictly convex non-degenerate polygon."""
+    p = np.asarray(pts, dtype=np.float64).reshape(4, 2)
+    if not np.all(np.isfinite(p)):
+        return False
+    crosses = []
+    for i in range(4):
+        e1 = p[(i + 1) % 4] - p[i]
+        e2 = p[(i + 2) % 4] - p[(i + 1) % 4]
+        crosses.append(float(e1[0] * e2[1] - e1[1] * e2[0]))
+    if not (all(c > 1e-3 for c in crosses) or all(c < -1e-3 for c in crosses)):
+        return False
+    x, y = p[:, 0], p[:, 1]
+    area = 0.5 * abs(float(np.sum(x * np.roll(y, -1) - np.roll(x, -1) * y)))
+    return area >= min_area
+
+
+def _homography_denoms(pts: np.ndarray, h_mat: np.ndarray) -> np.ndarray:
+    arr = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+    ones = np.ones((arr.shape[0], 1), dtype=np.float64)
+    hom = np.concatenate([arr, ones], axis=1) @ np.asarray(h_mat, dtype=np.float64).T
+    return hom[:, 2]
+
+
 def build_projective_matrix(
     w: int,
     h: int,
@@ -314,65 +384,155 @@ def build_projective_matrix(
     out_h: int,
     rng: random.Random,
     aug: QuadAugment = QuadAugment(),
+    *,
+    intensity: float = 1.0,
 ) -> np.ndarray:
-    """3x3 projective homography: rotation + scale + aspect jitter + flip + 3D tilt + translation."""
+    """3x3 virtual-camera homography: coupled 3D pitch foreshortening + keystone + roll/scale/flip.
+
+    Enforces a strict cheirality guard (``w >= aug.min_proj_denom`` on all four source corners)
+    so steep camera pitches up to ``aug.max_pitch_deg`` never project corners behind the camera.
+    """
     base_scale = min(out_h / h, out_w / w)
-    if rng.random() < aug.tilt_prob:
+    t_src = np.array([[1, 0, -w * 0.5], [0, 1, -h * 0.5], [0, 0, 1]], dtype=np.float64)
+    src_corners = np.array([[0.0, 0.0], [float(w), 0.0], [float(w), float(h)], [0.0, float(h)]], dtype=np.float64)
+
+    if rng.random() < aug.tilt_prob * intensity:
         angle = rng.choice([0.0, 90.0, 180.0, 270.0]) + rng.uniform(-aug.max_tilt_deg, aug.max_tilt_deg)
     else:
         angle = rng.uniform(-18.0, 18.0)
-    scale = base_scale * rng.uniform(aug.scale_range[0], aug.scale_range[1])
-    aspect_x = rng.uniform(aug.aspect_range[0], aug.aspect_range[1]) if rng.random() < aug.aspect_jitter_prob else 1.0
+
+    lo_s = 1.0 - (1.0 - aug.scale_range[0]) * intensity
+    hi_s = 1.0 + (aug.scale_range[1] - 1.0) * intensity
+    scale = base_scale * rng.uniform(min(lo_s, hi_s), max(lo_s, hi_s))
+    if rng.random() < aug.aspect_jitter_prob * intensity:
+        lo_a = 1.0 - (1.0 - aug.aspect_range[0]) * intensity
+        hi_a = 1.0 + (aug.aspect_range[1] - 1.0) * intensity
+        aspect_x = rng.uniform(min(lo_a, hi_a), max(lo_a, hi_a))
+    else:
+        aspect_x = 1.0
     sx = scale * math.sqrt(aspect_x)
     sy = scale / math.sqrt(aspect_x)
     flip_x = -1.0 if rng.random() < aug.flip_prob else 1.0
-    tx = rng.uniform(-0.10, 0.10) * out_w
-    ty = rng.uniform(-0.10, 0.10) * out_h
+    tx = rng.uniform(-0.10, 0.10) * out_w * intensity
+    ty = rng.uniform(-0.10, 0.10) * out_h * intensity
 
-    cx_s, cy_s = w * 0.5, h * 0.5
-    cx_d, cy_d = out_w * 0.5 + tx, out_h * 0.5 + ty
-
-    t_src = np.array([[1, 0, -cx_s], [0, 1, -cy_s], [0, 0, 1]], dtype=np.float64)
     rad = math.radians(angle)
     ca, sa = math.cos(rad), math.sin(rad)
     rot = np.array([[ca, -sa, 0], [sa, ca, 0], [0, 0, 1]], dtype=np.float64)
     scl = np.array([[flip_x * sx, 0, 0], [0, sy, 0], [0, 0, 1]], dtype=np.float64)
+    t_dst = np.array([[1, 0, out_w * 0.5 + tx], [0, 1, out_h * 0.5 + ty], [0, 0, 1]], dtype=np.float64)
+    base_affine = rot @ scl @ t_src
 
-    proj = np.eye(3, dtype=np.float64)
-    if rng.random() < aug.perspective_prob:
-        proj[2, 0] = rng.uniform(-aug.perspective_x, aug.perspective_x) * (960.0 / out_w)
-        proj[2, 1] = rng.uniform(-aug.perspective_y, aug.perspective_y) * (544.0 / out_h)
+    use_persp = aug.max_pitch_deg > 0.0 and rng.random() < aug.perspective_prob * intensity
+    if use_persp:
+        max_pitch = max(4.0, aug.max_pitch_deg * max(0.35, intensity))
+        for attempt in range(12):
+            decay = 1.0 if attempt < 6 else (0.75 if attempt < 9 else 0.5)
+            pitch = math.radians(rng.uniform(6.0, max_pitch * decay))
+            az = rng.uniform(0.0, 2.0 * math.pi)
+            focal = rng.uniform(aug.focal_range[0], aug.focal_range[1]) * float(max(out_w, out_h))
+            cp, sp = math.cos(pitch), math.sin(pitch)
+            cz, sz = math.cos(az), math.sin(az)
+            # R = Rz(-az) @ Rx(pitch) @ Rz(az) tilts the planar table around centered axis (cz, sz, 0)
+            r00 = cz * cz + sz * sz * cp
+            r01 = cz * sz * (1.0 - cp)
+            r10 = r01
+            r11 = sz * sz + cz * cz * cp
+            r20 = -sz * sp
+            r21 = cz * sp
+            h_cam = np.array(
+                [
+                    [r00, r01, 0.0],
+                    [r10, r11, 0.0],
+                    [r20 / focal, r21 / focal, 1.0],
+                ],
+                dtype=np.float64,
+            )
+            h_full = t_dst @ h_cam @ base_affine
+            denoms = _homography_denoms(src_corners, h_full)
+            if float(denoms.min()) >= aug.min_proj_denom and float(denoms.max()) <= 4.0:
+                return h_full.astype(np.float32)
 
-    t_dst = np.array([[1, 0, cx_d], [0, 1, cy_d], [0, 0, 1]], dtype=np.float64)
-    return (t_dst @ proj @ rot @ scl @ t_src).astype(np.float32)
+    return (t_dst @ base_affine).astype(np.float32)
 
 
-def transform_points_homography(pts: np.ndarray, h_mat: np.ndarray) -> np.ndarray:
-    """Apply a ``(3, 3)`` projective homography to ``(N, 2)`` points (pure NumPy)."""
+def transform_points_homography(
+    pts: np.ndarray,
+    h_mat: np.ndarray,
+    *,
+    min_denom: float = 0.25,
+) -> np.ndarray:
+    """Apply a ``(3, 3)`` projective homography to ``(N, 2)`` points with cheirality guard.
+
+    Points whose projective denominator falls below ``min_denom`` (behind or near the vanishing
+    line) are returned as ``NaN`` so callers never ingest inverted giant quads.
+    """
     arr = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
     ones = np.ones((arr.shape[0], 1), dtype=np.float64)
     hom = np.concatenate([arr, ones], axis=1) @ np.asarray(h_mat, dtype=np.float64).T
-    denom = np.where(np.abs(hom[:, 2:3]) < 1e-12, 1e-12, hom[:, 2:3])
-    return (hom[:, :2] / denom).astype(np.float32)
+    w = hom[:, 2:3]
+    valid = np.isfinite(w) & (w >= float(min_denom))
+    safe_w = np.where(valid, w, 1.0)
+    out = np.where(valid, hom[:, :2] / safe_w, np.nan)
+    return out.astype(np.float32)
 
 
-def random_photometric(img_bgr: np.ndarray, rng: random.Random, aug: QuadAugment = QuadAugment()) -> np.ndarray:
-    """Photometric exposure, white balance, gamma, blur, and JPEG jitter."""
+def random_photometric(
+    img_bgr: np.ndarray,
+    rng: random.Random,
+    aug: QuadAugment = QuadAugment(),
+    *,
+    intensity: float = 1.0,
+) -> np.ndarray:
+    """Photometric exposure, HSV, specular foil glare, motion/Gaussian blur, downscale, and JPEG jitter."""
     import cv2
 
     out = img_bgr.astype(np.float32)
-    alpha = rng.uniform(0.68, 1.30)
-    beta = rng.uniform(-22.0, 22.0)
-    gains = np.array([rng.uniform(0.88, 1.12) for _ in range(3)], dtype=np.float32)
+    alpha = rng.uniform(1.0 - 0.32 * intensity, 1.0 + 0.30 * intensity)
+    beta = rng.uniform(-22.0 * intensity, 22.0 * intensity)
+    gains = np.array([rng.uniform(1.0 - 0.12 * intensity, 1.0 + 0.12 * intensity) for _ in range(3)], dtype=np.float32)
     out = np.clip(out * alpha * gains + beta, 0, 255)
-    if rng.random() < aug.gamma_prob:
+    if rng.random() < aug.gamma_prob * intensity:
         gamma = rng.uniform(aug.gamma_range[0], aug.gamma_range[1])
         out = np.clip(((out / 255.0) ** gamma) * 255.0, 0, 255)
     out_u8 = out.astype(np.uint8)
-    if rng.random() < aug.blur_prob:
+    if rng.random() < aug.hsv_prob * intensity:
+        hsv = cv2.cvtColor(out_u8, cv2.COLOR_BGR2HSV).astype(np.float32)
+        hsv[:, :, 0] = (hsv[:, :, 0] + rng.uniform(-12.0, 12.0) * intensity) % 180.0
+        hsv[:, :, 1] = np.clip(hsv[:, :, 1] * rng.uniform(0.72, 1.32), 0, 255)
+        hsv[:, :, 2] = np.clip(hsv[:, :, 2] * rng.uniform(0.80, 1.20), 0, 255)
+        out_u8 = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
+    if rng.random() < aug.glare_prob * intensity:
+        # Synthetic overhead lamp / foil sleeve glare band
+        gh, gw = out_u8.shape[:2]
+        yy, xx = np.mgrid[0:gh:4, 0:gw:4].astype(np.float32)
+        ang = rng.uniform(0.0, math.pi)
+        cx = rng.uniform(0.1, 0.9) * gw
+        cy = rng.uniform(0.1, 0.9) * gh
+        dist = (xx - cx) * math.cos(ang) + (yy - cy) * math.sin(ang)
+        sigma = rng.uniform(0.03, 0.12) * max(gw, gh)
+        strength = rng.uniform(35.0, 115.0) * intensity
+        band = np.exp(-0.5 * (dist / max(4.0, sigma)) ** 2) * strength
+        band_full = cv2.resize(band, (gw, gh), interpolation=cv2.INTER_LINEAR)[:, :, None]
+        out_u8 = np.clip(out_u8.astype(np.float32) + band_full, 0, 255).astype(np.uint8)
+    if rng.random() < aug.motion_blur_prob * intensity:
+        k = rng.choice([5, 7, 9])
+        kernel = np.zeros((k, k), dtype=np.float32)
+        kernel[k // 2, :] = 1.0 / k
+        rot_k = cv2.getRotationMatrix2D((k / 2.0 - 0.5, k / 2.0 - 0.5), rng.uniform(0.0, 180.0), 1.0)
+        kernel = cv2.warpAffine(kernel, rot_k, (k, k))
+        ksum = float(kernel.sum())
+        if ksum > 1e-6:
+            out_u8 = cv2.filter2D(out_u8, -1, kernel / ksum)
+    elif rng.random() < aug.blur_prob * intensity:
         k = rng.choice([3, 5])
         out_u8 = cv2.GaussianBlur(out_u8, (k, k), 0)
-    if rng.random() < aug.jpeg_prob:
+    if rng.random() < aug.downscale_prob * intensity:
+        dh, dw = out_u8.shape[:2]
+        ds = rng.uniform(0.55, 0.80)
+        small = cv2.resize(out_u8, (max(32, int(dw * ds)), max(32, int(dh * ds))), interpolation=cv2.INTER_AREA)
+        out_u8 = cv2.resize(small, (dw, dh), interpolation=cv2.INTER_LINEAR)
+    if rng.random() < aug.jpeg_prob * intensity:
         q = rng.randint(42, 88)
         ok, enc = cv2.imencode(".jpg", out_u8, [int(cv2.IMWRITE_JPEG_QUALITY), q])
         if ok:
@@ -398,6 +558,9 @@ def fetch_quad_pretrained(arch: str, *, download: bool = False) -> Path:
         tmp = dest.with_suffix(".tmp")
         urllib.request.urlretrieve(info["url"], tmp)
         os.replace(tmp, dest)
+    expected_bytes = info.get("expected_bytes")
+    if expected_bytes is not None and dest.stat().st_size != int(expected_bytes):
+        raise ValueError(f"{dest}: size is {dest.stat().st_size} bytes, expected {expected_bytes}")
     expected_sha = info.get("sha256")
     if expected_sha is not None:
         from cardvision.train_detector.sources import file_sha256
@@ -464,11 +627,16 @@ def compute_quad_corner_loss(
     pred_quads: Any,
     target_quads: Any,
     diag: Any,
-    is_square_or_hand: Any,
+    is_square_or_hand: Any = None,
+    *,
+    four_way_all: bool = False,
 ) -> Any:
     """Permutation-invariant Smooth-L1 corner loss normalized by GT box diagonal.
 
-    Cards use 2-way (0/180 deg) invariance; hands and near-square cards use 4-way invariance.
+    When ``four_way_all`` is True (default in training), every object uses 4-way cyclic invariance
+    so steep camera pitches (>44.3 deg, where foreshortening swaps projected short/long edges)
+    never introduce a discontinuous 90-degree target jump; inference re-canonicalizes quads via
+    ``canonicalize_quad``. Otherwise cards use 2-way (0/180 deg) and hands/near-squares use 4-way.
     Returns per-anchor loss vector of shape ``(N,)``.
     """
     import torch
@@ -480,14 +648,33 @@ def compute_quad_corner_loss(
     l0 = F.smooth_l1_loss(p_norm, g0, beta=0.05, reduction="none").mean(dim=1)
     l180 = F.smooth_l1_loss(p_norm, g180, beta=0.05, reduction="none").mean(dim=1)
     best = torch.minimum(l0, l180)
-    if bool(is_square_or_hand.any()):
+    use_four = four_way_all or (is_square_or_hand is not None and bool(is_square_or_hand.any()))
+    if use_four:
         g90 = torch.cat([g0[:, 2:8], g0[:, 0:2]], dim=1)
         g270 = torch.cat([g0[:, 6:8], g0[:, 0:6]], dim=1)
         l90 = F.smooth_l1_loss(p_norm, g90, beta=0.05, reduction="none").mean(dim=1)
         l270 = F.smooth_l1_loss(p_norm, g270, beta=0.05, reduction="none").mean(dim=1)
         best4 = torch.minimum(best, torch.minimum(l90, l270))
-        best = torch.where(is_square_or_hand, best4, best)
+        best = best4 if four_way_all else torch.where(is_square_or_hand, best4, best)
     return best
+
+
+def compute_quad_convexity_loss(pred_quads: Any, diag: Any, *, margin: float = 0.01) -> Any:
+    """Hinge penalty enforcing strictly convex clockwise predicted quads (eliminates bowties).
+
+    In image coordinates (x right, y down), a strictly convex CW quad ``(p0, p1, p2, p3)`` has
+    strictly positive consecutive edge cross-products ``(p_{i+1} - p_i) x (p_{i+2} - p_{i+1}) > 0``.
+    Normalized by ``diag^2`` so the penalty is scale-invariant. Returns shape ``(N,)``.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    p = pred_quads.view(-1, 4, 2)
+    e = torch.roll(p, shifts=-1, dims=1) - p
+    e_next = torch.roll(e, shifts=-1, dims=1)
+    cross = e[:, :, 0] * e_next[:, :, 1] - e[:, :, 1] * e_next[:, :, 0]
+    norm = (diag.view(-1, 1) ** 2).clamp(min=1.0)
+    return F.relu(margin - cross / norm).mean(dim=1)
 
 
 def build_yolox_quad(
@@ -497,6 +684,8 @@ def build_yolox_quad(
     pretrained_path: Path | None = None,
     quad_loss_weight: float = 8.0,
     quad_giou_weight: float = 2.0,
+    quad_convex_weight: float = 4.0,
+    four_way_corners: bool = True,
     ignore_overlap: float = 0.5,
     trust_checkpoint: bool = False,
 ) -> Any:
@@ -538,7 +727,29 @@ def build_yolox_quad(
             self.hand_supervised: list[bool] | None = None
             self.quad_loss_weight: float = quad_loss_weight
             self.quad_giou_weight: float = quad_giou_weight
+            self.quad_convex_weight: float = quad_convex_weight
+            self.four_way_corners: bool = four_way_corners
             self.ignore_overlap: float = ignore_overlap
+
+        @staticmethod
+        def _decode_level_fp32(
+            reg_output: torch.Tensor,
+            stride: float,
+        ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+            """Single shared clamped fp32 decode used identically in training and inference."""
+            _, _, hsize, wsize = reg_output.shape
+            yv, xv = torch.meshgrid(
+                [
+                    torch.arange(hsize, device=reg_output.device),
+                    torch.arange(wsize, device=reg_output.device),
+                ],
+                indexing="ij",
+            )
+            grid_xy = torch.stack((xv, yv), 2).reshape(1, -1, 2).to(dtype=torch.float32)
+            reg_f = reg_output.float().flatten(2).permute(0, 2, 1)
+            cxcy = (reg_f[..., :2] + grid_xy) * float(stride)
+            wh = torch.exp(reg_f[..., 2:4].clamp(-10.0, 10.0)) * float(stride)
+            return cxcy, wh, grid_xy[..., 0], grid_xy[..., 1]
 
         def forward(self, xin, labels=None, imgs=None):
             outputs = []
@@ -560,41 +771,28 @@ def build_yolox_quad(
                 obj_output = self.obj_preds[k](reg_feat)
                 quad_raw = self.quad_preds[k](reg_feat)
 
+                cxcy, wh, gx, gy = self._decode_level_fp32(reg_output, float(stride_this_level))
                 if self.training:
-                    output = torch.cat([reg_output, obj_output, cls_output], 1)
-                    output, grid = self.get_output_and_grid(output, k, stride_this_level, xin[0].type())
-                    x_shifts.append(grid[:, :, 0])
-                    y_shifts.append(grid[:, :, 1])
+                    obj_f = obj_output.float().flatten(2).permute(0, 2, 1)
+                    cls_f = cls_output.float().flatten(2).permute(0, 2, 1)
+                    output = torch.cat([cxcy, wh, obj_f, cls_f], dim=-1)
+                    x_shifts.append(gx)
+                    y_shifts.append(gy)
                     expanded_strides.append(
-                        torch.zeros(1, grid.shape[1]).fill_(stride_this_level).type_as(xin[0])
+                        torch.full((1, gx.shape[1]), float(stride_this_level), device=gx.device, dtype=torch.float32)
                     )
                     if self.use_l1:
-                        bsz = reg_output.shape[0]
-                        hsize, wsize = reg_output.shape[-2:]
-                        reg_o = reg_output.view(bsz, 1, 4, hsize, wsize)
-                        reg_o = reg_o.permute(0, 1, 3, 4, 2).reshape(bsz, -1, 4)
+                        reg_o = reg_output.float().flatten(2).permute(0, 2, 1)
                         origin_preds.append(reg_o.clone())
-                    quad_raw_list.append(quad_raw.flatten(2).permute(0, 2, 1))
+                    quad_raw_list.append(quad_raw.float().flatten(2).permute(0, 2, 1))
                     outputs.append(output)
                 else:
-                    _, _, hsize, wsize = reg_output.shape
-                    yv, xv = torch.meshgrid(
-                        [
-                            torch.arange(hsize, device=reg_output.device),
-                            torch.arange(wsize, device=reg_output.device),
-                        ],
-                        indexing="ij",
-                    )
-                    grid_xy = torch.stack((xv, yv), 2).reshape(1, -1, 2).to(dtype=reg_output.dtype)
-                    reg_flat = reg_output.flatten(2).permute(0, 2, 1)
-                    cxcy = (reg_flat[..., :2] + grid_xy) * float(stride_this_level)
-                    wh = torch.exp(reg_flat[..., 2:4].clamp(-10.0, 10.0)) * float(stride_this_level)
                     half_diag = 0.5 * torch.sqrt(wh[..., 0:1] ** 2 + wh[..., 1:2] ** 2 + 1e-4)
-                    q_flat = quad_raw.flatten(2).permute(0, 2, 1)
+                    q_flat = quad_raw.float().flatten(2).permute(0, 2, 1)
                     quad_px = cxcy.repeat(1, 1, 4) + q_flat * half_diag
-                    obj_sig = obj_output.sigmoid().flatten(2).permute(0, 2, 1)
-                    cls_sig = cls_output.sigmoid().flatten(2).permute(0, 2, 1)
-                    outputs.append(torch.cat([cxcy, wh, quad_px, obj_sig, cls_sig], dim=-1))
+                    obj_sig = obj_output.float().sigmoid().flatten(2).permute(0, 2, 1)
+                    cls_sig = cls_output.float().sigmoid().flatten(2).permute(0, 2, 1)
+                    outputs.append(torch.cat([cxcy, wh, quad_px, obj_sig, cls_sig], dim=-1).to(dtype=reg_output.dtype))
 
             if self.training:
                 quad_raw_all = torch.cat(quad_raw_list, dim=1).float()
@@ -615,11 +813,12 @@ def build_yolox_quad(
             obj_preds = outputs[:, :, 4:5]
             cls_preds = outputs[:, :, 5:]
             cxcy = bbox_preds[:, :, :2]
-            wh = bbox_preds[:, :, 2:4].clamp(min=1.0, max=4096.0)
+            wh = bbox_preds[:, :, 2:4].clamp(min=1e-3)
             half_diag = 0.5 * torch.sqrt(wh[:, :, 0:1] ** 2 + wh[:, :, 1:2] ** 2 + 1e-4)
             quad_preds_px = cxcy.repeat(1, 1, 4) + quad_raw_all * half_diag
 
             nlabel = (labels[:, :, 1:5].sum(dim=2) > 0).sum(dim=1)
+            has_per_target_hsup = labels.shape[2] >= 15
             total_num_anchors = outputs.shape[1]
             x_shifts = torch.cat(x_shifts, 1)
             y_shifts = torch.cat(y_shifts, 1)
@@ -635,7 +834,7 @@ def build_yolox_quad(
 
             for batch_idx in range(outputs.shape[0]):
                 num_gt = int(nlabel[batch_idx])
-                h_sup = True if self.hand_supervised is None else bool(self.hand_supervised[batch_idx])
+                img_h_sup = True if self.hand_supervised is None else bool(self.hand_supervised[batch_idx])
                 if num_gt == 0:
                     cls_target = outputs.new_zeros((0, self.num_classes))
                     reg_target = outputs.new_zeros((0, 4))
@@ -651,6 +850,11 @@ def build_yolox_quad(
                     gt_classes = labels[batch_idx, :num_gt, 0]
                     gt_quads = labels[batch_idx, :num_gt, 5:13]
                     gt_sq = labels[batch_idx, :num_gt, 13] > 0.5
+                    gt_hsup = (
+                        labels[batch_idx, :num_gt, 14] > 0.5
+                        if has_per_target_hsup
+                        else torch.full((num_gt,), img_h_sup, device=labels.device, dtype=torch.bool)
+                    )
                     (
                         gt_matched_classes,
                         fg_mask,
@@ -672,8 +876,12 @@ def build_yolox_quad(
                     quad_sq = gt_sq[matched_gt_inds]
                     quad_diag = torch.sqrt(reg_target[:, 2:3] ** 2 + reg_target[:, 3:4] ** 2).clamp(min=16.0)
                     cls_hm = outputs.new_ones((int(fg_mask.sum()), self.num_classes))
-                    if not h_sup and self.num_classes > 2:
-                        cls_hm[:, 2] = 0.0
+                    if self.num_classes > 2:
+                        matched_hsup = gt_hsup[matched_gt_inds]
+                        # Mask hand channel ONLY on non-hand targets from hand_supervised=False tiles;
+                        # positive cls==2 hand targets ALWAYS keep full cls_hand supervision.
+                        mask_h = (~matched_hsup) & (gt_matched_classes.to(torch.int64) != 2)
+                        cls_hm[mask_h, 2] = 0.0
                     if self.use_l1:
                         l1_target = self.get_l1_target(
                             outputs.new_zeros((int(num_fg_img), 4)),
@@ -716,21 +924,27 @@ def build_yolox_quad(
             if self.use_l1:
                 l1_targets_t = torch.cat(l1_targets, 0)
 
-            num_fg = max(num_fg, 1.0)
-            loss_iou = self.iou_loss(bbox_preds.view(-1, 4)[fg_masks_t], reg_targets_t).sum() / num_fg
-            loss_obj = (self.bcewithlog_loss(obj_preds.view(-1, 1), obj_targets_t) * obj_weights_t).sum() / num_fg
+            num_fg_denom = max(num_fg, 1.0)
+            loss_iou = self.iou_loss(bbox_preds.view(-1, 4)[fg_masks_t], reg_targets_t).sum() / num_fg_denom
+            loss_obj = (self.bcewithlog_loss(obj_preds.view(-1, 1), obj_targets_t) * obj_weights_t).sum() / num_fg_denom
             loss_cls = (
                 self.bcewithlog_loss(cls_preds.view(-1, self.num_classes)[fg_masks_t], cls_targets_t) * cls_hm_t
-            ).sum() / num_fg
+            ).sum() / num_fg_denom
             loss_l1 = (
-                self.l1_loss(origin_preds.view(-1, 4)[fg_masks_t], l1_targets_t).sum() / num_fg
+                self.l1_loss(origin_preds.view(-1, 4)[fg_masks_t], l1_targets_t).sum() / num_fg_denom
                 if self.use_l1
                 else outputs.new_tensor(0.0)
             )
 
             pred_q = quad_preds_px.view(-1, 8)[fg_masks_t]
             if pred_q.numel() > 0:
-                loss_quad = compute_quad_corner_loss(pred_q, quad_targets_t, quad_diag_t, quad_sq_t).sum() / num_fg
+                loss_quad = (
+                    compute_quad_corner_loss(
+                        pred_q, quad_targets_t, quad_diag_t, quad_sq_t, four_way_all=self.four_way_corners
+                    ).sum()
+                    / num_fg_denom
+                )
+                loss_convex = compute_quad_convexity_loss(pred_q, quad_diag_t).sum() / num_fg_denom
                 pq4 = pred_q.view(-1, 4, 2)
                 gq4 = quad_targets_t.view(-1, 4, 2)
                 pred_xyxy = torch.stack(
@@ -743,10 +957,11 @@ def build_yolox_quad(
                      gq4[:, :, 0].max(1).values, gq4[:, :, 1].max(1).values],
                     dim=1,
                 )
-                loss_qgiou = _giou_loss_xyxy(pred_xyxy, gt_xyxy).sum() / num_fg
+                loss_qgiou = _giou_loss_xyxy(pred_xyxy, gt_xyxy).sum() / num_fg_denom
             else:
                 loss_quad = outputs.new_tensor(0.0)
                 loss_qgiou = outputs.new_tensor(0.0)
+                loss_convex = outputs.new_tensor(0.0)
 
             reg_weight = 5.0
             total = (
@@ -756,8 +971,9 @@ def build_yolox_quad(
                 + loss_l1
                 + self.quad_loss_weight * loss_quad
                 + self.quad_giou_weight * loss_qgiou
+                + self.quad_convex_weight * loss_convex
             )
-            return total, loss_iou, loss_obj, loss_cls, loss_quad, loss_qgiou
+            return total, loss_iou, loss_obj, loss_cls, loss_quad, loss_qgiou, loss_convex, outputs.new_tensor(float(num_fg))
 
     exp = get_exp(None, QUAD_ARCHS[arch]["exp_name"])
     exp.num_classes = num_classes
@@ -770,21 +986,31 @@ def build_yolox_quad(
         sd = state_dict_of(load_checkpoint(pretrained_path, trust=trust_checkpoint))
         own = model.state_dict()
         is_quad_ckpt = any(k.startswith("head.quad_preds.") for k in sd)
+        matched_backbone = 0
+        matched_total = 0
         for k, v in sd.items():
             if k in own and own[k].shape == v.shape and (is_quad_ckpt or not k.startswith("head.cls_preds.")):
                 own[k] = v
+                matched_total += 1
+                if k.startswith("backbone."):
+                    matched_backbone += 1
+        if matched_backbone == 0 or matched_total == 0:
+            raise ValueError(
+                f"{pretrained_path}: checkpoint matched {matched_total} tensors ({matched_backbone} backbone) "
+                f"for {arch} — refusing silent wrong-architecture warm start"
+            )
         model.load_state_dict(own, strict=True)
     return model
 
 
 # --------------------------------------------------------------------------- multi-stream dataset & trainer
-def _load_stream_records(spec: QuadStreamSpec) -> list[dict[str, Any]]:
+def _load_stream_records(spec: QuadStreamSpec, *, num_classes: int = QUAD_NUM_CLASSES) -> list[dict[str, Any]]:
     path = Path(spec.jsonl)
     if not path.is_file():
         raise FileNotFoundError(f"stream {spec.name!r}: manifest not found at {path}")
     root = Path(spec.root) if spec.root is not None else path.parent
     out: list[dict[str, Any]] = []
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    for line_no, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
@@ -793,10 +1019,46 @@ def _load_stream_records(spec: QuadStreamSpec) -> list[dict[str, Any]]:
         rec["_abs_image"] = str(img_path if img_path.is_absolute() else (root / img_path))
         rec["_hand_supervised"] = bool(rec.get("hand_supervised", spec.hand_supervised))
         rec["_has_cards"] = bool(rec.get("has_cards", spec.has_cards))
+        raw_boxes = rec.get("targets") if "targets" in rec else rec.get("boxes", [])
+        raw_ignores = rec.get("ignores") if "ignores" in rec else rec.get("ignore_boxes", [])
+        if not rec["_has_cards"] and not raw_ignores and not spec.allow_empty_ignores and not rec.get("card_free_negative", False):
+            raise ValueError(
+                f"stream {spec.name!r} line {line_no} ({rec['image']}): has_cards=False requires non-empty "
+                "ignores/ignore_boxes (or card_free_negative=true / allow_empty_ignores=true) so unlabeled cards "
+                "are not penalized as background"
+            )
+        for b in raw_boxes:
+            cls = int(b.get("cls", 0))
+            if cls < 0 or cls >= num_classes:
+                raise ValueError(
+                    f"stream {spec.name!r} line {line_no}: class {cls} out of range [0, {num_classes})"
+                )
         out.append(rec)
     if not out:
         raise ValueError(f"stream {spec.name!r}: {path} has zero rows")
     return out
+
+
+def clip_and_pack_quad_targets(
+    targets: list[tuple[int, np.ndarray, bool, bool, tuple[float, float, float, float]]],
+    ignores: list[list[float]],
+    max_targets: int,
+) -> tuple[np.ndarray, list[list[float]]]:
+    """Pack up to ``max_targets`` quad rows (15 cols) and push any overflow targets into ``ignores``."""
+    t_arr = np.zeros((max_targets, 15), dtype=np.float32)
+    ign_out = list(ignores)
+    for k, (cls, q, is_sq, h_sup, clipped_xyxy) in enumerate(targets):
+        cx0, cy0, cx1, cy1 = clipped_xyxy
+        if k >= max_targets:
+            if (cx1 - cx0) > 4.0 and (cy1 - cy0) > 4.0:
+                ign_out.append([cx0, cy0, cx1, cy1])
+            continue
+        t_arr[k, 0] = float(cls)
+        t_arr[k, 1:5] = [0.5 * (cx0 + cx1), 0.5 * (cy0 + cy1), cx1 - cx0, cy1 - cy0]
+        t_arr[k, 5:13] = q.reshape(8)
+        t_arr[k, 13] = 1.0 if is_sq else 0.0
+        t_arr[k, 14] = 1.0 if h_sup else 0.0
+    return t_arr, ign_out
 
 
 def _quad_collate(batch: list[tuple[Any, Any, Any, bool]]) -> tuple[Any, Any, list[Any], list[bool]]:
@@ -844,10 +1106,23 @@ def train_quad(
 
     chosen = choose_device(device)
     dev = torch.device(chosen)
-    stream_rows = [(spec, _load_stream_records(spec)) for spec in config.streams]
+    stream_rows = [(spec, _load_stream_records(spec, num_classes=config.num_classes)) for spec in config.streams]
     weights = [spec.weight for spec, _ in stream_rows]
     weight_sum = sum(weights)
     probs = [w / weight_sum for w in weights]
+
+    val_rows: list[dict[str, Any]] = []
+    if config.val_jsonl:
+        val_spec = QuadStreamSpec(
+            name="val",
+            jsonl=config.val_jsonl,
+            weight=1.0,
+            root=config.val_root,
+            hand_supervised=True,
+            has_cards=True,
+            allow_empty_ignores=True,
+        )
+        val_rows = _load_stream_records(val_spec, num_classes=config.num_classes)
 
     random.seed(config.seed)
     np.random.seed(config.seed)
@@ -870,6 +1145,8 @@ def train_quad(
         pretrained_path=ckpt_path,
         quad_loss_weight=config.quad_loss_weight,
         quad_giou_weight=config.quad_giou_weight,
+        quad_convex_weight=config.quad_convex_weight,
+        four_way_corners=config.four_way_corners,
         ignore_overlap=config.ignore_overlap,
         trust_checkpoint=trust_checkpoint,
     ).to(dev)
@@ -909,19 +1186,21 @@ def train_quad(
             rng: random.Random,
             *,
             use_aug: bool,
-        ) -> tuple[np.ndarray, list[tuple[int, np.ndarray, bool]], list[list[float]]]:
+            intensity: float = 1.0,
+        ) -> tuple[np.ndarray, list[tuple[int, np.ndarray, bool, bool, tuple[float, float, float, float]]], list[list[float]]]:
             img, raw_boxes, raw_ignores = self._read_sample(rec)
             h, w = img.shape[:2]
             ow, oh = config.input_w, config.input_h
+            h_sup = bool(rec["_hand_supervised"])
             if use_aug:
-                h_mat = build_projective_matrix(w, h, ow, oh, rng, self.aug)
+                h_mat = build_projective_matrix(w, h, ow, oh, rng, self.aug, intensity=intensity)
                 canvas = cv2.warpPerspective(
                     img, h_mat, (ow, oh),
                     flags=cv2.INTER_LINEAR,
                     borderMode=cv2.BORDER_CONSTANT,
                     borderValue=(114, 114, 114),
                 )
-                canvas = random_photometric(canvas, rng, self.aug)
+                canvas = random_photometric(canvas, rng, self.aug, intensity=intensity)
             else:
                 ratio = min(oh / h, ow / w)
                 nw, nh = int(round(w * ratio)), int(round(h * ratio))
@@ -929,8 +1208,8 @@ def train_quad(
                 canvas[:nh, :nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
                 h_mat = np.array([[ratio, 0, 0], [0, ratio, 0], [0, 0, 1]], dtype=np.float32)
 
-            min_short = max(9.0, 12.0 * (ow / 960.0))
-            targets: list[tuple[int, np.ndarray, bool]] = []
+            min_short = max(7.0, 9.0 * (ow / 960.0))
+            targets: list[tuple[int, np.ndarray, bool, bool, tuple[float, float, float, float]]] = []
             ign_out: list[list[float]] = []
             for b in raw_boxes:
                 cls = int(b.get("cls", 0))
@@ -941,7 +1220,7 @@ def train_quad(
                 else:
                     bx, by, bw, bh = [float(v) for v in b["box"]]
                     q_src = np.array([[bx, by], [bx + bw, by], [bx + bw, by + bh], [bx, by + bh]], dtype=np.float32)
-                q_dst = transform_points_homography(q_src, h_mat)
+                q_dst = transform_points_homography(q_src, h_mat, min_denom=self.aug.min_proj_denom)
                 if not np.all(np.isfinite(q_dst)):
                     continue
                 x0, y0 = float(q_dst[:, 0].min()), float(q_dst[:, 1].min())
@@ -954,20 +1233,23 @@ def train_quad(
                     continue
                 vis_frac = in_area / orig_area
                 short_side = min(cx1 - cx0, cy1 - cy0)
-                if vis_frac < 0.40 or short_side < min_short:
-                    if in_area > 48.0:
+                ctr_x, ctr_y = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                cent_x, cent_y = float(q_dst[:, 0].mean()), float(q_dst[:, 1].mean())
+                center_in = (0.0 <= ctr_x <= ow and 0.0 <= ctr_y <= oh and 0.0 <= cent_x <= ow and 0.0 <= cent_y <= oh)
+                if vis_frac < 0.40 or short_side < min_short or not center_in or not _is_convex_quad_np(q_dst):
+                    if in_area > 36.0:
                         ign_out.append([cx0, cy0, cx1, cy1])
                     continue
                 is_card = cls != 2
                 q_canon, ratio_sl = canonicalize_quad_np(q_dst, is_card=is_card)
                 is_sq = (not is_card) or (ratio_sl >= 0.88)
-                targets.append((cls, q_canon, is_sq))
+                targets.append((cls, q_canon, is_sq, h_sup, (cx0, cy0, cx1, cy1)))
 
             for ig in raw_ignores:
                 if len(ig) == 4:
                     ix0, iy0, ix1, iy1 = [float(v) for v in ig]
                     ic = np.array([[ix0, iy0], [ix1, iy0], [ix1, iy1], [ix0, iy1]], dtype=np.float32)
-                    idst = transform_points_homography(ic, h_mat)
+                    idst = transform_points_homography(ic, h_mat, min_denom=self.aug.min_proj_denom)
                     if not np.all(np.isfinite(idst)):
                         continue
                     nx0 = float(np.clip(idst[:, 0].min(), 0.0, ow - 1))
@@ -980,27 +1262,28 @@ def train_quad(
 
         def _mosaic(
             self, rng: random.Random
-        ) -> tuple[np.ndarray, list[tuple[int, np.ndarray, bool]], list[list[float]], bool]:
+        ) -> tuple[np.ndarray, list[tuple[int, np.ndarray, bool, bool, tuple[float, float, float, float]]], list[list[float]], bool]:
             ow, oh = config.input_w, config.input_h
             yc = rng.randint(int(oh * 0.32), int(oh * 0.68))
             xc = rng.randint(int(ow * 0.32), int(ow * 0.68))
             canvas = np.full((oh, ow, 3), 114, dtype=np.uint8)
-            all_t: list[tuple[int, np.ndarray, bool]] = []
+            all_t: list[tuple[int, np.ndarray, bool, bool, tuple[float, float, float, float]]] = []
             all_i: list[list[float]] = []
-            hand_sup = True
-            min_short = max(9.0, 12.0 * (ow / 960.0))
+            any_hand_sup = False
+            min_short = max(7.0, 9.0 * (ow / 960.0))
             for dx0, dy0, dx1, dy1 in ((0, 0, xc, yc), (xc, 0, ow, yc), (0, yc, xc, oh), (xc, yc, ow, oh)):
                 s_idx = rng.choices(range(len(stream_rows)), weights=probs, k=1)[0]
                 _, rows = stream_rows[s_idx]
                 rec = rows[rng.randrange(len(rows))]
-                hand_sup = hand_sup and bool(rec["_hand_supervised"])
-                tile_img, tile_t, tile_i = self._project_sample(rec, rng, use_aug=True)
+                tile_hsup = bool(rec["_hand_supervised"])
+                any_hand_sup = any_hand_sup or tile_hsup
+                tile_img, tile_t, tile_i = self._project_sample(rec, rng, use_aug=True, intensity=1.0)
                 tw, th = dx1 - dx0, dy1 - dy0
                 sx0 = rng.randint(0, max(0, ow - tw))
                 sy0 = rng.randint(0, max(0, oh - th))
                 canvas[dy0:dy1, dx0:dx1] = tile_img[sy0 : sy0 + th, sx0 : sx0 + tw]
                 ox, oy = float(dx0 - sx0), float(dy0 - sy0)
-                for cls, q, is_sq in tile_t:
+                for cls, q, is_sq, target_hsup, _clipped in tile_t:
                     q_sh = q.copy()
                     q_sh[:, 0] += ox
                     q_sh[:, 1] += oy
@@ -1012,40 +1295,37 @@ def train_quad(
                     in_a = max(0.0, cx1 - cx0) * max(0.0, cy1 - cy0)
                     if in_a <= 0.0:
                         continue
-                    if (in_a / orig_a) < 0.40 or min(cx1 - cx0, cy1 - cy0) < min_short:
-                        if in_a > 48.0:
+                    ctr_x, ctr_y = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+                    cent_x, cent_y = float(q_sh[:, 0].mean()), float(q_sh[:, 1].mean())
+                    center_in_tile = (dx0 <= ctr_x <= dx1 and dy0 <= ctr_y <= dy1 and dx0 <= cent_x <= dx1 and dy0 <= cent_y <= dy1)
+                    if (in_a / orig_a) < 0.55 or min(cx1 - cx0, cy1 - cy0) < min_short or not center_in_tile:
+                        if in_a > 36.0:
                             all_i.append([cx0, cy0, cx1, cy1])
                         continue
-                    all_t.append((cls, q_sh, is_sq))
+                    all_t.append((cls, q_sh, is_sq, target_hsup, (cx0, cy0, cx1, cy1)))
                 for ix0, iy0, ix1, iy1 in tile_i:
                     nx0, ny0 = max(float(dx0), ix0 + ox), max(float(dy0), iy0 + oy)
                     nx1, ny1 = min(float(dx1), ix1 + ox), min(float(dy1), iy1 + oy)
                     if (nx1 - nx0) > 4.0 and (ny1 - ny0) > 4.0:
                         all_i.append([nx0, ny0, nx1, ny1])
-            return canvas, all_t, all_i, hand_sup
+            return canvas, all_t, all_i, any_hand_sup
 
         def __getitem__(self, idx: int):
             rng = random.Random(config.seed * 1_000_003 + idx * 7919)
-            use_aug = idx < self.no_aug_idx
-            if use_aug and rng.random() < self.aug.mosaic_prob:
+            in_final_phase = idx >= self.no_aug_idx
+            if not in_final_phase and rng.random() < self.aug.mosaic_prob:
                 canvas, targets, ign, hand_sup = self._mosaic(rng)
             else:
                 s_idx = rng.choices(range(len(stream_rows)), weights=probs, k=1)[0]
                 _, rows = stream_rows[s_idx]
                 rec = rows[rng.randrange(len(rows))]
-                canvas, targets, ign = self._project_sample(rec, rng, use_aug=use_aug)
+                # In the final phase, disable Mosaic only while keeping 3D pitch/tilt/photometric active
+                # at final_aug_intensity so steep-angle & glare robustness is never forgotten.
+                intensity = self.aug.final_aug_intensity if in_final_phase else 1.0
+                canvas, targets, ign = self._project_sample(rec, rng, use_aug=intensity > 0.0, intensity=intensity)
                 hand_sup = bool(rec["_hand_supervised"])
 
-            max_t = self.aug.max_targets
-            t_arr = np.zeros((max_t, 14), dtype=np.float32)
-            for k, (cls, q, is_sq) in enumerate(targets[:max_t]):
-                x0, x1 = float(q[:, 0].min()), float(q[:, 0].max())
-                y0, y1 = float(q[:, 1].min()), float(q[:, 1].max())
-                t_arr[k, 0] = float(cls)
-                t_arr[k, 1:5] = [0.5 * (x0 + x1), 0.5 * (y0 + y1), x1 - x0, y1 - y0]
-                t_arr[k, 5:13] = q.reshape(8)
-                t_arr[k, 13] = 1.0 if is_sq else 0.0
-
+            t_arr, ign = clip_and_pack_quad_targets(targets, ign, self.aug.max_targets)
             img_t = torch.from_numpy(np.ascontiguousarray(canvas.transpose(2, 0, 1), dtype=np.float32))
             ign_t = torch.tensor(ign, dtype=torch.float32) if ign else torch.zeros((0, 4), dtype=torch.float32)
             return img_t, torch.from_numpy(t_arr), ign_t, hand_sup
@@ -1068,8 +1348,9 @@ def train_quad(
     }
     (out_dir / RUN_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
+    dataset = _QuadDataset()
     loader = DataLoader(
-        _QuadDataset(),
+        dataset,
         batch_size=config.batch_size,
         shuffle=False,
         num_workers=config.workers,
@@ -1078,11 +1359,62 @@ def train_quad(
         pin_memory=dev.type == "cuda",
     )
 
+    def _eval_val_loss() -> float | None:
+        if not val_rows:
+            return None
+        val_rng = random.Random(config.seed + 999)
+        ema_was_training = ema.training
+        ema.train()
+        ema.head.use_l1 = False
+        tot_loss = 0.0
+        n_batches = 0
+        try:
+            with torch.no_grad():
+                for start in range(0, len(val_rows), max(1, min(8, config.batch_size))):
+                    batch_recs = val_rows[start : start + max(1, min(8, config.batch_size))]
+                    b_imgs, b_targs, b_igns, b_hs = [], [], [], []
+                    for vr in batch_recs:
+                        c_img, v_t, v_i = dataset._project_sample(vr, val_rng, use_aug=False)
+                        ta, v_i = clip_and_pack_quad_targets(v_t, v_i, config.augment.max_targets)
+                        b_imgs.append(torch.from_numpy(np.ascontiguousarray(c_img.transpose(2, 0, 1), dtype=np.float32)))
+                        b_targs.append(torch.from_numpy(ta))
+                        b_igns.append(torch.tensor(v_i, dtype=torch.float32) if v_i else torch.zeros((0, 4), dtype=torch.float32))
+                        b_hs.append(bool(vr["_hand_supervised"]))
+                    ema.head.ignore_boxes = [ig.to(dev) for ig in b_igns]
+                    ema.head.hand_supervised = b_hs
+                    v_out = ema(torch.stack(b_imgs).to(dev), torch.stack(b_targs).to(dev))
+                    v_l = float((v_out["total_loss"] if isinstance(v_out, dict) else v_out[0]).detach())
+                    if math.isfinite(v_l):
+                        tot_loss += v_l
+                        n_batches += 1
+        finally:
+            ema.train(ema_was_training)
+        return (tot_loss / n_batches) if n_batches > 0 else None
+
+    def _save_ckpt(path: Path, extra_summary: dict[str, Any]) -> None:
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        torch.save(
+            {
+                "model": {k: v.detach().cpu() for k, v in ema.state_dict().items()},
+                "raw": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+                "arch": config.arch,
+                "quad": True,
+                "input": [config.input_w, config.input_h],
+                "num_classes": config.num_classes,
+                "summary": extra_summary,
+                "config": config.to_json(),
+            },
+            tmp,
+        )
+        os.replace(tmp, path)
+
     use_amp = dev.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp and amp_dtype == torch.float16)
 
     losses: list[float] = []
+    best_val_loss: float | None = None
+    best_step: int | None = None
     started = time.time()
     model.train()
     say(f"training quad {config.arch} ({config.input_w}x{config.input_h}) for {config.steps} steps on {chosen}")
@@ -1101,7 +1433,21 @@ def train_quad(
             optimizer.zero_grad(set_to_none=True)
             with torch.amp.autocast(dev.type, dtype=amp_dtype, enabled=use_amp):
                 out = model(imgs, targets)
-            loss = out["total_loss"] if isinstance(out, dict) else out[0]
+            if isinstance(out, dict):
+                loss = out["total_loss"]
+                comps: dict[str, float] = {"total_loss": float(loss.detach())}
+            else:
+                loss = out[0]
+                comps = {
+                    "total_loss": float(out[0].detach()),
+                    "loss_iou": float(out[1].detach()),
+                    "loss_obj": float(out[2].detach()),
+                    "loss_cls": float(out[3].detach()),
+                    "loss_quad": float(out[4].detach()),
+                    "loss_qgiou": float(out[5].detach()),
+                    "loss_convex": float(out[6].detach()) if len(out) > 6 else 0.0,
+                    "num_fg": float(out[7].detach()) if len(out) > 7 else 0.0,
+                }
             if not torch.isfinite(loss):
                 (out_dir / DIVERGED_NAME).write_text(json.dumps({"step": step + 1}) + "\n", encoding="utf-8")
                 raise Diverged(f"quad detector loss diverged at step {step + 1}")
@@ -1125,13 +1471,31 @@ def train_quad(
                     else:
                         v.copy_(msd[k])
 
-            loss_val = float(loss.detach())
+            loss_val = comps["total_loss"]
             losses.append(loss_val)
-            log_file.write(json.dumps({"step": step + 1, "lr": lr, "total_loss": loss_val}) + "\n")
+            log_row: dict[str, Any] = {"step": step + 1, "lr": lr, **comps}
+            if config.checkpoint_every > 0 and (step + 1) % config.checkpoint_every == 0 and (step + 1) < config.steps:
+                v_loss = _eval_val_loss()
+                if v_loss is not None:
+                    log_row["val_loss"] = round(v_loss, 4)
+                    if best_val_loss is None or v_loss < best_val_loss:
+                        best_val_loss = v_loss
+                        best_step = step + 1
+                        _save_ckpt(out_dir / "best.pth", {"step": step + 1, "valLoss": v_loss})
+                _save_ckpt(out_dir / f"step_{step + 1}.pth", {"step": step + 1, "loss": loss_val, "valLoss": v_loss})
+                say(f"saved checkpoint step_{step + 1}.pth" + (f" (val_loss {v_loss:.4f})" if v_loss is not None else ""))
+
+            log_file.write(json.dumps(log_row) + "\n")
             log_file.flush()
             if step < 2 or (step + 1) % 50 == 0 or step + 1 == config.steps:
-                say(f"step {step + 1}/{config.steps}  lr {lr:.6f}  loss {loss_val:.4f}")
+                say(
+                    f"step {step + 1}/{config.steps}  lr {lr:.6f}  total {loss_val:.4f}  "
+                    f"iou {comps.get('loss_iou', 0.0):.3f} obj {comps.get('loss_obj', 0.0):.3f} "
+                    f"cls {comps.get('loss_cls', 0.0):.3f} quad {comps.get('loss_quad', 0.0):.3f} "
+                    f"conv {comps.get('loss_convex', 0.0):.3f} fg {comps.get('num_fg', 0.0):.0f}"
+                )
 
+    final_val = _eval_val_loss()
     summary = {
         "arch": config.arch,
         "quad": True,
@@ -1140,23 +1504,16 @@ def train_quad(
         "steps": len(losses),
         "firstLoss": losses[0],
         "lastLoss": losses[-1],
+        "finalValLoss": final_val,
+        "bestValLoss": best_val_loss,
+        "bestStep": best_step,
         "wallMinutes": round((time.time() - started) / 60.0, 2),
         "device": chosen,
     }
-    ckpt_tmp = out_dir / (CHECKPOINT_NAME + ".tmp")
-    torch.save(
-        {
-            "model": {k: v.detach().cpu() for k, v in ema.state_dict().items()},
-            "raw": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-            "arch": config.arch,
-            "quad": True,
-            "input": [config.input_w, config.input_h],
-            "num_classes": config.num_classes,
-            "summary": summary,
-            "config": config.to_json(),
-        },
-        ckpt_tmp,
-    )
-    os.replace(ckpt_tmp, out_dir / CHECKPOINT_NAME)
+    if final_val is not None and (best_val_loss is None or final_val < best_val_loss):
+        summary["bestValLoss"] = final_val
+        summary["bestStep"] = len(losses)
+        _save_ckpt(out_dir / "best.pth", summary)
+    _save_ckpt(out_dir / CHECKPOINT_NAME, summary)
     (out_dir / METRICS_NAME).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     return summary
