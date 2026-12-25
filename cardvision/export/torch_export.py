@@ -90,7 +90,32 @@ def export_onnx(
         warnings.simplefilter("ignore", DeprecationWarning)
         warnings.simplefilter("ignore", FutureWarning)
         torch.onnx.export(model, example, str(path), **options)
-    onnx.checker.check_model(onnx.load(str(path)))
+    exported = onnx.load(str(path))
+    # PyTorch's TorchScript exporter can leave trailing output dims as symbolic strings
+    # (e.g. ``Divembedding_dim_1`` or ``LayerNormalizationpatch_tokens_dim_1``) even when
+    # the input spatial dimensions are fixed and only axis 0 is dynamic. Stamp the concrete
+    # non-batch dimensions from the traced forward pass so downstream shape checks
+    # (``output_width``, ``resolve_spatial_output``) see static integers.
+    with torch.no_grad():
+        traced = model(example)
+    tensors = traced if isinstance(traced, (tuple, list)) else (traced,)
+    start_axis = 1 if dynamic_batch else 0
+    changed = False
+    for vi, tensor in zip(exported.graph.output, tensors):
+        if not hasattr(tensor, "shape"):
+            continue
+        dims = vi.type.tensor_type.shape.dim
+        if len(dims) != len(tensor.shape):
+            continue
+        for axis in range(start_axis, len(tensor.shape)):
+            expected = int(tensor.shape[axis])
+            if dims[axis].dim_param or dims[axis].dim_value != expected:
+                dims[axis].ClearField("dim_param")
+                dims[axis].dim_value = expected
+                changed = True
+    if changed:
+        onnx.save(exported, str(path))
+    onnx.checker.check_model(exported)
 
 
 def run_onnx(path: str | Path, batches: list[np.ndarray]) -> list[np.ndarray]:

@@ -543,8 +543,21 @@ def test_export_quad_detector_and_dinov2_spatial_int8w(tmp_path):
         unit_range_inputs=True,
     )
     assert rrep["input"] == {"name": "image", "shape": ["batch", 3, 224, 224], "dtype": "float32"}
-    assert rrep["output"]["name"] == "embedding"
-    assert rrep["spatialOutput"]["name"] == "patch_tokens"
-    assert rrep["spatialOutput"]["shape"] == ["batch", 256, 32]
+    assert rrep["output"] == {"name": "embedding", "shape": ["batch", 32], "dtype": "float32"}
+    assert rrep["spatialOutput"] == {"name": "patch_tokens", "shape": ["batch", 256, 32], "dtype": "float32"}
     assert rrep["int8Weights"]["file"] == "dino-int8w.onnx"
     assert (tmp_path / "dino" / "dino-int8w.onnx").is_file()
+
+    from cardvision.core.onnx import output_width, run_batched_with_spatial
+    from cardvision.spatial.model import resolve_spatial_output
+
+    for onnx_name in ("dino.onnx", "dino-int8w.onnx"):
+        sess = create_session(tmp_path / "dino" / onnx_name)
+        assert output_width(sess) == 32
+        assert resolve_spatial_output(sess) == ("patch_tokens", "npc", 32, 16, 16)
+        embs, spatial = run_batched_with_spatial(
+            sess,
+            [np.zeros((3, 224, 224), dtype=np.float32)] * 2,
+        )
+        assert embs.shape == (2, 32)
+        assert spatial.shape == (2, 32, 16, 16)
