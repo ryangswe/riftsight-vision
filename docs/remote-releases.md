@@ -74,6 +74,7 @@ A template is an `https://` address with placeholders from the product's list (f
 | `sha256` | `^[0-9a-f]{64}$` | The SHA-256 of the document's bytes, checked before the worker starts. |
 | `minimumExtensionVersion` | `x.y.z`, required | A running version below it ignores the whole field. |
 | `maximumExtensionVersion` | `x.y.z`, optional, exclusive | A running version at or above it ignores the whole field. Leave it out unless a downgrade needs it. |
+| `requiresWebGpu` | boolean, optional | When `true`, only browsers where the caller confirms WebGPU availability (`webGpuAvailable: true`) select this pointer; non-WebGPU clients fall through to the next eligible `releases[]` entry (or bundled release with reason `webgpu-required`). |
 | `geometric` | an object, optional | The geometric stage for this release ([rules G1 to G3](#rules-g1-to-g3-the-geometric-stage-under-a-release)). Only for a product with the stage. |
 | other keys | ignored | Room for later fields. |
 
@@ -106,6 +107,7 @@ and never back.
 | --- | --- | --- | --- |
 | 1 | `release` absent or `null` | bundled | `absent` |
 | 2 | malformed (a rule of [the pointer](#the-pointer) broken, `id` not the one in `path` included) | the field is ignored: bundled | `malformed:<key>` |
+| 2b | `requiresWebGpu: true` on a non-WebGPU browser (`webGpuAvailable` false/omitted) | bundled (or next eligible `releases[]` entry) | `webgpu-required` |
 | 3 | the running version is below the minimum, or at or above the maximum | bundled | `version` |
 | 4 | `id` is the bundled release's id | bundled, nothing downloaded | `same-as-bundled` |
 | 5 | the skip-list holds this `(id, sha256)` | bundled | `skipped:<reason>` |

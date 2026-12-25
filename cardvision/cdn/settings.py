@@ -43,6 +43,8 @@ def release_pointer_problems(product: CdnConfig, rel: object, label: str = "rele
         errs.append(f"config: {label}.minimumExtensionVersion is required, x.y.z")
     if "maximumExtensionVersion" in rel and (not isinstance(rel["maximumExtensionVersion"], str) or not VERSION_RE.match(rel["maximumExtensionVersion"])):
         errs.append(f"config: {label}.maximumExtensionVersion must be x.y.z (or left out)")
+    if "requiresWebGpu" in rel and not isinstance(rel["requiresWebGpu"], bool):
+        errs.append(f"config: {label}.requiresWebGpu must be true or false (or left out)")
     if not product.geometric:
         if "geometric" in rel:
             errs.append(f"config: {label}.geometric is another product's field; this product has no geometric stage "

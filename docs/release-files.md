@@ -118,3 +118,20 @@ version. Older readers refuse it (they report that the bank is not JSON) rather 
 converting changes the bank's SHA-256. An index built against the JSON bank therefore does not
 serve the converted release (the browser refuses it): build the index again with `--bank`
 naming the converted `bank.bin`, and pack it again.
+
+## Multi-scale spatial index (`spatial.bin`, `CVSPAT\0\x02`)
+
+`cardvision build-spatial --preset dinov2` (or `--scales`) writes a multi-scale binary spatial
+index alongside a release. Format version 2 (`CVSPAT\0\x02`) packs each card's quantized patch
+scales contiguously (`scale_0[i] || scale_1[i] || ...`) so HTTP 206 Range clients
+(`LazyRangeSpatialIndex`) fetch every scale for a candidate card in one request. Format
+version 1 (`CVSPAT\0\x01`) stays supported unchanged.
+
+## 4-corner quad detector output (`13 + C` columns)
+
+Under `detector.arm: "yolox"`, a release may optionally pin a 4-corner quad detector whose
+decoded output columns are `cx, cy, w, h, x0, y0, x1, y1, x2, y2, x3, y3, obj, cls_face,
+cls_back` (plus optional `cls_hand`) with `nms.polygon: true`. Both Python and `@cardvision/core`
+apply Polygon NMS (keeping hands separate from card suppression) and pure projective homography
+rectification (`warp_quad_rgb` / `warpQuadRgba`) before recognition, leaving existing 2-class
+AABB releases untouched.

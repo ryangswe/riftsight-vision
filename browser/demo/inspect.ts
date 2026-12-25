@@ -431,7 +431,46 @@ async function runAnalysisOnFrame(frame: Frame, tSec: number, mode: "fresh" | "i
     lastAnalysis = analysis;
     lastUsedCropCache = built.usedCropCache;
     lastExcludeRects = built.excludeRects;
-    lastBoardStep = boardGraphToggle.checked ? boardGraph.step(tSec, observationsFromAnalysis(analysis), frame) : null;
+    if (boardGraphToggle.checked) {
+      const idMap = loaded.stageInputs.identities;
+      const identityOf = (id: string): string => idMap.get(id) ?? id;
+      const obs = observationsFromAnalysis(analysis, identityOf);
+      const allowIds = built.opts.allowlist ? [...built.opts.allowlist] : [];
+      if (built.opts.allowlistMode === "boost" && allowIds.length > 0) {
+        // Pipeline.analyze already added `allowlistBoost` to boosted `face.topK[*].similarity` while
+        // preserving `rawSimilarity`; feed unboosted similarities into BoardGraph so `setDecklistPrior`
+        // applies the decklist boost cleanly once instead of double-boosting.
+        const deckIds = allowIds.map(identityOf);
+        boardGraph.setDecklistPrior(deckIds, { boost: built.opts.allowlistBoost ?? DEFAULT_ALLOWLIST_BOOST });
+        const rawObs = obs.map((o, i) => {
+          const face = analysis.boxes[i]?.face;
+          if (!face?.topK || face.topK.length === 0) return o;
+          const rawCands = face.topK
+            .map((c) => ({
+              identity: identityOf(c.cardId),
+              cardId: c.cardId,
+              name: c.name,
+              similarity: c.rawSimilarity ?? c.similarity,
+            }))
+            .sort((a, b) => b.similarity - a.similarity || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
+          const top1 = rawCands[0]!;
+          let rival = top1.similarity - (o.margin ?? 0);
+          for (let j = 1; j < rawCands.length; j++) {
+            if (rawCands[j]!.identity !== top1.identity) {
+              rival = rawCands[j]!.similarity;
+              break;
+            }
+          }
+          return { ...o, topCandidates: rawCands, top1Sim: top1.similarity, margin: top1.similarity - rival };
+        });
+        lastBoardStep = boardGraph.step(tSec, rawObs, frame);
+      } else {
+        boardGraph.setDecklistPrior(null);
+        lastBoardStep = boardGraph.step(tSec, obs, frame);
+      }
+    } else {
+      lastBoardStep = null;
+    }
     rebuildInspectionAndRender();
   } catch (error) {
     setError(error instanceof Error ? error.message : String(error));
@@ -508,7 +547,18 @@ function renderMetrics(): void {
     ["Raw Boxes", String(s.totalRaw)],
     ["Named", String(s.named)],
     ["Rejected", String(s.rejected)],
+    ...(s.hands > 0 ? [["Hands", String(s.hands)] as [string, string]] : []),
     ["Dropped", `${s.dropped} (${s.droppedExcluded}E/${s.droppedSmall}S)`],
+    ...(boardGraphToggle.checked && lastBoardStep
+      ? [
+          [
+            "BoardGraph",
+            `${lastBoardStep.tracks.filter((tr) => tr.state === "VISIBLE").length}V / ${
+              lastBoardStep.tracks.filter((tr) => tr.state === "OCCLUDED_BY" && tr.occludedBy.includes("HAND")).length
+            }H / ${lastBoardStep.tracks.filter((tr) => tr.state === "MOVING").length}M`,
+          ] as [string, string],
+        ]
+      : []),
     ["Detector", `${t.detectorMs.toFixed(1)} ms`],
     ["Recognizer", `${t.recognizeMs.toFixed(1)} ms`],
     ["Total", `${t.analyzeMs.toFixed(1)} ms`],
@@ -537,7 +587,7 @@ function colorForBox(item: InspectedBox): { stroke: string; fill: string; dash: 
       : { stroke: "#8b8b98", fill: "rgba(139,139,152,0.10)", dash: [3, 3] };
   }
   if (item.reason === "accepted") return { stroke: "#22c55e", fill: "rgba(34,197,94,0.12)", dash: [] };
-  if (item.className === "hand") return { stroke: "#22d3ee", fill: "rgba(34,211,238,0.12)", dash: [5, 3] };
+  if (item.className === "hand" || item.cls === 2) return { stroke: "#22d3ee", fill: "rgba(34,211,238,0.12)", dash: [5, 3] };
   if (item.reason === "card_back" || item.reason === "non_face") return { stroke: "#64748b", fill: "rgba(100,116,139,0.10)", dash: [4, 4] };
   if (item.reason === "below_delta" || item.reason === "nms_suppressed") return { stroke: "#fbbf24", fill: "rgba(251,191,36,0.12)", dash: [] };
   return { stroke: "#f87171", fill: "rgba(248,113,113,0.12)", dash: [] };
@@ -792,7 +842,10 @@ function renderSelectedDetail(): void {
   const badges: Array<{ text: string; tone: "ok" | "warn" | "err" | "accent" }> = [
     { text: item.reason, tone: toneForReason(item.reason) },
     { text: `det ${item.detectorScore.toFixed(3)} · ${item.className}`, tone: "accent" },
-    { text: `track: ${item.trackState}`, tone: item.trackState === "CONFIRMED" || item.trackState === "VISIBLE" ? "ok" : "warn" },
+    {
+      text: item.trackState === "OCCLUDED_BY" && item.occludedBy ? `track: OCCLUDED_BY (${item.occludedBy})` : `track: ${item.trackState}`,
+      tone: item.trackState === "CONFIRMED" || item.trackState === "VISIBLE" ? "ok" : "warn",
+    },
   ];
   if (item.look !== null) badges.push({ text: `look ${item.look * 90}°${item.retried ? " (retried)" : ""}`, tone: "accent" });
   if (item.rotationDeg !== null) badges.push({ text: `angle ${item.rotationDeg.toFixed(1)}°`, tone: "accent" });

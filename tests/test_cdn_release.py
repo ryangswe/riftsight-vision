@@ -144,12 +144,18 @@ def test_the_pointer_block_key_order_is_fixed(panel, tmp_path):
     assert list(block) == ["id", "path", "sha256", "minimumExtensionVersion"]
     assert block["sha256"] == hashlib.sha256((folder / "release.json").read_bytes()).hexdigest()
     assert list(pointer_block(lr, "0.3.0", "0.5.0")) == ["id", "path", "sha256", "minimumExtensionVersion", "maximumExtensionVersion"]
+    gpu_block = pointer_block(lr, "0.3.0", "0.5.0", requires_webgpu=True)
+    assert list(gpu_block) == ["id", "path", "sha256", "minimumExtensionVersion", "maximumExtensionVersion", "requiresWebGpu"]
+    assert gpu_block["requiresWebGpu"] is True
+    assert "requiresWebGpu" not in pointer_block(lr, "0.3.0", None, requires_webgpu=False)
     assert "geometric" not in pointer_block(lr, "0.3.0", None, "c" * 64), "no geometric file: no geometric block"
     from cardvision.cdn.release import ReleaseFile
     lr.geometric = ReleaseFile(f"{PREFIX}{RID}/geometric.json", b"{}", hashlib.sha256(b"{}").hexdigest(), "application/json")
     block = pointer_block(lr, "0.3.0", "0.5.0", "c" * 64)
     assert list(block) == ["id", "path", "sha256", "minimumExtensionVersion", "maximumExtensionVersion", "geometric"]
     assert list(block["geometric"]) == ["path", "sha256", "manifestSha256"]
+    gpu_geo = pointer_block(lr, "0.3.0", "0.5.0", "c" * 64, requires_webgpu=True)
+    assert list(gpu_geo) == ["id", "path", "sha256", "minimumExtensionVersion", "maximumExtensionVersion", "requiresWebGpu", "geometric"]
 
 
 def test_the_bundled_release_is_read_from_the_build(panel, tmp_path):

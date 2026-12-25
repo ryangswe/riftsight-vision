@@ -25,6 +25,13 @@ export interface ReleasePointer {
   sha256: string;
   minimumExtensionVersion: string;
   maximumExtensionVersion: string | null;
+  requiresWebGpu?: boolean;
+}
+
+export interface SelectPointerOptions {
+  /** Whether the running browser/device has a usable WebGPU adapter. Defaults to `false` so
+   *  `requiresWebGpu: true` pointers are never selected unless capability is explicitly confirmed. */
+  webGpuAvailable?: boolean;
 }
 
 export type PointerField =
@@ -45,22 +52,50 @@ function isObject(value: unknown): value is Record<string, unknown> {
 export function parsePointer(raw: unknown): PointerField {
   if (raw === null || raw === undefined) return { kind: "absent" };
   if (!isObject(raw)) return { kind: "malformed", key: "release" };
-  const { id, path, sha256, minimumExtensionVersion: min, maximumExtensionVersion: max } = raw;
+  const { id, path, sha256, minimumExtensionVersion: min, maximumExtensionVersion: max, requiresWebGpu } = raw;
   if (typeof id !== "string" || !ID.test(id)) return { kind: "malformed", key: "id" };
   // Exactly this path, so always the settings host's own folder for this id.
   if (typeof path !== "string" || path !== `vision/releases/${id}/release.json`) return { kind: "malformed", key: "path" };
   if (typeof sha256 !== "string" || !SHA256.test(sha256)) return { kind: "malformed", key: "sha256" };
   if (typeof min !== "string" || !VERSION.test(min)) return { kind: "malformed", key: "minimumExtensionVersion" };
   if (max !== undefined && (typeof max !== "string" || !VERSION.test(max))) return { kind: "malformed", key: "maximumExtensionVersion" };
-  return { kind: "pointer", pointer: { id, path, sha256, minimumExtensionVersion: min, maximumExtensionVersion: typeof max === "string" ? max : null } };
+  if (requiresWebGpu !== undefined && typeof requiresWebGpu !== "boolean") return { kind: "malformed", key: "requiresWebGpu" };
+  return {
+    kind: "pointer",
+    pointer: {
+      id,
+      path,
+      sha256,
+      minimumExtensionVersion: min,
+      maximumExtensionVersion: typeof max === "string" ? max : null,
+      ...(requiresWebGpu === true ? { requiresWebGpu: true } : {}),
+    },
+  };
+}
+
+function isBetterPointer(candidate: ReleasePointer, current: ReleasePointer | null): boolean {
+  if (current === null) return true;
+  const cmp = compareVersions(candidate.minimumExtensionVersion, current.minimumExtensionVersion);
+  if (cmp !== 0) return cmp > 0;
+  const candGpu = candidate.requiresWebGpu === true ? 1 : 0;
+  const curGpu = current.requiresWebGpu === true ? 1 : 0;
+  if (candGpu !== curGpu) return candGpu > curGpu;
+  return true;
 }
 
 /** Parse an optional `releases[]` version-targeted array (falling back to singular `release`)
  *  and return the effective pointer for `running` extension version: among valid entries whose
- *  `[minimumExtensionVersion, maximumExtensionVersion)` range includes `running`, picks the one
- *  with the highest `minimumExtensionVersion` (last entry breaks ties). Falls back to `release`
- *  when `releases` is absent, empty, or has no entry matching `running`. */
-export function parsePointers(settings: { release?: unknown; releases?: unknown }, running: string): PointerField {
+ *  `[minimumExtensionVersion, maximumExtensionVersion)` range includes `running` and whose
+ *  `requiresWebGpu` requirement is satisfied (`options.webGpuAvailable === true`), picks the one
+ *  with the highest `minimumExtensionVersion` (preferring `requiresWebGpu: true` on equal min
+ *  version, then last entry). Falls back to `release` when `releases` is absent, empty, or has
+ *  no eligible entry. */
+export function parsePointers(
+  settings: { release?: unknown; releases?: unknown },
+  running: string,
+  options: SelectPointerOptions = {},
+): PointerField {
+  const webGpuAvailable = options.webGpuAvailable === true;
   const list = settings.releases;
   if (list !== undefined && list !== null) {
     if (!Array.isArray(list)) return { kind: "malformed", key: "releases" };
@@ -74,9 +109,10 @@ export function parsePointers(settings: { release?: unknown; releases?: unknown 
       }
       if (parsed.kind !== "pointer") continue;
       const p = parsed.pointer;
+      if (p.requiresWebGpu === true && !webGpuAvailable) continue;
       if (compareVersions(running, p.minimumExtensionVersion) < 0) continue;
       if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) continue;
-      if (matched === null || compareVersions(p.minimumExtensionVersion, matched.minimumExtensionVersion) >= 0) {
+      if (isBetterPointer(p, matched)) {
         matched = p;
       }
     }
@@ -88,9 +124,14 @@ export function parsePointers(settings: { release?: unknown; releases?: unknown 
   return parsePointer(settings.release);
 }
 
-/** Return the raw release object chosen by `parsePointers(settings, running)` so callers can read
- *  stage sub-blocks (`geometric`, `spatial`) from whichever `releases[]` entry (or `release`) won. */
-export function selectPointerRaw(settings: { release?: unknown; releases?: unknown }, running: string): unknown {
+/** Return the raw release object chosen by `parsePointers(settings, running, options)` so callers
+ *  can read stage sub-blocks (`geometric`, `spatial`) from whichever `releases[]` entry (or `release`) won. */
+export function selectPointerRaw(
+  settings: { release?: unknown; releases?: unknown },
+  running: string,
+  options: SelectPointerOptions = {},
+): unknown {
+  const webGpuAvailable = options.webGpuAvailable === true;
   const list = settings.releases;
   if (Array.isArray(list)) {
     let matched: { ptr: ReleasePointer; raw: unknown } | null = null;
@@ -98,9 +139,10 @@ export function selectPointerRaw(settings: { release?: unknown; releases?: unkno
       const parsed = parsePointer(list[i]);
       if (parsed.kind !== "pointer") continue;
       const p = parsed.pointer;
+      if (p.requiresWebGpu === true && !webGpuAvailable) continue;
       if (compareVersions(running, p.minimumExtensionVersion) < 0) continue;
       if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) continue;
-      if (matched === null || compareVersions(p.minimumExtensionVersion, matched.ptr.minimumExtensionVersion) >= 0) {
+      if (isBetterPointer(p, matched?.ptr ?? null)) {
         matched = { ptr: p, raw: list[i] };
       }
     }
@@ -170,13 +212,16 @@ export interface DecideInput {
   bundledId: string;
   /** The skip entry in effect (readSkip), or null. */
   skip: SkipEntry | null;
+  /** Whether the browser/device has a usable WebGPU adapter (default false). */
+  webGpuAvailable?: boolean;
 }
 
 /** Which release to load, before anything is fetched. */
-export function decide({ field, running, bundledId, skip }: DecideInput): Decision {
+export function decide({ field, running, bundledId, skip, webGpuAvailable = false }: DecideInput): Decision {
   if (field.kind === "absent") return { source: "bundled", reason: "absent", pointer: null };
   if (field.kind === "malformed") return { source: "bundled", reason: `malformed:${field.key}`, pointer: null };
   const p = field.pointer;
+  if (p.requiresWebGpu === true && !webGpuAvailable) return { source: "bundled", reason: "webgpu-required", pointer: p };
   if (compareVersions(running, p.minimumExtensionVersion) < 0) return { source: "bundled", reason: "version", pointer: p };
   if (p.maximumExtensionVersion !== null && compareVersions(running, p.maximumExtensionVersion) >= 0) return { source: "bundled", reason: "version", pointer: p };
   if (p.id === bundledId) return { source: "bundled", reason: "same-as-bundled", pointer: p };

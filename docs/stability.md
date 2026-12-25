@@ -70,7 +70,8 @@ a minor release** (0.X.0), not only at 1.0. The changelog names each change.
   is the guide. They are not covered by the stability promise until this page names them otherwise.
 - **The remote-release module:** the exports of `browser/src/remote/`, built to
   `dist/remote-release.js` (not part of `browser/src/index.ts`), and the settings contract it
-  implements, [remote-releases.md](remote-releases.md).
+  implements, [remote-releases.md](remote-releases.md) (including optional `releases[]` version-
+  and `requiresWebGpu`-targeted pointers).
 - **The Node tools** `dist/node/verify-release.mjs`, `dist/node/package-zip.mjs`,
   `dist/node/store-upload.mjs` and `dist/node/release-decide.mjs`: their arguments, their output and their exit codes; and the
   store-upload files (`store/store.config.json`, `store/permissions.json`,
@@ -80,9 +81,19 @@ a minor release** (0.X.0), not only at 1.0. The changelog names each change.
   ([cdn.md](cdn.md)).
 - **`cardvision refresh`**, its steps and flags, and the rule schema `refresh-rule/1`
   ([refresh-rule-template.md](refresh-rule-template.md)).
-- **`cardvision build-spatial`**, the binary spatial-patch index (`spatial.bin`, magic `CVSPAT\0\x01`),
+- **`cardvision build-spatial`**, the binary spatial-patch index (`spatial.bin`, magic `CVSPAT\0\x01`
+  and multi-scale `CVSPAT\0\x02` with ViT `patch_tokens` and optional visibility masks),
   `LazyRangeSpatialIndex`, `loadSpatial`, `remote/spatial.ts`, `ProductConfig.capabilities.{spatialStage,focusOnly}`,
   `SPATIAL_OPTIONS`, `FOCUS_ONLY_OPTIONS`, and the browser `SpatialStage` / `parseSpatialIndex` / `Pipeline.setSpatial` API.
+- **4-corner quad detector contract (`13 + C` rows under `arm: "yolox"`):** optional `cls_hand`,
+  `nms.polygon: true`, pure-NumPy/TS Polygon NMS and projective homography rectification
+  (`cardvision/detect/quad.py`, `browser/src/detector/quad.ts`), `dinov2_224` preprocessing,
+  weight-only `int8w` ONNX conversion (`convert-release --weights int8w`), and canonical artwork
+  deduplication (`build-bank --dedupe-canonical`).
+- **Layer-2 persistent tabletop `BoardGraph`:** opt-in `cardvision/infer/board_graph.py`,
+  `@cardvision/core` `BoardGraph` (`DETECTOR_HAND_CLASS`, `ZonePrior`, `setDecklistPrior`,
+  `setZonePriors`, `consolidateBidirectional`), and `cardvision infer --board-graph` /
+  `--bidirectional` / `--board-decklist` / `--board-zone-priors` / `--inspect-out`.
 
 A product vendors the session modules, the remote-release module and the Node tools with the
 runtime ([extension.md](extension.md#the-maintenance-kit)), so a version it has vendored keeps

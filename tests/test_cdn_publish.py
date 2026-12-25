@@ -182,6 +182,25 @@ def test_a_pointer_already_in_the_config_needs_no_set_pointer(setup):
     assert pr(p, setup.args, FakeS3(), setup.refs) == 0
 
 
+def test_publish_release_requires_webgpu_flag_writes_pointer(setup):
+    import argparse
+    from cardvision.cdn.commands import add_arguments
+
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    parsed = parser.parse_args(["publish-release", "--release", str(setup.folder), "--min-version", "0.3.0", "--requires-webgpu"])
+    assert parsed.requires_webgpu is True
+
+    p = product(PANEL_CONFIG, setup.tmp)
+    lr = load_local_release(p, setup.folder, setup.legal)
+    s3 = FakeS3()
+    args = SimpleNamespace(**{**vars(setup.args), "dry_run": False, "set_pointer": True, "requires_webgpu": True})
+    assert pr(p, args, s3, setup.refs, verify_live=lambda *a, **k: 0) == 0
+    written = json.loads(setup.cfg_file.read_text())
+    assert written["release"] == pointer_block(lr, "0.3.0", None, requires_webgpu=True)
+    assert written["release"]["requiresWebGpu"] is True
+
+
 def test_a_data_file_the_config_does_not_name_is_refused_before_uploads(setup):
     p = product(PANEL_CONFIG, setup.tmp)
     details = details_file(setup.tmp, {})

@@ -299,13 +299,22 @@ def refresh_gate_problem(product: CdnConfig, s3, bucket: str, release_id: str,
     return None
 
 
-def pointer_block(lr: LocalRelease, min_v: str, max_v: Optional[str], geo_manifest_sha: Optional[str] = None) -> dict:
+def pointer_block(
+    lr: LocalRelease,
+    min_v: str,
+    max_v: Optional[str],
+    geo_manifest_sha: Optional[str] = None,
+    *,
+    requires_webgpu: bool = False,
+) -> dict:
     """The config's `release` field for this release. Key order is part of the bytes:
-    id, path, sha256, minimumExtensionVersion[, maximumExtensionVersion][, geometric][, spatial]."""
-    block = {"id": lr.id, "path": f"{lr.prefix}{lr.id}/release.json", "sha256": hashlib.sha256(lr.doc_bytes).hexdigest(),
-             "minimumExtensionVersion": min_v}
+    id, path, sha256, minimumExtensionVersion[, maximumExtensionVersion][, requiresWebGpu][, geometric][, spatial]."""
+    block: dict = {"id": lr.id, "path": f"{lr.prefix}{lr.id}/release.json", "sha256": hashlib.sha256(lr.doc_bytes).hexdigest(),
+                   "minimumExtensionVersion": min_v}
     if max_v:
         block["maximumExtensionVersion"] = max_v
+    if requires_webgpu:
+        block["requiresWebGpu"] = True
     if lr.geometric is not None and geo_manifest_sha:
         block["geometric"] = {"path": lr.geometric.key, "sha256": lr.geometric.sha256, "manifestSha256": geo_manifest_sha}
     if lr.spatial is not None and lr.spatial_index is not None:

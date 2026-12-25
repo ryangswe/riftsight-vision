@@ -57,6 +57,9 @@ export interface ChooseDeps extends Omit<RemoteLoadDeps, "onDownloading"> {
    *  `parsePointers` picks the highest matching `minimumExtensionVersion` for `running` and
    *  falls back to `readReleaseField()`. */
   readReleasesField?(): Promise<unknown>;
+  /** Optional capability flag: set `true` when the browser/device has a usable WebGPU adapter
+   *  so `requiresWebGpu: true` pointers in `releases[]` (or `release`) are eligible. Defaults to `false`. */
+  webGpuAvailable?: boolean;
   /** The running extension's version. */
   running: string;
   now(): number;
@@ -78,11 +81,12 @@ export async function chooseRelease(deps: ChooseDeps, hooks: { onDownloading(): 
   const t0 = deps.now();
   const ms = (): number => Math.round(deps.now() - t0);
   const releaseRaw = await deps.readReleaseField();
+  const webGpuAvailable = deps.webGpuAvailable === true;
   const field = deps.readReleasesField
-    ? parsePointers({ release: releaseRaw, releases: await deps.readReleasesField() }, deps.running)
+    ? parsePointers({ release: releaseRaw, releases: await deps.readReleasesField() }, deps.running, { webGpuAvailable })
     : parsePointer(releaseRaw);
   const skip = await clearStaleSkip(deps.storage, field, await readSkip(deps.storage, Date.now()));
-  const d = decide({ field, running: deps.running, bundledId: await bundledId(deps), skip });
+  const d = decide({ field, running: deps.running, bundledId: await bundledId(deps), skip, webGpuAvailable });
   if (d.source === "bundled") return { source: "bundled", reason: d.reason, pointer: d.pointer, downloaded: 0, ms: ms() };
 
   const loaded = await loadRemoteRelease(d.pointer, { ...deps, onDownloading: hooks.onDownloading });

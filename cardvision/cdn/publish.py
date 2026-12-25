@@ -604,7 +604,7 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         log(f"spatial: {lr.spatial_index.key} ({len(idx_bytes)} bytes, {len(sp_idx.card_ids)} cards) pinned and bound to bank")
 
     data_files = load_data_files(product, getattr(args, "data_files", None) or [])
-    block = pointer_block(lr, min_v, max_v, geo_sha)
+    block = pointer_block(lr, min_v, max_v, geo_sha, requires_webgpu=bool(getattr(args, "requires_webgpu", False)))
     config = planned_config(product, args, block, data_files, t.public_base)
     problem = data_file_gate(product, t.public_base, config, data_files, get=get)
     if problem:
