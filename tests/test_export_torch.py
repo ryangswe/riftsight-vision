@@ -492,3 +492,72 @@ def test_export_without_the_optional_dependencies_says_how_to_get_them(tmp_path,
     monkeypatch.setitem(sys.modules, "safetensors", None)
     code, _, err = run(capsys, "recognizer", str(checkpoint), "--model", "test_export_torch:build_toy_recognizer")
     assert code == 2 and 'python -m pip install -e ".[train]"' in err and "safetensors" in err
+
+
+class ToyQuadDetector(nn.Module):
+    """Emits 16 decoded quad columns (cx, cy, w, h, x0..y3, obj, cls_face, cls_back, cls_hand)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(3, 16, kernel_size=32, stride=32)
+
+    def forward(self, x):
+        rows = self.conv(x / 255.0).flatten(2).transpose(1, 2)
+        coords = rows[..., :12].abs() + 4.0
+        scores = torch.sigmoid(rows[..., 12:])
+        return torch.cat([coords, scores], dim=-1)
+
+
+def test_export_quad_detector_and_dinov2_spatial_int8w(tmp_path):
+    from cardvision.train_recognizer.dinov2 import build_dinov2_encoder
+
+    torch.manual_seed(0)
+    qdet = ToyQuadDetector()
+    drep = detector_export.export_detector(
+        qdet,
+        tmp_path / "qdet",
+        "quad",
+        width=640,
+        height=384,
+        quad=True,
+        int8_weights_copy=True,
+    )
+    assert drep["opset"] == 17
+    assert drep["output"]["columns"][:13] == [
+        "cx", "cy", "w", "h", "x0", "y0", "x1", "y1", "x2", "y2", "x3", "y3", "obj",
+    ]
+    assert drep["output"]["columns"][13:] == ["cls_face", "cls_back", "cls_hand"]
+    assert drep["int8Weights"]["file"] == "quad-int8w.onnx"
+    assert (tmp_path / "qdet" / "quad-int8w.onnx").is_file()
+
+    dino = build_dinov2_encoder("patch_vit_tiny", dim=32, pretrained=False, return_spatial=True)
+    rrep = recognizer_export.export_recognizer(
+        dino,
+        tmp_path / "dino",
+        "dino",
+        size=224,
+        input_name="image",
+        output_name="embedding",
+        spatial_output="patch_tokens",
+        int8_weights_copy=True,
+        unit_range_inputs=True,
+    )
+    assert rrep["input"] == {"name": "image", "shape": ["batch", 3, 224, 224], "dtype": "float32"}
+    assert rrep["output"] == {"name": "embedding", "shape": ["batch", 32], "dtype": "float32"}
+    assert rrep["spatialOutput"] == {"name": "patch_tokens", "shape": ["batch", 256, 32], "dtype": "float32"}
+    assert rrep["int8Weights"]["file"] == "dino-int8w.onnx"
+    assert (tmp_path / "dino" / "dino-int8w.onnx").is_file()
+
+    from cardvision.core.onnx import output_width, run_batched_with_spatial
+    from cardvision.spatial.model import resolve_spatial_output
+
+    for onnx_name in ("dino.onnx", "dino-int8w.onnx"):
+        sess = create_session(tmp_path / "dino" / onnx_name)
+        assert output_width(sess) == 32
+        assert resolve_spatial_output(sess) == ("patch_tokens", "npc", 32, 16, 16)
+        embs, spatial = run_batched_with_spatial(
+            sess,
+            [np.zeros((3, 224, 224), dtype=np.float32)] * 2,
+        )
+        assert embs.shape == (2, 32)
+        assert spatial.shape == (2, 32, 16, 16)

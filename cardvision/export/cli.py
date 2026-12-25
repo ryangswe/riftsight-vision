@@ -33,8 +33,26 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", metavar="MODULE:FUNCTION",
                         help="function that builds the network; by default the trainer's encoder "
                              "for a recognizer and YOLOX-Nano for a detector")
-    parser.add_argument("--classes", type=int, default=2, metavar="N",
-                        help="detector only: number of classes of the default network (default 2: face, back)")
+    parser.add_argument("--classes", type=int, default=None, metavar="N",
+                        help="detector only: number of classes of the default network (default 2: face, back; "
+                             "3 with --quad: face, back, hand)")
+    parser.add_argument("--arch", choices=("yolox-nano", "yolox-s"), default="yolox-nano",
+                        help="detector only: YOLOX backbone variant (default yolox-nano)")
+    parser.add_argument("--quad", action="store_true",
+                        help="detector only: export a 4-corner quad head (13 + C columns, opset 17)")
+    parser.add_argument("--width", type=int, default=None, metavar="PX",
+                        help="detector only: input canvas width (default 960 for yolox-s, 640 for yolox-nano)")
+    parser.add_argument("--height", type=int, default=None, metavar="PX",
+                        help="detector only: input canvas height (default 544 for yolox-s, 384 for yolox-nano)")
+    parser.add_argument("--backbone", choices=("mobilenet_v3_small", "dinov2_vits14", "patch_vit_tiny"),
+                        default="mobilenet_v3_small",
+                        help="recognizer only: encoder backbone (default mobilenet_v3_small)")
+    parser.add_argument("--dim", type=int, default=None, metavar="D",
+                        help="recognizer only: embedding dimension (default 128 for mobilenet_v3_small, 256 for dinov2)")
+    parser.add_argument("--spatial-output", default=None, metavar="NAME",
+                        help="recognizer only: second spatial-map output name (default patch_tokens for dinov2)")
+    parser.add_argument("--int8-weights", action="store_true",
+                        help="also write a per-channel int8-weights copy (<name>-int8w.onnx) with parity check")
     parser.add_argument("--no-fp16-weights", action="store_true",
                         help="detector only: write no half-precision copy (<name>-fp16w.onnx) and skip its parity check; "
                              "the float32 file, which a release ships, is still checked")
@@ -71,10 +89,25 @@ def _run(args: argparse.Namespace) -> int:
     if args.model:
         build = load_factory(args.model)
     elif args.kind == "detector":
-        from cardvision.export.detector import build_yolox_nano
+        from cardvision.export.detector import build_yolox_detector
+
+        num_classes = args.classes if args.classes is not None else (3 if args.quad else 2)
 
         def build():
-            return build_yolox_nano(args.classes)
+            return build_yolox_detector(arch=args.arch, num_classes=num_classes, quad=args.quad)
+    elif args.backbone != "mobilenet_v3_small":
+        from cardvision.train_recognizer.dinov2 import build_dinov2_encoder
+
+        dim = args.dim if args.dim is not None else 256
+        sp_out = args.spatial_output if args.spatial_output is not None else "patch_tokens"
+
+        def build():
+            return build_dinov2_encoder(
+                backbone=args.backbone,
+                dim=dim,
+                pretrained=False,
+                return_spatial=bool(sp_out),
+            )
     else:
         build = load_factory("cardvision.train_recognizer.model:build_export_encoder")
     state = state_dict_of(load_checkpoint(args.checkpoint, trust=args.trust_checkpoint), args.key)
@@ -83,14 +116,38 @@ def _run(args: argparse.Namespace) -> int:
 
     name = args.name or args.kind
     if args.kind == "recognizer":
+        from cardvision.core.preprocess import DINOV2_224_SIZE
         from cardvision.export.recognizer import export_recognizer
 
-        report = export_recognizer(model, args.out, name, overwrite=args.overwrite)
+        is_dino = args.backbone != "mobilenet_v3_small"
+        sp_out = args.spatial_output if args.spatial_output is not None else ("patch_tokens" if is_dino else None)
+        report = export_recognizer(
+            model,
+            args.out,
+            name,
+            size=DINOV2_224_SIZE if is_dino else None,
+            input_name="image" if is_dino else "crops",
+            output_name="embedding" if is_dino else "embeddings",
+            spatial_output=sp_out,
+            int8_weights_copy=args.int8_weights,
+            unit_range_inputs=is_dino,
+            overwrite=args.overwrite,
+        )
     else:
         from cardvision.export.detector import export_detector
 
-        report = export_detector(model, args.out, name, overwrite=args.overwrite,
-                                 fp16_weights_copy=not args.no_fp16_weights)
+        default_w, default_h = (960, 544) if args.arch == "yolox-s" else (640, 384)
+        report = export_detector(
+            model,
+            args.out,
+            name,
+            width=args.width if args.width is not None else default_w,
+            height=args.height if args.height is not None else default_h,
+            quad=args.quad,
+            overwrite=args.overwrite,
+            fp16_weights_copy=not args.no_fp16_weights,
+            int8_weights_copy=args.int8_weights,
+        )
     print(json.dumps(report, indent=2))
     return 0
 

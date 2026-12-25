@@ -26,6 +26,9 @@ SUMMARY = "Train the recognizer's encoder from a config file."
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     """Declare the subcommand's arguments."""
     parser.add_argument("--config", required=True, metavar="FILE", help="the training config, a TOML file")
+    parser.add_argument("--backbone", choices=("mobilenet_v3_small", "dinov2_vits14", "patch_vit_tiny"),
+                        default="mobilenet_v3_small",
+                        help="encoder backbone (default mobilenet_v3_small; dinov2_vits14 trains dinov2_224 spatial)")
     parser.add_argument("--out", required=True, metavar="DIR", help="the folder to write the run into")
     parser.add_argument("--init", metavar="INIT",
                         help="starting weights of the encoder, in place of the config's: imagenet (torchvision's "
@@ -58,7 +61,42 @@ def _require_train_extra() -> None:
 
 def _run(args: argparse.Namespace) -> int:
     _require_train_extra()
+    from dataclasses import replace
     from pathlib import Path
+
+    if getattr(args, "backbone", "mobilenet_v3_small") != "mobilenet_v3_small":
+        import json
+
+        from cardvision.train_recognizer.dinov2 import parse_dinov2_config, train_dinov2_recognizer
+
+        cfg_path = Path(args.config)
+        if cfg_path.suffix.lower() == ".json":
+            raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        else:
+            try:
+                import tomllib
+            except ImportError:
+                import tomli as tomllib  # type: ignore[no-redef]
+            raw = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        dcfg = parse_dinov2_config(raw, base_dir=cfg_path.parent)
+        d_changes = {"backbone": args.backbone}
+        if args.epochs is not None:
+            d_changes["epochs"] = args.epochs
+        if args.seed is not None:
+            d_changes["seed"] = args.seed
+        dcfg = replace(dcfg, **d_changes)
+        train_dinov2_recognizer(
+            dcfg,
+            args.out,
+            device=args.device,
+            overwrite=args.overwrite,
+            log=lambda line: print(line, flush=True),
+        )
+        print(
+            f"next: cardvision export recognizer {Path(args.out) / 'best.pt'} --backbone {dcfg.backbone} "
+            f"--dim {dcfg.dim} --int8-weights --out {args.out}"
+        )
+        return 0
 
     from cardvision.train_recognizer.config import ConfigError, check_init, is_checkpoint, load_config
 
