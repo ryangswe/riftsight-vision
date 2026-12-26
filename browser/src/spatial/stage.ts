@@ -65,7 +65,61 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Parse a spatial settings JSON object into a validated `SpatialConfig`. */
+const TOP_KEYS: readonly string[] = ["schemaVersion", "kind", "index"];
+const INDEX_KEYS: readonly string[] = ["path", "sha256", "bytes"];
+/** Where each setting lives in the document. */
+const BLOCKS: Readonly<Record<string, readonly (keyof SpatialConfig)[]>> = {
+  candidates: ["embeddingTopK", "maskedEmbeddingTopK"],
+  match: ["topKCells", "topKFraction", "neighborhoodRadius"],
+  fusion: ["minEvidence", "fullEvidence", "minRawScore", "weight", "penalty", "baseline", "reorder"],
+  gate: ["belowAccept", "sources"],
+};
+
+function valueProblem(value: unknown, fallback: unknown): string | null {
+  if (typeof fallback === "boolean") return typeof value === "boolean" ? null : "must be true or false";
+  if (typeof fallback === "number") return typeof value === "number" && Number.isFinite(value) ? null : "must be a number";
+  if (typeof fallback === "string") return typeof value === "string" ? null : "must be a string";
+  const ok = value === null || (Array.isArray(value) && value.every((v) => typeof v === "string"));
+  return ok ? null : "must be null or a list of strings";
+}
+
+/**
+ * What `parseSpatialConfig` would ignore or misread in a settings document. An unknown key or a
+ * setting under the wrong parent gets the default instead. `loadSpatial` warns about these and
+ * carries on, so a release that is already live keeps its spatial stage; `cardvision cdn` refuses
+ * to publish them (`spatial_config_problems` in `cardvision/spatial/stage.py`).
+ */
+export function spatialConfigProblems(raw: unknown): string[] {
+  if (!isObj(raw)) return ["the settings must be a JSON object"];
+  const problems: string[] = [];
+  const unknownIn = (obj: Record<string, unknown>, known: readonly string[]): string =>
+    Object.keys(obj).filter((k) => !known.includes(k)).sort().join(", ");
+  const blocks = Object.keys(BLOCKS);
+  const top = unknownIn(raw, [...TOP_KEYS, ...blocks]);
+  if (top) problems.push(`unknown key(s) ${top} (settings go in ${blocks.join(", ")})`);
+  if (isObj(raw.index)) {
+    const extra = unknownIn(raw.index, INDEX_KEYS);
+    if (extra) problems.push(`index has unknown key(s) ${extra} (expected ${INDEX_KEYS.join(", ")})`);
+  } else if ("index" in raw) problems.push("index must be an object");
+  for (const [block, keys] of Object.entries(BLOCKS)) {
+    if (!(block in raw)) continue;
+    const values = raw[block];
+    if (!isObj(values)) {
+      problems.push(`${block} must be an object`);
+      continue;
+    }
+    const extra = unknownIn(values, keys);
+    if (extra) problems.push(`${block} has unknown key(s) ${extra} (expected ${keys.join(", ")})`);
+    for (const key of keys) {
+      const problem = key in values ? valueProblem(values[key], DEFAULT_SPATIAL_CONFIG[key]) : null;
+      if (problem) problems.push(`${block}.${key} ${problem}`);
+    }
+  }
+  return problems;
+}
+
+/** Parse a spatial settings JSON object into a validated `SpatialConfig`. Unknown keys are ignored
+ *  here; `spatialConfigProblems` lists them. */
 export function parseSpatialConfig(raw: unknown): SpatialConfig {
   if (!isObj(raw)) throw new Error("spatial settings must be a JSON object");
   const cand = isObj(raw.candidates) ? raw.candidates : {};

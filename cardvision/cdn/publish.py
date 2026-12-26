@@ -563,7 +563,7 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         if not product.spatial:
             raise Refused("--spatial: this product has no spatial stage (cdn.config.json spatial: false)")
         from cardvision.spatial.index import bank_mismatch, decode_spatial
-        from cardvision.spatial.stage import parse_spatial_config
+        from cardvision.spatial.stage import parse_spatial_config, spatial_config_problems
 
         sp_file = Path(spatial_path)
         sp_bytes = sp_file.read_bytes()
@@ -573,7 +573,13 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
             sp_doc = json.loads(sp_bytes)
         except json.JSONDecodeError as exc:
             raise Refused(f"--spatial: settings file is not JSON ({exc})") from None
-        parse_spatial_config(sp_doc)
+        problems = spatial_config_problems(sp_doc)
+        if problems:
+            raise Refused(f"--spatial: installs would not use these settings as written: {'; '.join(problems)}")
+        try:
+            parse_spatial_config(sp_doc)
+        except ValueError as exc:
+            raise Refused(f"--spatial: {exc}") from None
         idx_block = sp_doc.get("index") if isinstance(sp_doc, dict) else None
         if not isinstance(idx_block, dict) or not isinstance(idx_block.get("path"), str):
             raise Refused("--spatial: settings file must name index.path")

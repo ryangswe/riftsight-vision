@@ -42,6 +42,7 @@ from cardvision.spatial.stage import (
     SpatialStage,
     load_spatial_config,
     parse_spatial_config,
+    spatial_config_problems,
 )
 
 __all__ = [
@@ -78,4 +79,5 @@ __all__ = [
     "read_spatial_file",
     "resolve_spatial_output",
     "spatial_card_byte_range",
+    "spatial_config_problems",
 ]
