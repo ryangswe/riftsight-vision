@@ -35,9 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 STRINGS = {
     "pyproject.toml": re.compile(r'^version = "(?P<v>[^"]+)"$', re.M),
     "cardvision/__init__.py": re.compile(r'^__version__ = "(?P<v>[^"]+)"$', re.M),
-    "docs/quickstart.md": re.compile(r"^cardvision (?P<v>\d+\.\d+\.\d+(?:rc\d+)?)$", re.M),
-    "playbooks/setup.md": re.compile(r"^- \*\*Expect:\*\* `cardvision (?P<v>[^`]+)`\.$", re.M),
-    "tests/beginner_path.py": re.compile(r'^    \(QUICKSTART, "cardvision (?P<v>\d+\.\d+\.\d+(?:rc\d+)?)"\),$', re.M),
+    "docs/quickstart.md": re.compile(r"^tabletopcv (?P<v>\d+\.\d+\.\d+(?:rc\d+)?)$", re.M),
+    "playbooks/setup.md": re.compile(r"^- \*\*Expect:\*\* `tabletopcv (?P<v>[^`]+)`\.$", re.M),
+    "tests/beginner_path.py": re.compile(r'^    \(QUICKSTART, "tabletopcv (?P<v>\d+\.\d+\.\d+(?:rc\d+)?)"\),$', re.M),
     "CITATION.cff": re.compile(r'^version: "(?P<v>[^"]+)"$', re.M),
 }
 # CITATION.cff also names the release date; it is set to the date of the version commit.
