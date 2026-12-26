@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // TabletopCV landing page interactions:
-//  1. Drop-in hero reel activation (when data-reel-src is configured) + interactive tabletop card preview.
+//  1. Drop-in hero reel activation (when #hero-video has a <source src>) + interactive tabletop card preview.
 //  2. Accessible tabs (selection follows focus, arrow/Home/End fallback where focusgroup is unsupported,
 //     and beforematch sync for hidden="until-found").
 //  3. Copy buttons via Invoker Commands (`command="--copy"`) with click fallback & VoiceOver repeat handling.
@@ -30,16 +30,19 @@ function initHeroStage() {
   const stage = document.getElementById("hero-stage");
   if (!stage) return;
 
-  // Optional hero reel drop-in: when data-reel-src points to a real MP4/WebM, switch smoothly to video.
-  const reelSrc = (stage.getAttribute("data-reel-src") || "").trim();
+  // Optional hero reel drop-in: when #hero-video contains a <source src>, switch smoothly to video.
   const reelLayer = document.getElementById("hero-reel-layer");
   const previewCanvas = document.getElementById("preview-canvas");
   const video = document.getElementById("hero-video");
   const playBtn = document.getElementById("reel-play");
   const muteBtn = document.getElementById("reel-mute");
 
-  if (reelSrc && reelLayer && previewCanvas && video instanceof HTMLVideoElement) {
-    video.src = reelSrc;
+  if (
+    reelLayer &&
+    previewCanvas &&
+    video instanceof HTMLVideoElement &&
+    video.querySelector("source[src]")
+  ) {
     reelLayer.hidden = false;
     previewCanvas.hidden = true;
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
