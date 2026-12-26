@@ -61,7 +61,6 @@ describe("remote spatial pointer (rules S1-S3)", () => {
     expect(ok).toEqual({
       ok: true,
       url: `https://cdn.example/vision/releases/${ID}/spatial.json`,
-      settingsSha256: docSha,
       indexSha256: SHA_B,
     });
     expect(spatialLine("toy", ID, ok)).toContain("source=remote reason=ok");
