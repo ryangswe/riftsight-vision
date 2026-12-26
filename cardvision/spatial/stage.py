@@ -92,14 +92,19 @@ class SpatialConfig:
 
 
 _TOP_KEYS = ("schemaVersion", "kind", "index")
-_INDEX_KEYS = ("path", "sha256", "bytes")
+_KINDS = ("spatial-stage", "spatial-settings")
+_INDEX_KEYS = {"path": "", "sha256": "", "bytes": 0}  # each with a value of its type
 
 
 def _value_problem(value: Any, default: Any) -> str | None:
     if isinstance(default, bool):
         return None if isinstance(value, bool) else "must be true or false"
     if isinstance(default, (int, float)):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        try:
+            finite = not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+        except OverflowError:  # a whole number too large for a float
+            finite = False
+        if not finite:
             return "must be a number"
         return "must be a whole number" if isinstance(default, int) and value != int(value) else None
     if isinstance(default, str):
@@ -123,14 +128,11 @@ def spatial_config_problems(raw: Any) -> list[str]:
     unknown = sorted(str(k) for k in raw if k not in known and k not in _TOP_KEYS)
     if unknown:
         problems.append(f"unknown key(s) {', '.join(unknown)} (settings go in {', '.join(known)})")
-    index = raw.get("index")
-    if isinstance(index, Mapping):
-        unknown = sorted(str(k) for k in index if k not in _INDEX_KEYS)
-        if unknown:
-            problems.append(f"index has unknown key(s) {', '.join(unknown)} (expected {', '.join(_INDEX_KEYS)})")
-    elif "index" in raw:
-        problems.append("index must be an object")
-    for block, defaults in known.items():
+    if raw.get("schemaVersion", 1) != 1:
+        problems.append("schemaVersion must be 1")
+    if raw.get("kind", _KINDS[0]) not in _KINDS:
+        problems.append(f"kind must be {' or '.join(_KINDS)}")
+    for block, defaults in {"index": _INDEX_KEYS, **known}.items():
         if block not in raw:
             continue
         values = raw[block]
