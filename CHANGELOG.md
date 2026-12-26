@@ -9,6 +9,21 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-26
+
+First **TabletopCV** release (`ryangswe/tabletopcv`, PyPI `tabletopcv`, npm `@tabletopcv/core`,
+<https://tabletop.cv>): upgrades `fetch-weights` / `try` / `next` defaults from the legacy `v0.1.0`
+Riftbound bundle to the universal zero-shot `v0.20.0` weights (`universal_dinov2_s_spatial.onnx` +
+4-corner quad YOLOX), adds three CI-typechecked `@tabletopcv/core` starter recipes under
+`examples/`, and lands remote spatial settings SHA-256 pinning plus consecutive post-`preparing`
+refusal tracking.
+
+**Changes that may need action:** The PyPI distribution is now `tabletopcv` (installing both
+`tabletopcv` and `cardvision` commands; `import cardvision` stays unchanged), and the standalone
+npm package is now `@tabletopcv/core` (replacing `@cardvision/core`). `fetch-weights` now downloads
+the universal `v0.20.0` weights by default (~33.4 MB, 4 files); pass `--release v0.1.0` to fetch
+the legacy Riftbound bundle.
+
 ### Added
 
 - **Three copy-pasteable `@tabletopcv/core` starter recipes (`examples/`):**
@@ -2547,7 +2562,8 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/tabletopcv/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/ryangswe/tabletopcv/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/ryangswe/tabletopcv/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.0...v0.18.1
