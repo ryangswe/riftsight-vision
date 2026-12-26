@@ -65,7 +65,72 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** Parse a spatial settings JSON object into a validated `SpatialConfig`. */
+const TOP_KEYS: readonly string[] = ["schemaVersion", "kind", "index"];
+const KINDS: readonly unknown[] = ["spatial-stage", "spatial-settings"];
+type ValueType = "number" | "whole" | "string" | "boolean" | "strings";
+/** Where each setting lives in the document, and its type. */
+const BLOCKS: Readonly<Record<string, Readonly<Record<string, ValueType>>>> = {
+  index: { path: "string", sha256: "string", bytes: "whole" },
+  candidates: { embeddingTopK: "whole", maskedEmbeddingTopK: "whole" },
+  match: { topKCells: "whole", topKFraction: "number", neighborhoodRadius: "whole" },
+  fusion: {
+    minEvidence: "number", fullEvidence: "number", minRawScore: "number", weight: "number", penalty: "number",
+    baseline: "string", reorder: "boolean",
+  },
+  gate: { belowAccept: "boolean", sources: "strings" },
+};
+
+function valueProblem(value: unknown, type: ValueType): string | null {
+  switch (type) {
+    case "boolean":
+      return typeof value === "boolean" ? null : "must be true or false";
+    case "string":
+      return typeof value === "string" ? null : "must be a string";
+    case "strings":
+      return value === null || (Array.isArray(value) && value.every((v) => typeof v === "string"))
+        ? null
+        : "must be null or a list of strings";
+    default:
+      if (typeof value !== "number" || !Number.isFinite(value)) return "must be a number";
+      return type === "whole" && !Number.isInteger(value) ? "must be a whole number" : null;
+  }
+}
+
+/**
+ * What `parseSpatialConfig` would ignore or misread in a settings document. An unknown key or a
+ * setting under the wrong parent gets the default instead. `loadSpatial` warns about these and
+ * carries on, so a release that is already live keeps its spatial stage; `cardvision cdn` refuses
+ * to publish them (`spatial_config_problems` in `cardvision/spatial/stage.py`).
+ */
+export function spatialConfigProblems(raw: unknown): string[] {
+  if (!isObj(raw)) return ["the settings must be a JSON object"];
+  const problems: string[] = [];
+  const unknownIn = (obj: Record<string, unknown>, known: readonly string[]): string =>
+    Object.keys(obj).filter((k) => !known.includes(k)).sort().join(", ");
+  const blocks = Object.keys(BLOCKS).filter((block) => !TOP_KEYS.includes(block));
+  const top = unknownIn(raw, [...TOP_KEYS, ...blocks]);
+  if (top) problems.push(`unknown key(s) ${top} (settings go in ${blocks.join(", ")})`);
+  if ("schemaVersion" in raw && raw.schemaVersion !== 1) problems.push("schemaVersion must be 1");
+  if ("kind" in raw && !KINDS.includes(raw.kind)) problems.push(`kind must be ${KINDS.join(" or ")}`);
+  for (const [block, types] of Object.entries(BLOCKS)) {
+    if (!(block in raw)) continue;
+    const values = raw[block];
+    if (!isObj(values)) {
+      problems.push(`${block} must be an object`);
+      continue;
+    }
+    const extra = unknownIn(values, Object.keys(types));
+    if (extra) problems.push(`${block} has unknown key(s) ${extra} (expected ${Object.keys(types).join(", ")})`);
+    for (const [key, type] of Object.entries(types)) {
+      const problem = key in values ? valueProblem(values[key], type) : null;
+      if (problem) problems.push(`${block}.${key} ${problem}`);
+    }
+  }
+  return problems;
+}
+
+/** Parse a spatial settings JSON object into a validated `SpatialConfig`. Unknown keys are ignored
+ *  here; `spatialConfigProblems` lists them. */
 export function parseSpatialConfig(raw: unknown): SpatialConfig {
   if (!isObj(raw)) throw new Error("spatial settings must be a JSON object");
   const cand = isObj(raw.candidates) ? raw.candidates : {};

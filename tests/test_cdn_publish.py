@@ -93,6 +93,24 @@ def test_every_check_comes_before_any_write(config, setup):
                               runtimes={"0.3.0": {"ortWeb": "1.30.0"}})), "another ORT minor"
 
 
+@pytest.mark.parametrize("doc, said", [
+    ({"index": {"path": "spatial.bin"}, "config": {"penalty": 0.05}}, r"not use these settings as written: unknown key\(s\) config"),
+    ({"index": {"path": "spatial.bin"}, "fusion": {"baseline": "mean"}}, "baseline must be 'median' or 'none'"),
+    ([], "must be a JSON object"),
+    # Settings in the right place pass this check and reach the next one.
+    ({"index": {"path": "spatial.bin"}, "fusion": {"penalty": 0.05}}, "spatial index file not found"),
+])
+def test_spatial_settings_that_installs_would_ignore_are_refused(setup, doc, said):
+    p = product({**PANEL_CONFIG, "spatial": True}, setup.tmp)
+    settings = setup.tmp / "spatial.json"
+    settings.write_text(json.dumps(doc))
+    s3 = FakeS3()
+    args = SimpleNamespace(**{**vars(setup.args), "dry_run": False, "set_pointer": True, "spatial": str(settings)})
+    with pytest.raises(Refused, match=said):
+        pr(p, args, s3, setup.refs)
+    assert not s3.puts, "refused before any write"
+
+
 def test_a_new_model_is_noticed_against_the_live_pointer(setup):
     p = product(PANEL_CONFIG, setup.tmp)
     live_doc = json.dumps({"detector": {"sha256": "9" * 64}, "recognizer": {"sha256": "9" * 64}}).encode()

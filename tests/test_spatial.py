@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +28,7 @@ from cardvision.spatial.index import (
     spatial_card_byte_range,
 )
 from cardvision.spatial.model import SPATIAL_OUTPUT, expose_spatial_output, find_spatial_layer
-from cardvision.spatial.stage import SpatialConfig, SpatialStage, load_spatial_config, parse_spatial_config
+from cardvision.spatial.stage import SpatialConfig, SpatialStage, load_spatial_config, parse_spatial_config, spatial_config_problems
 from test_infer_cli import setup  # noqa: F401
 
 
@@ -340,3 +341,48 @@ def test_python_browser_spatial_parity(bits: int, tmp_path: Path):
         assert py_c.card_id == js_c["cardId"]
         assert abs(py_c.evidence - js_c["evidence"]) < 1e-5
         assert abs(py_c.fused - js_c["fused"]) < 1e-5
+
+
+# A document whose settings sit in one "config" block: every one of them is ignored.
+MISPLACED = {"schemaVersion": 1, "kind": "spatial-settings", "index": {"path": "spatial.bin", "sha256": "a" * 64, "bytes": 9},
+             "config": {"penalty": 0.05, "minRawScore": 0.5}}
+
+
+def test_settings_the_parsers_would_ignore_are_listed():
+    assert spatial_config_problems({**SpatialConfig(sources=("a*",)).to_json(), "index": {"path": "spatial.bin"}}) == []
+    assert spatial_config_problems({"schemaVersion": 1, "index": {"path": "x", "sha256": "y", "bytes": 1}}) == []
+    assert spatial_config_problems({"fusion": {"weight": 1, "penalty": 0}}) == [], "a whole number is a number"
+    assert parse_spatial_config(MISPLACED) == SpatialConfig(index_path=Path("spatial.bin"), index_sha256="a" * 64)
+    assert spatial_config_problems(MISPLACED) == ["unknown key(s) config (settings go in candidates, match, fusion, gate)"]
+    for raw, said in (
+        ([], "must be a JSON object"),
+        ({"index": "spatial.bin"}, "index must be an object"),
+        ({"index": {"file": "x"}}, "index has unknown key(s) file"),
+        ({"index": {"path": "x", "sha256": 1}}, "index.sha256 must be a string"),
+        ({"index": {"path": "x", "bytes": "9"}}, "index.bytes must be a number"),
+        ({"schemaVersion": 2}, "schemaVersion must be 1"),
+        ({"kind": "geometric-stage"}, "kind must be spatial-stage or spatial-settings"),
+        ({"fusion": None}, "fusion must be an object"),
+        ({"match": {"topKCells": 10**400}}, "match.topKCells must be a number"),
+        ({"fusion": {"penalti": 0.1}}, "fusion has unknown key(s) penalti"),
+        ({"match": {"penalty": 0.1}}, "match has unknown key(s) penalty"),
+        ({"fusion": {"penalty": "0.05"}}, "fusion.penalty must be a number"),
+        ({"fusion": {"penalty": float("nan")}}, "fusion.penalty must be a number"),
+        ({"match": {"topKCells": 1.5}}, "match.topKCells must be a whole number"),
+        ({"fusion": {"reorder": 1}}, "fusion.reorder must be true or false"),
+        ({"fusion": {"baseline": 1}}, "fusion.baseline must be a string"),
+        ({"gate": {"sources": "digital"}}, "gate.sources must be null or a list of strings"),
+    ):
+        problems = spatial_config_problems(raw)
+        assert len(problems) == 1 and said in problems[0], (raw, problems)
+
+
+def test_loading_misplaced_settings_warns_and_carries_on(tmp_path: Path):
+    path = tmp_path / "spatial.json"
+    path.write_text(json.dumps(MISPLACED), encoding="utf-8")
+    with pytest.warns(UserWarning, match=r"spatial\.json: these settings are not used as written: unknown key\(s\) config"):
+        assert load_spatial_config(path).penalty == 0.0
+    path.write_text(json.dumps({**SpatialConfig(penalty=0.05).to_json(), "index": {"path": "spatial.bin"}}), encoding="utf-8")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert load_spatial_config(path).penalty == 0.05

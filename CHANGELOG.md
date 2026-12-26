@@ -18,6 +18,15 @@ break the public surface; this file names each break and how to migrate.
 - **Hosted `/inspect/` presets & local spatial auto-attach (`browser/demo/inspect.ts`):**
   - Automatically attaches local `spatial.json` + `spatial.bin` when opening a `tabletopcv try` release folder in the inspector, adds a clear WebAssembly CPU fallback status note when WebGPU is unavailable, and supports opt-in hosted quick-load presets via `<meta name="tabletopcv-inspect-presets">`.
 
+### Fixed
+
+- **Spatial settings in the wrong place are no longer ignored in silence:** a `spatial.json` with an
+  unknown key, or with its settings outside `candidates`, `match`, `fusion` and `gate`, ran on the
+  defaults and said nothing. `cardvision cdn publish-release --spatial` now
+  refuses such a file and names the key. Loading one, in Python or with `loadSpatial` in the
+  browser, still works as before but warns, so releases that are already live keep their spatial
+  stage. New: `cardvision.spatial.spatial_config_problems` for publishers with their own tool.
+
 ## [0.21.0] - 2026-12-26
 
 First **TabletopCV** release (`ryangswe/tabletopcv`, PyPI `tabletopcv`, npm `@tabletopcv/core`,
