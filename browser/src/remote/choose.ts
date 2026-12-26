@@ -8,12 +8,14 @@ import type { WorkerRequest } from "../messages.js";
 import type { CardTable } from "./card-table.js";
 import {
   addSkip,
+  clearFailure,
   clearStaleSkip,
   decide,
   parsePointer,
   parsePointers,
   rankPointers,
   readSkips,
+  recordPostPreparingFailure,
   SKIP_KEY,
   type SkipEntry,
   type SkipStorage,
@@ -200,6 +202,20 @@ export async function chooseRelease(deps: ChooseDeps, hooks: { onDownloading(): 
 /** Record a release not to try again for 24 h (docs/remote-releases.md, "The skip-list"). */
 export async function recordSkip(storage: SkipStorage, pointer: ReleasePointer, reason: string): Promise<void> {
   await addSkip(storage, { id: pointer.id, sha256: pointer.sha256, reason, at: Date.now() });
+}
+
+/** Record one post-preparing runtime refusal and skip-list the pointer once consecutive refusals hit the threshold. */
+export async function recordRuntimeFailure(
+  storage: SkipStorage,
+  pointer: ReleasePointer,
+  reason: string,
+): Promise<{ count: number; skipped: boolean }> {
+  return recordPostPreparingFailure(storage, pointer, reason, Date.now());
+}
+
+/** Clear consecutive post-preparing refusal history after a remote release loads cleanly. */
+export async function clearRuntimeFailure(storage: SkipStorage, pointer: Pick<ReleasePointer, "id" | "sha256">): Promise<void> {
+  await clearFailure(storage, pointer, Date.now());
 }
 
 /** The log line of one decision (docs/remote-releases.md, "Logging"): no page, channel, video, frame or card. */

@@ -15,7 +15,7 @@ import type { FrameEnvelope, WorkerReply, WorkerRequest } from "../messages.js";
 import type { AmbientMode, FrameAnalysis } from "../pipeline.js";
 import type { AmbientCard, PushBox, PushHoverCard, PushWorkerReq, PushWorkerRes } from "../push-hover.js";
 import type { LoadRequest, ReleaseDecision, RemoteReleaseChoice } from "../remote/choose.js";
-import { refusalRecorded } from "../remote/pointer.js";
+import { isTrackableRefusal, refusalRecorded } from "../remote/pointer.js";
 import { neighborBoxes } from "../session-core.js";
 import { plainLoad, type ReleaseInEffect, type WorkerLike } from "../worker-session.js";
 import type { ProductConfig } from "./config.js";
@@ -36,7 +36,7 @@ export interface PushHostComputeEnv {
   createWorker(): WorkerLike;
   /** Called once, after an allowed parent origin authenticates via the nonce handshake. */
   loadRequest: () => LoadRequest | Promise<LoadRequest>;
-  release?: Pick<ComputeFrameEnv, "chooseRelease" | "recordSkip" | "onDecision" | "onGeometricStatus" | "onSpatialStatus">;
+  release?: Pick<ComputeFrameEnv, "chooseRelease" | "recordSkip" | "recordFailure" | "onRemoteReady" | "onDecision" | "onGeometricStatus" | "onSpatialStatus">;
   /** Read-only observers (`onShown` fires synchronously before posting each answer). */
   observe?: Pick<ComputeFrameEnv, "onShown" | "onAnalysis">;
   /** Replaceable for tests; `hoverAt` by default. */
@@ -320,6 +320,7 @@ export function startPushHostCompute(env: PushHostComputeEnv): PushHostCompute {
             release.id = t.pointer.id;
             release.reason = "ok";
             release.table = t.facts;
+            env.release?.onRemoteReady?.(t.pointer);
             decision({ source: "remote", reason: "ok", pointer: t.pointer.id, reused: t.reused, downloaded: t.downloaded, ms: t.ms });
           } else if (reply.ok) {
             env.release?.recordSkip?.(t.pointer, "id-mismatch");
@@ -329,6 +330,8 @@ export function startPushHostCompute(env: PushHostComputeEnv): PushHostCompute {
             const why = reply.error ?? "no reason given";
             if (refusalRecorded(why, sawPreparing, { requiresWebGpu: t.pointer.requiresWebGpu === true })) {
               env.release?.recordSkip?.(t.pointer, `runtime:${why.slice(0, 120)}`);
+            } else if (sawPreparing && isTrackableRefusal(why)) {
+              env.release?.recordFailure?.(t.pointer, why);
             }
             fallBackToBundled(`runtime:${why}`);
             return;

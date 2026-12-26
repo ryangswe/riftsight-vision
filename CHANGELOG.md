@@ -9,6 +9,12 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Added
+
+- **Persistent consecutive post-`preparing` refusal tracking (`browser/src/remote/`, `worker-session`, `host/compute`, `host/push-compute`):**
+  - Added `FAILURE_KEY`, `readFailures`, `recordPostPreparingFailure`, `clearFailure` (and `choose.ts` wrappers `recordRuntimeFailure`, `clearRuntimeFailure`) to persist bounded, 24 h-expiring consecutive post-`preparing` refusal counters per `(id, sha256)` pointer and automatically promote repeat failures into `SKIP_KEY` (`>= 2` for `requiresWebGpu: true`, `>= 3` otherwise, ignoring `unexpected:` and frame-level errors).
+  - Added optional `recordFailure` and `onRemoteReady` hooks on `WorkerSessionEnv`, `ComputeFrameEnv`, `HostComputeEnv["release"]`, and `PushHostComputeEnv["release"]` so extensions can persist consecutive non-deterministic post-`preparing` refusals and clear counters once a remote release loads cleanly.
+
 ### Fixed
 
 - **Remote spatial settings SHA-256 pinning & WebGPU fallback routing (`browser/src/`):**

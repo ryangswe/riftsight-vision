@@ -164,7 +164,7 @@ stateDiagram-v2
 | Remake after an idle unload | `browser/src/capture-control.ts#makeFrame`, `browser/src/capture-control.ts#removeFrame` | S-A4, S-A6 |
 | Handshake | `browser/src/capture-control.ts#hello`, `browser/src/capture-control.ts#onReady` | S-A6, S-B13 |
 | Idle and its wake | `browser/src/compute-frame.ts#checkIdle`, `browser/src/compute-frame.ts#resume`, `browser/src/session-core.ts#SessionCore.workerStopped` | S-A4, S-A5 |
-| Restart once, then off | `browser/src/worker-session.ts#restartOnBundled`, `browser/src/worker-session.ts#onWorkerError`, `browser/src/worker-session.ts#onReply`, `browser/src/worker-session.ts#turnOff` | S-A9 |
+| Restart once, then off (with optional `recordFailure` / `onRemoteReady` hooks on remote status) | `browser/src/worker-session.ts#restartOnBundled`, `browser/src/worker-session.ts#onWorkerError`, `browser/src/worker-session.ts#onReply`, `browser/src/worker-session.ts#turnOff` | S-A9 |
 | Geometric or spatial stage on the earliest pointer (forwards `spatialSettingsSha256` & `spatialIndexSha256` pins) | `browser/src/worker-session.ts#sendStage`, `browser/src/worker-session.ts#splitStage`, `browser/src/worker-session.ts#splitSpatial`, `browser/src/worker-host.ts#laterStage`, `browser/src/worker-host.ts#laterSpatial` | S-A3 |
 
 ### 1d. The shared hover host

@@ -3,7 +3,27 @@
 // skip-list (rule 2.1), and what a worker refusal means for it (rule 10).
 import { describe, expect, it } from "vitest";
 
-import { clearStaleSkip, compareVersions, decide, parsePointer, parsePointers, rankPointers, readSkip, refusalRecorded, selectPointerRaw, SKIP_KEY, SKIP_TTL_MS, type SkipStorage, writeSkip } from "../src/remote/pointer.js";
+import {
+  clearFailure,
+  clearStaleSkip,
+  compareVersions,
+  decide,
+  FAILURE_KEY,
+  parsePointer,
+  parsePointers,
+  rankPointers,
+  readFailures,
+  readSkip,
+  readSkips,
+  recordPostPreparingFailure,
+  refusalRecorded,
+  type ReleasePointer,
+  selectPointerRaw,
+  SKIP_KEY,
+  SKIP_TTL_MS,
+  type SkipStorage,
+  writeSkip,
+} from "../src/remote/pointer.js";
 
 const ID = "0123456789abcdef";
 const SHA = "a".repeat(64);
@@ -196,5 +216,81 @@ describe("the skip-list (rule 2.1)", () => {
     expect(refusalRecorded("unexpected: TypeError: x", false)).toBe(false);
     expect(refusalRecorded("the worker did not start (boom)", false)).toBe(false);
     expect(refusalRecorded("unexpected error while loading (x)", false)).toBe(false);
+  });
+
+  it("tracks consecutive post-preparing failures in storage, promotes at threshold, clears on ready, and ignores frame/unexpected errors", async () => {
+    const gpuPtr: ReleasePointer = {
+      id: ID,
+      path: `vision/releases/${ID}/release.json`,
+      sha256: SHA,
+      minimumExtensionVersion: "1.6.0",
+      maximumExtensionVersion: null,
+      requiresWebGpu: true,
+    };
+    const wasmPtr: ReleasePointer = {
+      id: "1111222233334444",
+      path: "vision/releases/1111222233334444/release.json",
+      sha256: "b".repeat(64),
+      minimumExtensionVersion: "1.4.2",
+      maximumExtensionVersion: null,
+    };
+    const s = memory();
+
+    // unexpected: and frame-level errors do not increment or skip.
+    expect(await recordPostPreparingFailure(s, gpuPtr, "unexpected: boom", 1_000)).toEqual({ count: 0, skipped: false });
+    expect(await recordPostPreparingFailure(s, gpuPtr, "the worker did not start (oom)", 1_000)).toEqual({ count: 0, skipped: false });
+    expect(await recordPostPreparingFailure(s, gpuPtr, "unexpected error while loading (x)", 1_000)).toEqual({ count: 0, skipped: false });
+    expect(await readFailures(s, 1_000)).toEqual([]);
+
+    // WebGPU pointer skips on 2nd consecutive post-preparing refusal without disturbing a sibling tier's counter.
+    expect(await recordPostPreparingFailure(s, wasmPtr, "detector: generic init error", 900)).toEqual({ count: 1, skipped: false });
+    expect(await recordPostPreparingFailure(s, gpuPtr, "detector: the model did not initialize", 1_000)).toEqual({ count: 1, skipped: false });
+    expect(await readFailures(s, 1_500)).toEqual([
+      { id: wasmPtr.id, sha256: wasmPtr.sha256, count: 1, at: 900 },
+      { id: gpuPtr.id, sha256: gpuPtr.sha256, count: 1, at: 1_000 },
+    ]);
+    expect(await readSkips(s, 1_500)).toEqual([]);
+
+    expect(await recordPostPreparingFailure(s, gpuPtr, "detector: the model did not initialize", 2_000)).toEqual({ count: 2, skipped: true });
+    expect(await readFailures(s, 2_000)).toEqual([{ id: wasmPtr.id, sha256: wasmPtr.sha256, count: 1, at: 900 }]);
+    expect(await readSkips(s, 2_000)).toEqual([{ id: gpuPtr.id, sha256: gpuPtr.sha256, reason: "runtime:detector: the model did not initialize", at: 2_000 }]);
+
+    // Non-WebGPU pointer needs 3 consecutive failures, and clearFailure resets the streak on clean load.
+    expect(await recordPostPreparingFailure(s, wasmPtr, "detector: generic init error", 4_000)).toEqual({ count: 2, skipped: false });
+    await clearFailure(s, wasmPtr, 4_500);
+    expect(await readFailures(s, 4_500)).toEqual([]);
+
+    expect(await recordPostPreparingFailure(s, wasmPtr, "detector: generic init error", 5_000)).toEqual({ count: 1, skipped: false });
+    expect(await recordPostPreparingFailure(s, wasmPtr, "detector: generic init error", 6_000)).toEqual({ count: 2, skipped: false });
+    expect(await recordPostPreparingFailure(s, wasmPtr, "detector: generic init error", 7_000)).toEqual({ count: 3, skipped: true });
+    expect(await readSkips(s, 7_000)).toHaveLength(2);
+
+    // Bounded to MAX_SKIP_ENTRIES (4) oldest-evicted when distinct pointers fail.
+    const capped = memory();
+    for (let i = 0; i < 5; i += 1) {
+      await recordPostPreparingFailure(
+        capped,
+        { ...wasmPtr, id: `${String(i).repeat(16)}` },
+        "detector: generic init error",
+        10_000 + i,
+      );
+    }
+    expect((await readFailures(capped, 10_100)).map((e) => e.id)).toEqual([
+      "1".repeat(16),
+      "2".repeat(16),
+      "3".repeat(16),
+      "4".repeat(16),
+    ]);
+
+    // Malformed, future, and TTL-expired failure entries are pruned on read.
+    const dirty = memory({
+      [FAILURE_KEY]: [
+        { id: "bad", sha256: SHA, count: 0, at: 100 },
+        { id: "old", sha256: SHA, count: 1, at: 0 },
+        { id: "fut", sha256: SHA, count: 1, at: SKIP_TTL_MS + 5_000 },
+        { id: wasmPtr.id, sha256: wasmPtr.sha256, count: 1, at: SKIP_TTL_MS - 1_000 },
+      ],
+    });
+    expect(await readFailures(dirty, SKIP_TTL_MS)).toEqual([{ id: wasmPtr.id, sha256: wasmPtr.sha256, count: 1, at: SKIP_TTL_MS - 1_000 }]);
   });
 });
