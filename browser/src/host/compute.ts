@@ -26,7 +26,7 @@ export interface HostComputeEnv {
   createWorker(): WorkerLike;
   /** Called once, after the origin check passes; never for a page that gives null. */
   loadRequest: () => LoadRequest | Promise<LoadRequest>;
-  release?: Pick<ComputeFrameEnv, "chooseRelease" | "recordSkip" | "onDecision" | "onGeometricStatus" | "onSpatialStatus">;
+  release?: Pick<ComputeFrameEnv, "chooseRelease" | "recordSkip" | "recordFailure" | "onRemoteReady" | "onDecision" | "onGeometricStatus" | "onSpatialStatus">;
   /** Read-only observers. `onShown` is called synchronously, before each shown card is posted, and
    *  receives the card that will be posted: it must not modify it. */
   observe?: Pick<ComputeFrameEnv, "onShown" | "onAnalysis">;
@@ -80,6 +80,8 @@ export async function startHostCompute(env: HostComputeEnv): Promise<HostCompute
     ...defined({
       chooseRelease: env.release?.chooseRelease,
       recordSkip: env.release?.recordSkip,
+      recordFailure: env.release?.recordFailure,
+      onRemoteReady: env.release?.onRemoteReady,
       onDecision: env.release?.onDecision,
       onGeometricStatus: env.release?.onGeometricStatus,
       onSpatialStatus: env.release?.onSpatialStatus,

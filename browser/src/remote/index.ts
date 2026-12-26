@@ -7,7 +7,17 @@
 // globals are used here. Skip-list times come from Date.now().
 
 export { buildCardTable, type CardTable } from "./card-table.js";
-export { chooseRelease, type ChooseDeps, decisionLine, type LoadRequest, recordSkip, type ReleaseDecision, type RemoteReleaseChoice } from "./choose.js";
+export {
+  chooseRelease,
+  type ChooseDeps,
+  clearRuntimeFailure,
+  decisionLine,
+  type LoadRequest,
+  recordRuntimeFailure,
+  recordSkip,
+  type ReleaseDecision,
+  type RemoteReleaseChoice,
+} from "./choose.js";
 export {
   checkRemoteGeometric,
   chosenBeforeFetch,
@@ -37,18 +47,23 @@ export {
 } from "./spatial.js";
 export {
   addSkip,
+  clearFailure,
   clearStaleSkip,
   compareVersions,
   decide,
   type Decision,
   type DecideInput,
+  FAILURE_KEY,
+  type FailureEntry,
   parsePointer,
   parsePointers,
   type PointerField,
   type RankedPointer,
   rankPointers,
+  readFailures,
   readSkip,
   readSkips,
+  recordPostPreparingFailure,
   refusalRecorded,
   type RefusalRecordedOptions,
   type ReleasePointer,

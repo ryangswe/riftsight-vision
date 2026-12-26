@@ -42,7 +42,7 @@ import type { GeometricStatus, SpatialStatus, WorkerReply, WorkerRequest } from 
 import type { AmbientMode, FrameAnalysis } from "./pipeline.js";
 import type { CardTable } from "./remote/card-table.js";
 import type { LoadRequest, ReleaseDecision, RemoteReleaseChoice } from "./remote/choose.js";
-import { refusalRecorded, type ReleasePointer } from "./remote/pointer.js";
+import { isTrackableRefusal, refusalRecorded, type ReleasePointer } from "./remote/pointer.js";
 import { SessionCore, type SessionCoreDeps, type Shown, type ShownHold } from "./session-core.js";
 import type { SessionStatus } from "./session.js";
 
@@ -177,6 +177,10 @@ export interface WorkerSessionEnv {
   onDownloading?(): void;
   /** A remote release failed in a way that will fail again: do not try it for a while. */
   recordSkip?(pointer: ReleasePointer, reason: string): void;
+  /** A remote release refused after `preparing` with a non-deterministic error: track consecutive failures. */
+  recordFailure?(pointer: ReleasePointer, reason: string): void;
+  /** A remote release confirmed its expected id and became active: clear any prior failure counter. */
+  onRemoteReady?(pointer: ReleasePointer): void;
   /** One decision per release chosen or left, for the log line (`decisionLine`). */
   onDecision?(decision: ReleaseDecision): void;
   /** Replaceable for tests (the core's `hoverAt`). */
@@ -355,6 +359,7 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
       release.id = t.pointer.id;
       release.reason = "ok";
       release.table = t.facts;
+      env.onRemoteReady?.(t.pointer);
       decision({ source: "remote", reason: "ok", pointer: t.pointer.id, reused: t.reused, downloaded: t.downloaded, ms: t.ms });
       return true;
     }
@@ -366,6 +371,8 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
     const why = reply.error ?? "no reason given";
     if (refusalRecorded(why, sawPreparing, { requiresWebGpu: t.pointer.requiresWebGpu === true })) {
       env.recordSkip?.(t.pointer, `runtime:${why.slice(0, 120)}`);
+    } else if (sawPreparing && isTrackableRefusal(why)) {
+      env.recordFailure?.(t.pointer, why);
     }
     fallBack(`runtime:${why}`);
     return false;

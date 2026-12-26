@@ -228,7 +228,17 @@ export interface SkipEntry {
 }
 
 export const SKIP_KEY = "releaseSkip";
+export const FAILURE_KEY = "releaseFailures";
 export const SKIP_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** Persistent counter of consecutive post-preparing runtime refusals for one `(id, sha256)` pointer. */
+export interface FailureEntry {
+  id: string;
+  sha256: string;
+  count: number;
+  /** When the most recent refusal was recorded, ms since the epoch. */
+  at: number;
+}
 
 /** The part of an extension's own local storage used here. */
 export interface SkipStorage {
@@ -362,6 +372,11 @@ export interface RefusalRecordedOptions {
   consecutiveFailures?: number;
 }
 
+/** Whether a worker refusal reason is a runtime/model refusal (not a catch-all or frame error). */
+export function isTrackableRefusal(reason: string): boolean {
+  return !reason.startsWith("unexpected:") && !FRAME_REASONS.some((re) => re.test(reason));
+}
+
 /**
  * Whether a worker refusal (rule 10) goes on the skip-list:
  * - Never for the runtime's catch-all (`unexpected:`) or the frame's own errors.
@@ -374,12 +389,108 @@ export function refusalRecorded(
   sawPreparing: boolean,
   options: RefusalRecordedOptions = {},
 ): boolean {
-  if (reason.startsWith("unexpected:")) return false;
-  if (FRAME_REASONS.some((re) => re.test(reason))) return false;
+  if (!isTrackableRefusal(reason)) return false;
   if (!sawPreparing) return true;
   if (DETERMINISTIC_GPU_REFUSAL.test(reason)) return true;
   const failures = options.consecutiveFailures ?? 0;
   if (options.requiresWebGpu === true && failures >= 2) return true;
   if (failures >= 3) return true;
   return false;
+}
+
+function failureShape(value: unknown): FailureEntry | null {
+  if (!isObject(value)) return null;
+  const { id, sha256, count, at } = value;
+  if (
+    typeof id !== "string" ||
+    typeof sha256 !== "string" ||
+    typeof count !== "number" ||
+    !Number.isInteger(count) ||
+    count < 1 ||
+    typeof at !== "number" ||
+    !Number.isFinite(at)
+  ) {
+    return null;
+  }
+  return { id, sha256, count, at };
+}
+
+/** Read all live post-preparing refusal counters (`FAILURE_KEY`), pruning expired/future/malformed entries. */
+export async function readFailures(storage: SkipStorage, now: number): Promise<FailureEntry[]> {
+  const raw = (await storage.get(FAILURE_KEY))[FAILURE_KEY];
+  if (raw === undefined) return [];
+  const rawList = Array.isArray(raw) ? raw : [raw];
+  const valid: FailureEntry[] = [];
+  const seen = new Set<string>();
+  let dirty = false;
+  for (const item of rawList) {
+    const entry = failureShape(item);
+    if (!entry || now - entry.at >= SKIP_TTL_MS || entry.at > now) {
+      dirty = true;
+      continue;
+    }
+    const key = `${entry.id}:${entry.sha256}`;
+    if (seen.has(key)) {
+      dirty = true;
+      continue;
+    }
+    seen.add(key);
+    valid.push(entry);
+  }
+  if (valid.length === 0) {
+    await storage.remove(FAILURE_KEY);
+    return [];
+  }
+  if (dirty) {
+    await storage.set({ [FAILURE_KEY]: valid.length === 1 ? valid[0]! : valid });
+  }
+  return valid;
+}
+
+/**
+ * Increment the persisted post-preparing refusal counter for `(pointer.id, pointer.sha256)` and
+ * promote the pointer to the skip-list once `refusalRecorded` reaches its threshold (`>= 2` for
+ * `requiresWebGpu: true`, `>= 3` otherwise, or immediately for deterministic GPU/OOM errors).
+ * Ignores `unexpected:` catch-alls and frame-level errors.
+ */
+export async function recordPostPreparingFailure(
+  storage: SkipStorage,
+  pointer: ReleasePointer,
+  reason: string,
+  now = Date.now(),
+): Promise<{ count: number; skipped: boolean }> {
+  if (!isTrackableRefusal(reason)) {
+    return { count: 0, skipped: false };
+  }
+  const existing = await readFailures(storage, now);
+  const prev = existing.find((e) => e.id === pointer.id && e.sha256 === pointer.sha256);
+  const count = (prev?.count ?? 0) + 1;
+  const skipped = refusalRecorded(reason, true, {
+    requiresWebGpu: pointer.requiresWebGpu === true,
+    consecutiveFailures: count,
+  });
+  const rest = existing.filter((e) => !(e.id === pointer.id && e.sha256 === pointer.sha256));
+  if (skipped) {
+    await addSkip(storage, { id: pointer.id, sha256: pointer.sha256, reason: `runtime:${reason.slice(0, 120)}`, at: now }, now);
+    if (rest.length === 0) await storage.remove(FAILURE_KEY);
+    else await storage.set({ [FAILURE_KEY]: rest.length === 1 ? rest[0]! : rest });
+    return { count, skipped: true };
+  }
+  rest.push({ id: pointer.id, sha256: pointer.sha256, count, at: now });
+  while (rest.length > MAX_SKIP_ENTRIES) rest.shift();
+  await storage.set({ [FAILURE_KEY]: rest.length === 1 ? rest[0]! : rest });
+  return { count, skipped: false };
+}
+
+/** Clear any persisted post-preparing refusal counter once `(pointer.id, pointer.sha256)` loads cleanly. */
+export async function clearFailure(
+  storage: SkipStorage,
+  pointer: Pick<ReleasePointer, "id" | "sha256">,
+  now = Date.now(),
+): Promise<void> {
+  const existing = await readFailures(storage, now);
+  const rest = existing.filter((e) => !(e.id === pointer.id && e.sha256 === pointer.sha256));
+  if (rest.length === existing.length) return;
+  if (rest.length === 0) await storage.remove(FAILURE_KEY);
+  else await storage.set({ [FAILURE_KEY]: rest.length === 1 ? rest[0]! : rest });
 }

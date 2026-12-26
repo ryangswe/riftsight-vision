@@ -247,11 +247,49 @@ describe("a remote release", () => {
       ...(remoteChoice() as Extract<RemoteReleaseChoice, { source: "remote" }>),
       pointer: { ...pointer, requiresWebGpu: true },
     };
-    const t = await setup(gpuChoice);
+    const failures: Array<{ id: string; reason: string }> = [];
+    const t = await setup(gpuChoice, { recordFailure: (p, r) => failures.push({ id: p.id, reason: r }) });
     t.out.workers[0]!.reply({ kind: "release-progress", phase: "preparing" });
     t.out.workers[0]!.reply(statusFail("detector: WebGPU shader compilation failed"));
     expect(t.out.skips).toEqual(["runtime:detector: WebGPU shader compilation failed"]);
+    expect(failures).toEqual([]);
     expect(isBundled(t.out.workers[1]!)).toBe(true);
+  });
+
+  it("10: non-deterministic post-preparing refusal triggers recordFailure, and confirmed load triggers onRemoteReady", async () => {
+    const gpuChoice: RemoteReleaseChoice = {
+      ...(remoteChoice() as Extract<RemoteReleaseChoice, { source: "remote" }>),
+      pointer: { ...pointer, requiresWebGpu: true },
+    };
+    const failures: Array<{ id: string; reason: string }> = [];
+    const readyIds: string[] = [];
+    const failRun = await setup(gpuChoice, {
+      recordFailure: (p, r) => failures.push({ id: p.id, reason: r }),
+      onRemoteReady: (p) => readyIds.push(p.id),
+    });
+    failRun.out.workers[0]!.reply({ kind: "release-progress", phase: "preparing" });
+    failRun.out.workers[0]!.reply(statusFail("detector: the model did not initialize on any execution provider"));
+    expect(failRun.out.skips).toEqual([]);
+    expect(failures).toEqual([{ id: ID, reason: "detector: the model did not initialize on any execution provider" }]);
+    expect(readyIds).toEqual([]);
+    expect(isBundled(failRun.out.workers[1]!)).toBe(true);
+
+    const okRun = await setup(gpuChoice, {
+      recordFailure: (p, r) => failures.push({ id: p.id, reason: r }),
+      onRemoteReady: (p) => readyIds.push(p.id),
+    });
+    okRun.out.workers[0]!.reply(statusOk(ID));
+    expect(readyIds).toEqual([ID]);
+
+    // Frame/catch-all errors after preparing do not trigger recordFailure.
+    const unexpectedFailures: Array<{ id: string; reason: string }> = [];
+    const frameErrRun = await setup(gpuChoice, { recordFailure: (p, r) => unexpectedFailures.push({ id: p.id, reason: r }) });
+    frameErrRun.out.workers[0]!.reply({ kind: "release-progress", phase: "preparing" });
+    frameErrRun.out.workers[0]!.fail("crash");
+    const catchAllRun = await setup(gpuChoice, { recordFailure: (p, r) => unexpectedFailures.push({ id: p.id, reason: r }) });
+    catchAllRun.out.workers[0]!.reply({ kind: "release-progress", phase: "preparing" });
+    catchAllRun.out.workers[0]!.reply(statusFail("unexpected: RangeError"));
+    expect(unexpectedFailures).toEqual([]);
   });
 
   it("10: a worker that never started falls back, not recorded", async () => {
