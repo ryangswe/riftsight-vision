@@ -193,9 +193,9 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
 
   it("enforces brand palette tokens, concise jargon-free copy, OG metadata, accessible tabs/copy-buttons, and zero inline styles/scripts", () => {
     const html = readFileSync(join(publicDir, "index.html"), "utf-8");
-    const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1]?.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim() ?? "";
-    expect(h1).toBe("Open card vision for any TCG.");
-    expect(h1.split(/\s+/).length).toBeLessThanOrEqual(8);
+    expect(html).toContain(
+      '<h1 id="hero-title">Open card vision for <span class="lockon">any TCG.<b aria-hidden="true"><i></i><i></i><i></i><i></i></b></span></h1>',
+    );
 
     // Zero inline style/script attributes (keeps strict CSP clean) and no spaced percent signs.
     expect(html).not.toMatch(/\sstyle="/i);
