@@ -18,12 +18,13 @@ function rootBlock(css: string, nth: number): string[] {
 
 /** The shared theme: these names with these values, in this order, and nothing else. */
 const THEME = [
-  "--bg: #0b0f16", "--bg-deep: #070a10", "--panel: #131022", "--raised: #1a1630", "--border: #241d3a", "--border-strong: #4c1d95",
-  "--ink: #e6e6e6", "--ink-strong: #ffffff", "--muted: #8b8b98", "--off: #565664", "--accent: #a78bfa", "--accent-soft: #c4b5fd",
-  "--accent-strong: #7c3aed", "--accent-deep: #4c1d95", "--on-accent: #ffffff", "--success: #22c55e", "--warning: #fbbf24", "--error: #f87171",
-  "--gradient-primary: linear-gradient(135deg, #7c3aed, #4c1d95)",
-  '--font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-  '--font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
+  "--bg: #0e0d14", "--bg-deep: #09080e", "--panel: #171521", "--raised: #201d2e",
+  "--border: rgba(247, 244, 250, 0.14)", "--border-strong: rgba(196, 181, 253, 0.36)",
+  "--ink: #f7f4fa", "--ink-strong: #ffffff", "--muted: #a4a0b3", "--off: #686276", "--accent: #c4b5fd", "--accent-soft: #ddd6fe",
+  "--accent-strong: #c4b5fd", "--accent-deep: #5b21b6", "--on-accent: #14121b", "--success: #c4b5fd", "--warning: #5ce1e6", "--error: #ff6b9d",
+  "--gradient-primary: #c4b5fd",
+  '--font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+  '--font-mono: "Martian Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
   "--space-1: 4px", "--space-2: 8px", "--space-3: 12px", "--space-4: 16px", "--space-5: 24px", "--space-6: 32px", "--space-7: 48px",
   "--radius-xs: 4px", "--radius-sm: 6px", "--radius-md: 8px", "--radius-lg: 10px", "--radius-xl: 14px", "--radius-pill: 999px",
 ];

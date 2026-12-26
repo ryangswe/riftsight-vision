@@ -587,14 +587,25 @@ function renderMetrics(): void {
 function colorForBox(item: InspectedBox): { stroke: string; fill: string; dash: number[] } {
   if (item.sourceKind === "dropped") {
     return item.reason === "excluded_rect"
-      ? { stroke: "#f472b6", fill: "rgba(244,114,182,0.12)", dash: [6, 4] }
-      : { stroke: "#8b8b98", fill: "rgba(139,139,152,0.10)", dash: [3, 3] };
+      ? { stroke: "#FF6B9D", fill: "rgba(255,107,157,0.10)", dash: [6, 4] }
+      : { stroke: "#A4A0B3", fill: "rgba(164,160,179,0.08)", dash: [3, 3] };
   }
-  if (item.reason === "accepted") return { stroke: "#22c55e", fill: "rgba(34,197,94,0.12)", dash: [] };
-  if (item.className === "hand" || item.cls === 2) return { stroke: "#22d3ee", fill: "rgba(34,211,238,0.12)", dash: [5, 3] };
-  if (item.reason === "card_back" || item.reason === "non_face") return { stroke: "#64748b", fill: "rgba(100,116,139,0.10)", dash: [4, 4] };
-  if (item.reason === "below_delta" || item.reason === "nms_suppressed") return { stroke: "#fbbf24", fill: "rgba(251,191,36,0.12)", dash: [] };
-  return { stroke: "#f87171", fill: "rgba(248,113,113,0.12)", dash: [] };
+  if (item.className === "hand" || item.cls === 2) {
+    return { stroke: "#FF6B9D", fill: "rgba(255,107,157,0.14)", dash: [9, 6] };
+  }
+  if (item.reason === "accepted") {
+    if (item.rotationDeg !== null && Math.abs(item.rotationDeg) >= 20) {
+      return { stroke: "#5CE1E6", fill: "rgba(92,225,230,0.10)", dash: [] };
+    }
+    return { stroke: "#C4B5FD", fill: "rgba(196,181,253,0.10)", dash: [] };
+  }
+  if (item.reason === "card_back" || item.reason === "non_face") {
+    return { stroke: "#686276", fill: "rgba(104,98,118,0.10)", dash: [4, 4] };
+  }
+  if (item.reason === "below_delta" || item.reason === "nms_suppressed") {
+    return { stroke: "#5CE1E6", fill: "rgba(92,225,230,0.10)", dash: [4, 3] };
+  }
+  return { stroke: "#FF6B9D", fill: "rgba(255,107,157,0.10)", dash: [] };
 }
 
 function renderOverlay(): void {
@@ -626,8 +637,8 @@ function renderOverlay(): void {
   // Draw normalized excludeRects first so cards stay legible above them.
   if (showExcludesToggle.checked && lastExcludeRects.length > 0) {
     ctx.save();
-    ctx.strokeStyle = "#f472b6";
-    ctx.fillStyle = "rgba(244, 114, 182, 0.14)";
+    ctx.strokeStyle = "#FF6B9D";
+    ctx.fillStyle = "rgba(255, 107, 157, 0.12)";
     ctx.lineWidth = 1.5 * uiScale;
     ctx.setLineDash([8 * uiScale, 5 * uiScale]);
     for (const r of lastExcludeRects) {
@@ -653,6 +664,7 @@ function renderOverlay(): void {
     order.push(selectedIndex);
   }
 
+  const CASING = "rgba(8, 7, 12, 0.78)";
   for (const i of order) {
     const item = lastInspection.boxes[i]!;
     const isSelected = i === selectedIndex;
@@ -666,42 +678,121 @@ function renderOverlay(): void {
     const y = content.y + by * sy;
     const rw = bw * sx;
     const rh = bh * sy;
+    const sigWidth = (isHovered ? 2.4 : 2.0) * uiScale;
+    const dash = style.dash.map((v) => v * uiScale);
 
     ctx.save();
-    ctx.strokeStyle = isSelected ? "#c4b5fd" : isHovered ? "#f8fafc" : style.stroke;
-    ctx.fillStyle = isSelected ? "rgba(167, 139, 250, 0.20)" : isHovered ? "rgba(248, 250, 252, 0.12)" : style.fill;
-    ctx.lineWidth = (isSelected ? 3 : isHovered ? 2.5 : 1.75) * uiScale;
-    ctx.setLineDash(style.dash.map((v) => v * uiScale));
+    ctx.lineJoin = "round";
     if (item.quad !== null) {
-      ctx.beginPath();
-      for (let qi = 0; qi < 4; qi++) {
-        const qx = content.x + item.quad[qi]![0] * sx;
-        const qy = content.y + item.quad[qi]![1] * sy;
-        if (qi === 0) ctx.moveTo(qx, qy);
-        else ctx.lineTo(qx, qy);
-      }
-      ctx.closePath();
+      const pts: Array<[number, number]> = [
+        [content.x + item.quad[0]![0] * sx, content.y + item.quad[0]![1] * sy],
+        [content.x + item.quad[1]![0] * sx, content.y + item.quad[1]![1] * sy],
+        [content.x + item.quad[2]![0] * sx, content.y + item.quad[2]![1] * sy],
+        [content.x + item.quad[3]![0] * sx, content.y + item.quad[3]![1] * sy],
+      ];
+      const traceQuad = (): void => {
+        ctx.beginPath();
+        ctx.moveTo(pts[0]![0], pts[0]![1]);
+        ctx.lineTo(pts[1]![0], pts[1]![1]);
+        ctx.lineTo(pts[2]![0], pts[2]![1]);
+        ctx.lineTo(pts[3]![0], pts[3]![1]);
+        ctx.closePath();
+      };
+
+      // 1. State tint + 2.2x dark casing under-stroke so overlays hold contrast on bright art.
+      traceQuad();
+      ctx.fillStyle = style.fill;
       ctx.fill();
-      ctx.stroke();
-      // Subtle corner-0 orientation dot so short-edge orientation is immediately visible.
-      const p0x = content.x + item.quad[0]![0] * sx;
-      const p0y = content.y + item.quad[0]![1] * sy;
       ctx.setLineDash([]);
-      ctx.fillStyle = isSelected ? "#ffffff" : "#facc15";
+      ctx.strokeStyle = CASING;
+      ctx.lineWidth = sigWidth * 2.2;
+      ctx.stroke();
+
+      // 2. Semantic signal stroke (selection NEVER recolors the tracking state).
+      traceQuad();
+      ctx.strokeStyle = style.stroke;
+      ctx.lineWidth = sigWidth;
+      ctx.setLineDash(dash);
+      ctx.stroke();
+
+      // 3. 2.2x heavy card-top edge (corner 0 -> corner 1) for orientation legibility.
+      ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.arc(p0x, p0y, Math.max(2, 2.5 * uiScale), 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(pts[0]![0], pts[0]![1]);
+      ctx.lineTo(pts[1]![0], pts[1]![1]);
+      ctx.strokeStyle = style.stroke;
+      ctx.lineWidth = sigWidth * 2.2;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // 4. Four corner nodes (filled with state hue, ringed in dark stage ink).
+      const nodeR = Math.max(2.4, 3.2 * uiScale);
+      for (const [qx, qy] of pts) {
+        ctx.beginPath();
+        ctx.arc(qx, qy, nodeR, 0, Math.PI * 2);
+        ctx.fillStyle = style.stroke;
+        ctx.fill();
+        ctx.strokeStyle = "#0E0D14";
+        ctx.lineWidth = Math.max(1, 1.4 * uiScale);
+        ctx.stroke();
+      }
+
+      // 5. Outer white ring for selection (3px) or hover (1.5px) — state color remains untouched.
+      if (isSelected || isHovered) {
+        const cx = (pts[0]![0] + pts[1]![0] + pts[2]![0] + pts[3]![0]) / 4;
+        const cy = (pts[0]![1] + pts[1]![1] + pts[2]![1] + pts[3]![1]) / 4;
+        const pad = (isSelected ? 5 : 3.5) * uiScale;
+        ctx.beginPath();
+        for (let qi = 0; qi < 4; qi++) {
+          const dx = pts[qi]![0] - cx;
+          const dy = pts[qi]![1] - cy;
+          const len = Math.hypot(dx, dy) || 1;
+          const ox = pts[qi]![0] + (dx / len) * pad;
+          const oy = pts[qi]![1] + (dy / len) * pad;
+          if (qi === 0) ctx.moveTo(ox, oy);
+          else ctx.lineTo(ox, oy);
+        }
+        ctx.closePath();
+        ctx.strokeStyle = isSelected ? "#FFFFFF" : "rgba(247, 244, 250, 0.72)";
+        ctx.lineWidth = (isSelected ? 3 : 1.5) * uiScale;
+        ctx.stroke();
+      }
     } else {
+      ctx.fillStyle = style.fill;
       ctx.fillRect(x, y, rw, rh);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = CASING;
+      ctx.lineWidth = sigWidth * 2.2;
       ctx.strokeRect(x, y, rw, rh);
+
+      ctx.strokeStyle = style.stroke;
+      ctx.lineWidth = sigWidth;
+      ctx.setLineDash(dash);
+      ctx.strokeRect(x, y, rw, rh);
+
+      // 2.2x top-edge bar.
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + rw, y);
+      ctx.strokeStyle = style.stroke;
+      ctx.lineWidth = sigWidth * 2.2;
+      ctx.stroke();
+
+      if (isSelected || isHovered) {
+        const pad = (isSelected ? 4 : 3) * uiScale;
+        ctx.strokeStyle = isSelected ? "#FFFFFF" : "rgba(247, 244, 250, 0.72)";
+        ctx.lineWidth = (isSelected ? 3 : 1.5) * uiScale;
+        ctx.strokeRect(x - pad, y - pad, rw + pad * 2, rh + pad * 2);
+      }
 
       // Draw rotated outline cue when rotationDeg is available on AABB detectors.
       if (rotatedOutlinesToggle.checked && item.rotationDeg !== null && Math.abs(item.rotationDeg) >= 1) {
         ctx.save();
         ctx.translate(x + rw / 2, y + rh / 2);
         ctx.rotate((item.rotationDeg * Math.PI) / 180);
-        ctx.strokeStyle = "#a78bfa";
-        ctx.lineWidth = 1.5 * uiScale;
+        ctx.strokeStyle = "#5CE1E6";
+        ctx.lineWidth = 1.6 * uiScale;
         ctx.setLineDash([4 * uiScale, 3 * uiScale]);
         ctx.strokeRect(-rw * 0.44, -rh * 0.44, rw * 0.88, rh * 0.88);
         ctx.restore();
@@ -712,16 +803,19 @@ function renderOverlay(): void {
     if (tag !== null) {
       ctx.setLineDash([]);
       const fontSize = Math.max(9, Math.round(11 * uiScale));
-      ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-      const padX = 4 * uiScale;
+      ctx.font = `600 ${fontSize}px "Martian Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+      const padX = 5 * uiScale;
       const maxTagW = isSelected || isHovered ? Math.max(rw, 260 * uiScale) : Math.max(rw, 160 * uiScale);
       const textW = Math.min(ctx.measureText(tag).width + padX * 2, maxTagW);
-      const tagH = Math.round(16 * uiScale);
+      const tagH = Math.round(18 * uiScale);
       const tagX = Math.max(content.x, Math.min(x, content.x + content.width - textW));
-      const tagY = y >= content.y + tagH ? y - tagH : y;
-      ctx.fillStyle = isSelected ? "#4c1d95" : isHovered ? "rgba(15, 23, 42, 0.96)" : "rgba(7, 10, 16, 0.86)";
+      const tagY = y >= content.y + tagH + 3 * uiScale ? y - tagH - 3 * uiScale : y;
+      ctx.fillStyle = "#0E0D14";
       ctx.fillRect(tagX, tagY, textW, tagH);
-      ctx.fillStyle = isSelected ? "#ffffff" : isHovered ? "#f8fafc" : style.stroke;
+      ctx.strokeStyle = isSelected ? "#FFFFFF" : style.stroke;
+      ctx.lineWidth = (isSelected ? 1.5 : 1) * uiScale;
+      ctx.strokeRect(tagX, tagY, textW, tagH);
+      ctx.fillStyle = "#F7F4FA";
       ctx.textBaseline = "middle";
       ctx.fillText(tag, tagX + padX, tagY + tagH / 2, textW - padX * 2);
     }

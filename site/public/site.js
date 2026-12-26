@@ -1,116 +1,441 @@
 // SPDX-License-Identifier: Apache-2.0
 // TabletopCV landing page interactions:
-//  1. Drop-in hero reel activation (when #hero-video has a <source src>) + interactive tabletop card preview.
-//  2. Accessible tabs (selection follows focus, arrow/Home/End fallback where focusgroup is unsupported,
-//     and beforematch sync for hidden="until-found").
-//  3. Copy buttons via Invoker Commands (`command="--copy"`) with click fallback & VoiceOver repeat handling.
+//  1. Interactive tabletop hero stage (both deploy-time real frames from /media/manifest.json
+//     and open-source placeholder fallback, plus optional 0:54 reel toggle).
+//  2. Accessible tabs (selection follows focus, arrow/Home/End fallback where focusgroup is
+//     unsupported, and beforematch sync for hidden="until-found").
+//  3. Copy buttons via Invoker Commands (`command="--copy"`) with click fallback & VoiceOver repeat.
 
-const PREVIEW_CARDS = {
-  c1: {
-    name: "Pikachu ex",
-    id: "SVI-063",
-    game: "Pokémon",
-    state: "Zero-shot lock (0% trained)",
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SAFE_MEDIA_PATH = /^\/media\/[A-Za-z0-9._/-]+$/;
+
+const FALLBACK_GAMES = {
+  riftbound: {
+    label: "Riftbound",
+    cards: {
+      locked: { name: "Jinx, Loose Cannon", id: "OGN-042", state: "locked", meta: "Riftbound · Locked" },
+      held: { name: "Darius, Trifarian", id: "OGN-019", state: "held", meta: "Riftbound · Held under hand" },
+      rotated: { name: "Ahri, Nine-Tailed", id: "OGN-088", state: "rotated", meta: "Riftbound · Rotated ↻ 90°" },
+    },
   },
-  c2: {
-    name: "Roronoa Zoro",
-    id: "OP01-025",
-    game: "One Piece",
-    state: "Hand overlap · held by board memory",
+  onepiece: {
+    label: "One Piece",
+    cards: {
+      locked: { name: "Roronoa Zoro", id: "OP01-025", state: "locked", meta: "One Piece · Locked" },
+      held: { name: "Monkey.D.Luffy", id: "ST01-012", state: "held", meta: "One Piece · Held under hand" },
+      rotated: { name: "Nami", id: "OP01-016", state: "rotated", meta: "One Piece · Rotated ↻ 90°" },
+    },
   },
-  c3: {
-    name: "Dark Magician",
-    id: "LOB-005",
-    game: "Yu-Gi-Oh!",
-    state: "Rotated 90° · rectified lock",
+  yugioh: {
+    label: "Yu-Gi-Oh!",
+    cards: {
+      locked: { name: "Dark Magician", id: "LOB-005", state: "locked", meta: "Yu-Gi-Oh! · Locked" },
+      held: { name: "Blue-Eyes White Dragon", id: "LOB-001", state: "held", meta: "Yu-Gi-Oh! · Held under hand" },
+      rotated: { name: "Ash Blossom & Joyous Spring", id: "MACR-036", state: "rotated", meta: "Yu-Gi-Oh! · Defense ↻ 90°" },
+    },
+  },
+  pokemon: {
+    label: "Pokémon",
+    cards: {
+      locked: { name: "Pikachu ex", id: "SVI-063", state: "locked", meta: "Pokémon · Zero-shot lock (0% trained)" },
+      held: { name: "Charizard ex", id: "OBF-125", state: "held", meta: "Pokémon · Held under hand" },
+      rotated: { name: "Mew ex", id: "MEW-151", state: "rotated", meta: "Pokémon · Rotated ↻ 90°" },
+    },
   },
 };
 
-function initHeroStage() {
-  const stage = document.getElementById("hero-stage");
-  if (!stage) return;
+function safeMediaUrl(rel) {
+  if (typeof rel !== "string") return null;
+  const normalized = rel.startsWith("/media/") ? rel : `/media/${rel.replace(/^\/+/, "")}`;
+  if (!SAFE_MEDIA_PATH.test(normalized) || normalized.includes("..")) return null;
+  return normalized;
+}
 
-  // Optional hero reel drop-in: when #hero-video contains a <source src>, switch smoothly to video.
-  const reelLayer = document.getElementById("hero-reel-layer");
-  const previewCanvas = document.getElementById("preview-canvas");
-  const video = document.getElementById("hero-video");
-  const playBtn = document.getElementById("reel-play");
-  const muteBtn = document.getElementById("reel-mute");
-
-  if (
-    reelLayer &&
-    previewCanvas &&
-    video instanceof HTMLVideoElement &&
-    video.querySelector("source[src]")
-  ) {
-    reelLayer.hidden = false;
-    previewCanvas.hidden = true;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!reduced) {
-      video.play().catch(() => {
-        if (playBtn) playBtn.textContent = "Play";
-      });
-    } else if (playBtn) {
-      playBtn.textContent = "Play";
-      playBtn.setAttribute("aria-label", "Play hero video");
-    }
-
-    playBtn?.addEventListener("click", () => {
-      if (video.paused) {
-        void video.play();
-        playBtn.textContent = "Pause";
-        playBtn.setAttribute("aria-label", "Pause hero video");
-      } else {
-        video.pause();
-        playBtn.textContent = "Play";
-        playBtn.setAttribute("aria-label", "Play hero video");
-      }
-    });
-
-    muteBtn?.addEventListener("click", () => {
-      video.muted = !video.muted;
-      muteBtn.textContent = video.muted ? "Unmute" : "Mute";
-      muteBtn.setAttribute("aria-label", video.muted ? "Unmute hero video" : "Mute hero video");
-    });
-    return;
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    el.setAttribute(key, String(value));
   }
+  return el;
+}
 
-  // Interactive tabletop board preview (mouse hover + click + keyboard focus).
-  const sceneCards = Array.from(stage.querySelectorAll(".scene-card"));
-  const hitButtons = Array.from(stage.querySelectorAll(".hit-card"));
-  const nameEl = document.getElementById("readout-name");
-  const idEl = document.getElementById("readout-id");
-  const gameEl = document.getElementById("readout-game");
-  const stateEl = document.getElementById("readout-state");
+function updatePopout({ name, cardId, state, meta, thumbUrl }) {
+  const popout = document.getElementById("stage-popout");
+  const nameEl = document.getElementById("r-name");
+  const idEl = document.getElementById("r-id");
+  const metaEl = document.getElementById("r-meta");
+  const thumbWrap = document.getElementById("popout-thumb");
+  const fallback = document.getElementById("popout-thumb-fallback");
 
-  function selectCard(cardKey) {
-    const data = PREVIEW_CARDS[cardKey];
-    if (!data) return;
-    for (const group of sceneCards) {
-      group.classList.toggle("is-active", group.getAttribute("data-card") === cardKey);
+  if (popout) popout.dataset.state = state || "locked";
+  if (nameEl) nameEl.textContent = name;
+  if (idEl) idEl.textContent = cardId;
+  if (metaEl) metaEl.textContent = meta;
+
+  if (thumbWrap) {
+    const existing = thumbWrap.querySelector("img.thumb-img");
+    const safeThumb = safeMediaUrl(thumbUrl);
+    if (safeThumb) {
+      const img = existing instanceof HTMLImageElement ? existing : document.createElement("img");
+      img.className = "thumb-img";
+      img.alt = `${name} (${cardId})`;
+      img.src = safeThumb;
+      if (!existing) thumbWrap.prepend(img);
+      if (fallback) fallback.hidden = true;
+    } else {
+      if (existing) existing.remove();
+      if (fallback) fallback.hidden = false;
     }
-    for (const btn of hitButtons) {
-      btn.setAttribute("aria-pressed", btn.getAttribute("data-card") === cardKey ? "true" : "false");
-    }
-    if (nameEl) nameEl.textContent = data.name;
-    if (idEl) idEl.textContent = data.id;
-    if (gameEl) gameEl.textContent = data.game;
-    if (stateEl) stateEl.textContent = data.state;
-  }
-
-  selectCard("c1");
-
-  for (const btn of hitButtons) {
-    const key = btn.getAttribute("data-card");
-    if (!key) continue;
-    btn.addEventListener("pointerenter", () => selectCard(key));
-    btn.addEventListener("focus", () => selectCard(key));
-    btn.addEventListener("click", () => selectCard(key));
   }
 }
 
-function initTabs() {
-  const tablist = document.querySelector('[role="tablist"]');
+function stateClass(state) {
+  if (state === "held") return "hold";
+  if (state === "rotated") return "rot";
+  return "lock";
+}
+
+function tagTextForCard(card) {
+  const idx = `#${card.index}`;
+  if (card.state === "held") return `${idx} HELD · HAND`;
+  if (card.state === "rotated") {
+    const deg = typeof card.angleDeg === "number" && Math.abs(card.angleDeg) >= 1
+      ? `${Math.round(Math.abs(card.angleDeg))}°`
+      : "90°";
+    return `${idx} ROTATED · ↻ ${deg}`;
+  }
+  return `${idx} LOCKED`;
+}
+
+function initFallbackStage() {
+  const switchEl = document.getElementById("game-switch");
+  const hitsEl = document.getElementById("stage-hits");
+  const fallbackGroup = document.getElementById("stage-fallback");
+  if (!switchEl || !hitsEl || !fallbackGroup) return;
+
+  const gameTabs = Array.from(switchEl.querySelectorAll('[role="tab"]'));
+  const hitBtns = Array.from(hitsEl.querySelectorAll(".hit-card"));
+  const cardGroups = Array.from(fallbackGroup.querySelectorAll(".ph-selectable"));
+
+  let currentGame = "pokemon";
+  let currentSlot = "locked";
+
+  function sync() {
+    const game = FALLBACK_GAMES[currentGame] || FALLBACK_GAMES.pokemon;
+    const card = game.cards[currentSlot] || game.cards.locked;
+
+    for (const tab of gameTabs) {
+      tab.setAttribute("aria-selected", String(tab.getAttribute("data-game") === currentGame));
+    }
+    for (const btn of hitBtns) {
+      btn.setAttribute("aria-pressed", String(btn.getAttribute("data-ph-card") === currentSlot));
+    }
+    for (const group of cardGroups) {
+      const active = group.getAttribute("data-ph-card") === currentSlot;
+      group.classList.toggle("is-selected", active);
+      const ring = group.querySelector(".ring");
+      if (ring) {
+        if (active) ring.removeAttribute("hidden");
+        else ring.setAttribute("hidden", "");
+      }
+    }
+
+    updatePopout({
+      name: card.name,
+      cardId: card.id,
+      state: card.state,
+      meta: card.meta,
+      thumbUrl: null,
+    });
+  }
+
+  for (const tab of gameTabs) {
+    tab.addEventListener("click", () => {
+      const next = tab.getAttribute("data-game");
+      if (next && next in FALLBACK_GAMES) {
+        currentGame = next;
+        currentSlot = "locked";
+        sync();
+      }
+    });
+  }
+
+  for (const btn of hitBtns) {
+    const slot = btn.getAttribute("data-ph-card");
+    if (!slot) continue;
+    btn.addEventListener("pointerenter", () => {
+      currentSlot = slot;
+      sync();
+    });
+    btn.addEventListener("focus", () => {
+      currentSlot = slot;
+      sync();
+    });
+    btn.addEventListener("click", () => {
+      currentSlot = slot;
+      sync();
+    });
+  }
+
+  wireArrowNavigation(switchEl, gameTabs, (tab) => tab.click());
+  sync();
+}
+
+function initRealMediaStage(manifest) {
+  const games = Array.isArray(manifest?.games) ? manifest.games : [];
+  if (games.length === 0) {
+    initFallbackStage();
+    return;
+  }
+
+  const switchEl = document.getElementById("game-switch");
+  const frameEl = document.getElementById("stage-frame");
+  const overlaySvg = document.getElementById("stage-overlay");
+  const fallbackGroup = document.getElementById("stage-fallback");
+  const dynamicGroup = document.getElementById("stage-dynamic");
+  const hitsEl = document.getElementById("stage-hits");
+  const slotEl = document.getElementById("stage-slot");
+  const reelToggle = document.getElementById("reel-toggle");
+  const reelLayer = document.getElementById("reel-layer");
+  const reelClose = document.getElementById("reel-close");
+  const videoEl = document.getElementById("hero-video");
+
+  if (!switchEl || !frameEl || !overlaySvg || !dynamicGroup || !hitsEl) {
+    initFallbackStage();
+    return;
+  }
+
+  if (fallbackGroup) fallbackGroup.setAttribute("hidden", "");
+  if (slotEl) slotEl.textContent = "Real tabletop frame · hover or select any card";
+
+  // Wire optional deploy-time Hero Reel toggle.
+  const reelUrl = safeMediaUrl(manifest.reel);
+  const posterUrl = safeMediaUrl(manifest.reelPoster);
+  if (reelUrl && reelToggle && reelLayer && videoEl instanceof HTMLVideoElement) {
+    reelToggle.hidden = false;
+    if (posterUrl) videoEl.poster = posterUrl;
+    reelToggle.addEventListener("click", () => {
+      if (!videoEl.getAttribute("src")) {
+        videoEl.setAttribute("src", reelUrl);
+      }
+      reelLayer.hidden = false;
+      void videoEl.play().catch(() => {});
+      reelClose?.focus();
+    });
+    reelClose?.addEventListener("click", () => {
+      videoEl.pause();
+      reelLayer.hidden = true;
+      reelToggle.focus();
+    });
+  }
+
+  // Build game switcher tabs from manifest.
+  switchEl.replaceChildren();
+  const gameTabs = games.map((game) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("data-game", String(game.id));
+    btn.textContent = String(game.label);
+    switchEl.append(btn);
+    return btn;
+  });
+
+  // Ensure a real <img> sits beneath the SVG overlay.
+  let stillImg = frameEl.querySelector("img.stage-still");
+  if (!(stillImg instanceof HTMLImageElement)) {
+    stillImg = document.createElement("img");
+    stillImg.className = "stage-still";
+    stillImg.id = "stage-still";
+    stillImg.decoding = "async";
+    stillImg.setAttribute("fetchpriority", "high");
+    frameEl.insertBefore(stillImg, overlaySvg);
+  }
+
+  let activeGameIdx = Math.max(0, games.findIndex((g) => g.id === manifest.defaultGame));
+  let activeCardIdx = 0;
+
+  function renderGame(gameIdx) {
+    activeGameIdx = gameIdx;
+    const game = games[gameIdx];
+    if (!game) return;
+    const cards = Array.isArray(game.cards) ? game.cards : [];
+    activeCardIdx = typeof game.defaultCard === "number" && cards[game.defaultCard] ? game.defaultCard : 0;
+
+    for (let i = 0; i < gameTabs.length; i += 1) {
+      gameTabs[i].setAttribute("aria-selected", String(i === gameIdx));
+    }
+
+    const stillUrl = safeMediaUrl(game.still);
+    if (stillUrl && stillImg instanceof HTMLImageElement) {
+      stillImg.src = stillUrl;
+      stillImg.alt = `${game.label} real tabletop gameplay frame with detected cards`;
+    }
+
+    const W = 1600;
+    const H = 900;
+    overlaySvg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    overlaySvg.setAttribute("aria-label", `${game.label} tabletop frame with ${cards.length} detected cards`);
+    dynamicGroup.replaceChildren();
+    hitsEl.replaceChildren();
+
+    // 1. Hand occlusion polygons with rose hatch + dashed rose border.
+    const hands = Array.isArray(game.hands) ? game.hands : [];
+    for (const hand of hands) {
+      if (!Array.isArray(hand?.quad) || hand.quad.length < 3) continue;
+      const pts = hand.quad.map(([nx, ny]) => `${(nx * W).toFixed(1)},${(ny * H).toFixed(1)}`).join(" ");
+      dynamicGroup.append(svgEl("polygon", { class: "hand", points: pts }));
+    }
+
+    // 2. Detected card quads (2.2x dark casing, semantic state stroke, 2.2x top edge, 4 corner dots, white outer selection ring).
+    const cardRings = [];
+    const hitButtons = [];
+
+    cards.forEach((card, idx) => {
+      if (!Array.isArray(card?.quad) || card.quad.length !== 4) return;
+      const pts = card.quad.map(([nx, ny]) => [nx * W, ny * H]);
+      const polyStr = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+      const cls = stateClass(card.state);
+
+      const g = svgEl("g", { class: cls });
+      g.append(svgEl("polygon", { class: "casing", points: polyStr }));
+      g.append(svgEl("polygon", { class: "sig", points: polyStr }));
+      // 2.2x heavy card-top edge (corner 0 -> corner 1)
+      g.append(
+        svgEl("line", {
+          class: "top",
+          x1: pts[0][0].toFixed(1),
+          y1: pts[0][1].toFixed(1),
+          x2: pts[1][0].toFixed(1),
+          y2: pts[1][1].toFixed(1),
+        }),
+      );
+      for (const [qx, qy] of pts) {
+        g.append(svgEl("circle", { class: "dot", cx: qx.toFixed(1), cy: qy.toFixed(1), r: 8 }));
+      }
+
+      // Outer white selection ring (expanded radially by 12px so it never touches/recolors state stroke)
+      const cx = pts.reduce((acc, p) => acc + p[0], 0) / 4;
+      const cy = pts.reduce((acc, p) => acc + p[1], 0) / 4;
+      const ringPts = pts
+        .map(([qx, qy]) => {
+          const dx = qx - cx;
+          const dy = qy - cy;
+          const len = Math.hypot(dx, dy) || 1;
+          return `${(qx + (dx / len) * 14).toFixed(1)},${(qy + (dy / len) * 14).toFixed(1)}`;
+        })
+        .join(" ");
+      const ring = svgEl("polygon", { class: "ring", points: ringPts });
+      if (idx !== activeCardIdx) ring.setAttribute("hidden", "");
+      g.append(ring);
+      cardRings.push(ring);
+
+      if (card.showTag) {
+        const minX = Math.min(...pts.map((p) => p[0]));
+        const minY = Math.min(...pts.map((p) => p[1]));
+        const label = tagTextForCard(card);
+        const tagW = Math.max(140, label.length * 12.6 + 26);
+        const tx = Math.max(16, Math.min(minX, W - tagW - 16));
+        const ty = Math.max(60, minY - 50);
+        const tag = svgEl("g", { class: `tag ${cls}`, transform: `translate(${tx.toFixed(1)} ${ty.toFixed(1)})` });
+        const inner = svgEl("g");
+        inner.append(svgEl("rect", { width: tagW.toFixed(0), height: 40, rx: 8 }));
+        const text = svgEl("text", { x: 13, y: 27 });
+        text.textContent = label;
+        inner.append(text);
+        tag.append(inner);
+        g.append(tag);
+      }
+
+      dynamicGroup.append(g);
+
+      // Accessible bounding hit button over this card.
+      const xs = card.quad.map((p) => p[0]);
+      const ys = card.quad.map((p) => p[1]);
+      const left = Math.max(0, Math.min(...xs) * 100);
+      const top = Math.max(0, Math.min(...ys) * 100);
+      const width = Math.min(100 - left, (Math.max(...xs) - Math.min(...xs)) * 100);
+      const height = Math.min(100 - top, (Math.max(...ys) - Math.min(...ys)) * 100);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "hit-card";
+      btn.style.left = `${left.toFixed(2)}%`;
+      btn.style.top = `${top.toFixed(2)}%`;
+      btn.style.width = `${width.toFixed(2)}%`;
+      btn.style.height = `${height.toFixed(2)}%`;
+      btn.setAttribute("aria-pressed", String(idx === activeCardIdx));
+      btn.setAttribute("aria-label", `Inspect card ${card.index}: ${card.name}`);
+      btn.addEventListener("pointerenter", () => selectRealCard(idx));
+      btn.addEventListener("focus", () => selectRealCard(idx));
+      btn.addEventListener("click", () => selectRealCard(idx));
+      hitsEl.append(btn);
+      hitButtons.push(btn);
+    });
+
+    function selectRealCard(idx) {
+      const card = cards[idx];
+      if (!card) return;
+      activeCardIdx = idx;
+      cardRings.forEach((ring, i) => {
+        if (i === idx) ring.removeAttribute("hidden");
+        else ring.setAttribute("hidden", "");
+      });
+      hitButtons.forEach((btn, i) => btn.setAttribute("aria-pressed", String(i === idx)));
+      updatePopout({
+        name: String(card.name || "Recognized card"),
+        cardId: String(card.cardId || ""),
+        state: card.state || "locked",
+        meta: `${game.label} · ${card.stateLabel || "Locked"}`,
+        thumbUrl: card.thumb || null,
+      });
+    }
+
+    if (cards.length > 0) selectRealCard(activeCardIdx);
+  }
+
+  gameTabs.forEach((tab, idx) => tab.addEventListener("click", () => renderGame(idx)));
+  wireArrowNavigation(switchEl, gameTabs, (tab) => tab.click());
+  renderGame(activeGameIdx);
+}
+
+function wireArrowNavigation(container, items, onActivate) {
+  container.addEventListener("keydown", (event) => {
+    const current = document.activeElement;
+    const index = items.indexOf(current);
+    if (index < 0) return;
+
+    let next = -1;
+    if (event.key === "ArrowRight") next = (index + 1) % items.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + items.length) % items.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    else return;
+
+    event.preventDefault();
+    items[next]?.focus();
+    onActivate(items[next]);
+  });
+}
+
+async function initHeroStage() {
+  const mediaMeta = document.querySelector('meta[name="tabletopcv-media"]');
+  if (mediaMeta?.getAttribute("content") === "/media/manifest.json") {
+    try {
+      const res = await fetch("/media/manifest.json");
+      if (res.ok) {
+        const manifest = await res.json();
+        initRealMediaStage(manifest);
+        return;
+      }
+    } catch {
+      // Fall back cleanly to vector stage if manifest is unreachable.
+    }
+  }
+  initFallbackStage();
+}
+
+function initPathTabs() {
+  const tablist = document.querySelector('.tabs [role="tablist"]');
   if (!tablist) return;
   const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
   const panels = tabs
@@ -121,120 +446,91 @@ function initTabs() {
 
   function activate(selected, moveFocus = false) {
     for (let i = 0; i < tabs.length; i += 1) {
-      const tab = tabs[i];
-      const panel = panels[i];
-      const isSelected = tab === selected;
-      tab.setAttribute("aria-selected", isSelected ? "true" : "false");
-      tab.toggleAttribute("focusgroupstart", isSelected);
-      // Fallback roving tabindex for browsers without native focusgroup (Firefox / Safari).
-      if (!Object.hasOwn(HTMLElement.prototype, "focusGroup")) {
-        tab.tabIndex = isSelected ? 0 : -1;
-      }
+      const isSelected = tabs[i] === selected;
+      tabs[i].setAttribute("aria-selected", String(isSelected));
+      tabs[i].tabIndex = isSelected ? 0 : -1;
       if (isSelected) {
-        panel.removeAttribute("hidden");
+        panels[i].removeAttribute("hidden");
       } else {
-        panel.setAttribute("hidden", "until-found");
+        panels[i].setAttribute("hidden", "until-found");
       }
     }
-    selected.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (moveFocus) selected.focus();
   }
 
-  // Initialize roving tabindex fallback cleanly.
-  const initial = tabs.find((t) => t.getAttribute("aria-selected") === "true") || tabs[0];
-  activate(initial, false);
-
   for (const tab of tabs) {
-    tab.addEventListener("click", () => activate(tab, false));
-    tab.addEventListener("focus", () => activate(tab, false));
+    tab.tabIndex = tab.getAttribute("aria-selected") === "true" ? 0 : -1;
+    tab.addEventListener("click", () => activate(tab));
+    tab.addEventListener("focus", () => activate(tab));
   }
 
-  // Keyboard arrow / Home / End navigation fallback when native focusgroup is unavailable.
-  tablist.addEventListener("keydown", (event) => {
-    const index = tabs.indexOf(document.activeElement);
-    if (index < 0) return;
-    let next = -1;
-    if (event.key === "ArrowRight") next = (index + 1) % tabs.length;
-    else if (event.key === "ArrowLeft") next = (index - 1 + tabs.length) % tabs.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = tabs.length - 1;
-    if (next >= 0) {
-      event.preventDefault();
-      activate(tabs[next], true);
-    }
-  });
-
-  // Sync tab selection when browser Find-in-Page reveals a hidden="until-found" panel.
   for (let i = 0; i < panels.length; i += 1) {
-    const panel = panels[i];
-    const tab = tabs[i];
-    panel.addEventListener("beforematch", () => activate(tab, false));
+    panels[i].addEventListener("beforematch", () => activate(tabs[i]));
   }
+
+  wireArrowNavigation(tablist, tabs, (tab) => activate(tab, true));
 }
 
 function initCopyButtons() {
   const timers = new WeakMap();
-  let lastMessage = "";
+  let flip = false;
 
-  function report(button, ok) {
-    const tip = button.nextElementSibling;
-    if (!(tip instanceof HTMLElement)) return;
+  async function runCopy(source, button) {
+    const tip = button.parentElement?.querySelector(".copy-tip");
     clearTimeout(timers.get(button));
-    button.removeAttribute("data-copied");
-    button.removeAttribute("data-failed");
-    let message = ok ? "Copied" : "Copy failed";
-    // Ensure VoiceOver announces repeated copies cleanly.
-    if (message === lastMessage) message += "\u00A0";
-    lastMessage = message;
-    tip.textContent = "";
-    void button.offsetWidth;
-    button.setAttribute(ok ? "data-copied" : "data-failed", "");
-    requestAnimationFrame(() => {
-      tip.textContent = message;
-    });
-    timers.set(
-      button,
-      setTimeout(() => {
-        button.removeAttribute("data-copied");
-        button.removeAttribute("data-failed");
-        tip.textContent = "";
-      }, 2000),
-    );
-  }
+    delete button.dataset.copied;
+    delete button.dataset.failed;
 
-  async function copy(button, target) {
-    const text = target.matches("input, textarea") ? target.value : target.innerText.trim();
-    if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
-      report(button, true);
+      await navigator.clipboard.writeText(source.textContent ?? "");
+      button.dataset.copied = "";
+      flip = !flip;
+      if (tip) tip.textContent = flip ? "Copied" : "Copied\u00A0";
+      timers.set(
+        button,
+        window.setTimeout(() => {
+          delete button.dataset.copied;
+          if (tip) tip.textContent = "";
+        }, 2000),
+      );
     } catch {
-      report(button, false);
+      button.dataset.failed = "";
+      if (tip) tip.textContent = "Couldn't copy";
+      timers.set(
+        button,
+        window.setTimeout(() => {
+          delete button.dataset.failed;
+          if (tip) tip.textContent = "";
+        }, 2500),
+      );
     }
   }
 
-  if ("CommandEvent" in window) {
-    document.addEventListener(
-      "command",
-      (event) => {
-        if (event.command === "--copy" && event.source instanceof HTMLElement && event.target instanceof HTMLElement) {
-          void copy(event.source, event.target);
-        }
-      },
-      true,
-    );
+  const supportsInvoker = "CommandEvent" in window;
+  if (supportsInvoker) {
+    document.addEventListener("command", (event) => {
+      if (event.command !== "--copy") return;
+      const source = event.target;
+      const button = event.source;
+      if (source instanceof HTMLElement && button instanceof HTMLElement) {
+        void runCopy(source, button);
+      }
+    });
   } else {
     document.addEventListener("click", (event) => {
-      if (event.defaultPrevented || !(event.target instanceof Element)) return;
-      const button = event.target.closest('button[command="--copy"]');
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const button = target.closest('button[command="--copy"]');
       if (!(button instanceof HTMLElement)) return;
       const targetId = button.getAttribute("commandfor");
-      const target = targetId ? document.getElementById(targetId) : null;
-      if (target) void copy(button, target);
+      const source = targetId ? document.getElementById(targetId) : null;
+      if (source instanceof HTMLElement) {
+        void runCopy(source, button);
+      }
     });
   }
 }
 
-initHeroStage();
-initTabs();
+void initHeroStage();
+initPathTabs();
 initCopyButtons();

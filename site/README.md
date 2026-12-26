@@ -4,32 +4,41 @@
 
 Cloudflare Workers Static Assets project serving:
 
-- `/` — TabletopCV landing page (interactive tabletop preview, verified zero-shot benchmarks, accessible tabbed quickstarts).
-- `/demo/` — Hosted dual-tier WebGPU / WebAssembly hover demo (bundled Toy practice table, One Piece via Hugging Face, or local release folders with zero uploads).
-- `/inspect/` — Hosted Vision Debug Inspector (4-corner quads, hand occlusion boxes, `BoardGraph` persistent board memory, rectified crops, and Top-5 bank inspection — works locally on any release folder or preset).
-- `/notices.txt` — Generated third-party license notices.
+- `/` — TabletopCV showcase landing page (`site/public/`, Palette #1 Holo Violet + Rose, self-hosted variable `Bricolage Grotesque` / `Inter` / `Martian Mono`)
+- `/demo/` — Hosted dual-tier WebGPU/WASM card hover demo (One Piece first, Local folder, Toy practice)
+- `/inspect/` — Hosted Vision Debug Inspector (4-corner quads, hand occlusion, BoardGraph, local `spatial.json` auto-attach)
+- `/lib/` & `/demo/lib/` — ONNX Runtime Web assets, streaming `ort-wasm-simd-threaded.jsep.wasm` (`26.51 MiB`) sequentially from `<14 MiB` static chunks under `/_chunks/` so every asset stays under Cloudflare's `25 MiB` per-file cap
+- `/favicon.svg`, `/og-image.png`, `/fonts/*`, `/notices.txt` — generated at build time (zero binary assets committed to git)
 
 ## Build locally
 
-`site/dist/` is generated at build time and gitignored (no binary assets, images, or model files live in git).
+Run from the repository root (after `cd browser && npm ci`):
 
 ```bash
-# 1. Generate the toy game fixture outside the repo (once)
 python tests/test_browser_fixtures.py --demo /tmp/tabletopcv-toy
-
-# 2. Build site/dist/ (bundles landing page, /demo/, /inspect/, and chunked WebGPU/WASM ORT assets)
 node site/build.mjs --toy /tmp/tabletopcv-toy
-
-# 3. Preview locally with Cloudflare Wrangler (tests Worker redirects, CSP, and chunked WASM streaming)
-cd site && wrangler dev
 ```
 
-Every file written into `site/dist/` is verified to stay strictly under Cloudflare Workers Static Assets' 25 MiB per-file limit (`ort-wasm-simd-threaded.jsep.wasm` is split into `<14 MiB` chunks under `_chunks/` and streamed as a single byte-identical `application/wasm` response by `worker/index.ts`).
+To bundle deploy-time real match stills, card thumbnails, and the `0:54` Hero Reel (kept outside git):
+
+```bash
+node site/build.mjs --toy /tmp/tabletopcv-toy --media "/path/to/media-dir"
+```
+
+Preview locally with Wrangler:
+
+```bash
+cd site && CLOUDFLARE_API_TOKEN= wrangler dev --local
+```
 
 ## Deploy
 
-Deployments replace the live `tabletop-cv` Worker across `tabletop.cv`, `www.tabletop.cv`, `tabletopcv.com`, and `www.tabletopcv.com`:
+Only deploy with explicit owner approval from a clean, merged `main`:
 
 ```bash
+cd site && wrangler deploy --dry-run
 cd site && wrangler deploy
 ```
+
+`site/wrangler.jsonc` targets the live `tabletop-cv` Worker across `tabletop.cv`, `www.tabletop.cv`,
+`tabletopcv.com`, and `www.tabletopcv.com` (`301` canonical redirects to `https://tabletop.cv`).

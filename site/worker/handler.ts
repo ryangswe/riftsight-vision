@@ -54,6 +54,7 @@ export function cspForPath(pathname: string): string {
       "img-src 'self' blob: data:",
       "media-src 'self' blob:",
       "style-src 'self'",
+      "font-src 'self'",
       "base-uri 'none'",
       "form-action 'none'",
       "frame-ancestors 'none'",
@@ -68,6 +69,7 @@ export function cspForPath(pathname: string): string {
       "img-src 'self' blob: data:",
       "media-src 'self' blob:",
       "style-src 'self'",
+      "font-src 'self'",
       "base-uri 'none'",
       "form-action 'none'",
       "frame-ancestors 'none'",
@@ -100,9 +102,12 @@ function withSecurityHeaders(response: Response, pathname: string): Response {
     if (!headers.has("Cache-Control")) {
       headers.set("Cache-Control", "public, max-age=300");
     }
+  } else if (pathname.startsWith("/fonts/")) {
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
   } else if (
     pathname.startsWith("/lib/") ||
     pathname.startsWith("/demo/lib/") ||
+    pathname.startsWith("/media/") ||
     pathname.endsWith(".wasm")
   ) {
     headers.set("Cache-Control", "public, max-age=86400");
