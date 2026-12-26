@@ -296,7 +296,7 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
       rawAccepted: true,
     };
 
-    const graph = new BoardGraph({ decklistIdentities: ["DECK-1"], decklistBoost: 0.08 });
+    const graph = new BoardGraph({ decklistIdentities: ["DECK-1"], decklistBoost: 0.08, maxTotalPriorBoost: 0.08 });
     const s0 = graph.step(0.0, [ambigObs, offlistObs], null, { frameSize: [1280, 720] });
     expect(s0.byDetIndex.get(0)!.lockedCardId).toBe("DECK-1");
     expect(s0.byDetIndex.get(1)!.lockedCardId).toBe("OFFLIST-TOK");
@@ -397,5 +397,92 @@ describe("BoardGraph (Layer-2 persistent tabletop memory)", () => {
     };
     const ev = toFrameEvidence(analysisDisc, 1.0, new BoardGraph().step(1.0, []));
     expect(ev.discontinuity).toBe(true);
+  });
+
+  it("caps combined upstream allowlist boost + BoardGraph priors and protects raw floor / off-list clean cards", () => {
+    const slot: [number, number, number, number] = [100, 100, 100, 140];
+
+    // 1. observationsFromAnalysis forwards boostDelta -> priorBoost
+    const analysisBoosted: FrameAnalysis = {
+      frame: { width: 1280, height: 720 },
+      boxes: [
+        {
+          box: slot,
+          score: 0.95,
+          cls: 0,
+          className: "face",
+          face: {
+            topId: "DECK-1",
+            topName: "Deck Card",
+            similarity: 0.59,
+            margin: 0.05,
+            look: 0,
+            retried: false,
+            tauPassed: true,
+            accepted: true,
+            cardId: "DECK-1",
+            name: "Deck Card",
+            kept: true,
+            topK: [
+              { cardId: "DECK-1", name: "Deck Card", similarity: 0.59, margin: 0.05, rawSimilarity: 0.53, boostDelta: 0.06 },
+              { cardId: "RIVAL-1", name: "Rival Card", similarity: 0.54, margin: -0.05 },
+            ],
+          },
+        },
+      ],
+      hover: { selection: "accepted-nms", cards: [] },
+      tracks: { shown: false, cards: [] },
+      discontinuity: false,
+      retried: 0,
+      embeddings: 1,
+      timings: { detectorMs: 1, recognizeMs: 1, analyzeMs: 2 },
+    };
+    const obsList = observationsFromAnalysis(analysisBoosted);
+    expect(obsList[0]!.topCandidates![0]!.priorBoost).toBeCloseTo(0.06, 6);
+    expect(obsList[0]!.topCandidates![1]!.priorBoost).toBeUndefined();
+
+    // 2. Upstream boost (+0.06 on raw 0.53) + BoardGraph decklistBoost (+0.05) must NOT double-stack
+    //    past default maxTotalPriorBoost (0.06) and must NOT bypass minRawSimForLock (0.54).
+    const gCap = new BoardGraph({ decklistIdentities: ["DECK-1"], decklistBoost: 0.05 });
+    const sLow = gCap.step(0.0, obsList, null, { frameSize: [1280, 720] });
+    expect(sLow.byDetIndex.get(0)!.lockedCardId).toBeNull();
+
+    // 3. With raw 0.57 + upstream 0.04 + BoardGraph 0.05, combined boost caps at 0.06 (score = 0.63, not 0.66)
+    const obsCapped: BoardObservation = {
+      detIndex: 0,
+      box: slot,
+      detScore: 0.95,
+      topCandidates: [
+        { identity: "DECK-1", cardId: "DECK-1", name: "Deck Card", similarity: 0.61, priorBoost: 0.04 },
+        { identity: "RIVAL-1", cardId: "RIVAL-1", name: "Rival Card", similarity: 0.55 },
+      ],
+      top1Sim: 0.61,
+      margin: 0.06,
+      rawAccepted: false,
+    };
+    const sCap = new BoardGraph({ decklistIdentities: ["DECK-1"], decklistBoost: 0.05 }).step(0.0, [obsCapped], null, {
+      frameSize: [1280, 720],
+    });
+    expect(sCap.byDetIndex.get(0)!.lockedCardId).toBe("DECK-1");
+    expect(sCap.byDetIndex.get(0)!.lockConfidence).toBeCloseTo(0.63, 6);
+
+    // 4. Ambiguity gate strips upstream boost when an off-list card already cleanly passes raw tau/delta
+    const obsCleanOfflist: BoardObservation = {
+      detIndex: 0,
+      box: slot,
+      detScore: 0.95,
+      topCandidates: [
+        { identity: "DECK-1", cardId: "DECK-1", name: "Deck Card", similarity: 0.68, priorBoost: 0.08 },
+        { identity: "OFFLIST-1", cardId: "OFFLIST-1", name: "Offlist Card", similarity: 0.66 },
+      ],
+      top1Sim: 0.68,
+      margin: 0.02,
+      rawAccepted: false,
+    };
+    const sOff = new BoardGraph({ decklistIdentities: ["DECK-1"], decklistBoost: 0.05 }).step(0.0, [obsCleanOfflist], null, {
+      frameSize: [1280, 720],
+    });
+    expect(sOff.byDetIndex.get(0)!.lockedCardId).toBe("OFFLIST-1");
+    expect(sOff.byDetIndex.get(0)!.lockConfidence).toBeCloseTo(0.66, 6);
   });
 });

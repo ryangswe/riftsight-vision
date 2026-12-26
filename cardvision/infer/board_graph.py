@@ -300,6 +300,7 @@ class BoardCandidate:
     card_id: str
     name: str | None
     similarity: float
+    prior_boost: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -388,7 +389,7 @@ class BoardGraphConfig:
     decklist_offlist_penalty: float = 0.0
     zone_priors: tuple[ZonePrior, ...] = ()
     prior_ambiguity_gated: bool = True
-    max_total_prior_boost: float = 0.08
+    max_total_prior_boost: float = 0.06
     min_raw_sim_for_lock: float = 0.54
     include_backs: bool = False
     clear_match_seen_on_discontinuity: bool = True
@@ -568,7 +569,16 @@ def observations_from_frame_result(
             if rec.top_k:
                 for cand in rec.top_k:
                     ident = identities.get(cand.card_id, cand.card_id) if identities else cand.card_id
-                    cands.append(BoardCandidate(identity=ident, card_id=cand.card_id, name=cand.name, similarity=float(cand.similarity)))
+                    boost_d = float(getattr(cand, "boost_delta", None) or 0.0)
+                    cands.append(
+                        BoardCandidate(
+                            identity=ident,
+                            card_id=cand.card_id,
+                            name=cand.name,
+                            similarity=float(cand.similarity),
+                            prior_boost=boost_d,
+                        )
+                    )
             elif rec.top_id:
                 ident = identities.get(rec.top_id, rec.top_id) if identities else rec.top_id
                 cands.append(BoardCandidate(identity=ident, card_id=rec.top_id, name=rec.top_name, similarity=top1_sim))
@@ -755,24 +765,59 @@ class BoardGraph:
         if not obs.top_candidates:
             return [], 0.0, 0.0, 0.0, 0.0, False
         raw_by_ident: dict[str, float] = {}
+        has_upstream_boost = False
         for c in obs.top_candidates:
-            if c.identity not in raw_by_ident or c.similarity > raw_by_ident[c.identity]:
-                raw_by_ident[c.identity] = float(c.similarity)
-        raw_top1_ident = obs.top_candidates[0].identity
-        raw_top1_sim = raw_by_ident.get(raw_top1_ident, float(obs.top1_sim))
-        raw_rival = next(
-            (float(c.similarity) for c in obs.top_candidates[1:] if c.identity != raw_top1_ident),
-            raw_top1_sim - float(obs.margin),
-        )
+            eb = max(0.0, float(c.prior_boost))
+            if eb > 0.0:
+                has_upstream_boost = True
+            raw_s = float(c.similarity) - eb
+            if c.identity not in raw_by_ident or raw_s > raw_by_ident[c.identity]:
+                raw_by_ident[c.identity] = raw_s
+        raw_ranked = sorted(raw_by_ident.items(), key=lambda kv: (-kv[1], kv[0]))
+        raw_top1_ident, raw_top1_sim = raw_ranked[0]
+        raw_rival = raw_ranked[1][1] if len(raw_ranked) > 1 else (raw_top1_sim - float(obs.margin))
         raw_margin = float(raw_top1_sim - raw_rival)
+
+        max_boost = max(0.0, float(self.config.max_total_prior_boost))
+        # Clamp any upstream boost (e.g. Recognizer allowlistMode="boost") to max_total_prior_boost
+        base_cands = [
+            BoardCandidate(
+                identity=c.identity,
+                card_id=c.card_id,
+                name=c.name,
+                similarity=(float(c.similarity) - max(0.0, float(c.prior_boost)))
+                + min(max_boost, max(0.0, float(c.prior_boost))),
+                prior_boost=min(max_boost, max(0.0, float(c.prior_boost))),
+            )
+            if c.prior_boost > 0.0
+            else c
+            for c in obs.top_candidates
+        ]
 
         # Ambiguity gate: never let a prior override an already cleanly-accepted observation
         # (prevents in-deck lookalikes from hijacking off-list / tech cards).
         raw_clean = bool(
-            obs.raw_accepted or (raw_top1_sim >= self.config.tau_single and raw_margin >= self.config.delta_single)
+            (not has_upstream_boost and obs.raw_accepted)
+            or (raw_top1_sim >= self.config.tau_single and raw_margin >= self.config.delta_single)
         )
         if self.config.prior_ambiguity_gated and raw_clean:
-            return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), raw_top1_sim, raw_margin, False
+            if not has_upstream_boost:
+                return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), raw_top1_sim, raw_margin, False
+            # Strip upstream boost on a clean unboosted accept so an off-list card stays unhijacked
+            unboosted = sorted(
+                (
+                    BoardCandidate(
+                        identity=c.identity,
+                        card_id=c.card_id,
+                        name=c.name,
+                        similarity=float(c.similarity) - max(0.0, float(c.prior_boost)),
+                        prior_boost=0.0,
+                    )
+                    for c in obs.top_candidates
+                ),
+                key=lambda c: (-c.similarity, c.identity),
+            )
+            return unboosted, raw_top1_sim, raw_margin, raw_top1_sim, raw_margin, False
 
         ambiguous = (
             ro.overlap_frac >= 0.15
@@ -792,12 +837,18 @@ class BoardGraph:
         arch_idents = self._active_archetype_identities()
 
         if mem_boost <= 0.0 and not has_deck and not active_zones and not arch_idents:
-            return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), raw_top1_sim, raw_margin, False
+            if not has_upstream_boost:
+                return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), raw_top1_sim, raw_margin, False
+            base_cands.sort(key=lambda c: (-c.similarity, c.identity))
+            top1_b = base_cands[0]
+            rival_b = next((c.similarity for c in base_cands[1:] if c.identity != top1_b.identity), top1_b.similarity - raw_margin)
+            top1_raw_b = raw_by_ident.get(top1_b.identity, raw_top1_sim)
+            return base_cands, float(top1_b.similarity), float(top1_b.similarity - rival_b), top1_raw_b, raw_margin, True
 
-        max_boost = max(0.0, float(self.config.max_total_prior_boost))
         adj: list[BoardCandidate] = []
-        applied_any = False
-        for c in obs.top_candidates:
+        applied_any = has_upstream_boost
+        for c in base_cands:
+            existing = max(0.0, float(c.prior_boost))
             delta = 0.0
             if mem_boost > 0.0 and c.identity in self._match_seen:
                 delta += mem_boost
@@ -807,8 +858,8 @@ class BoardGraph:
                 delta += zp.boost if c.identity in zp.identities else -zp.offlist_penalty
             if arch_idents and c.identity in arch_idents:
                 delta += self._arch_boost
-            if delta > max_boost:
-                delta = max_boost
+            if delta > 0.0:
+                delta = min(delta, max(0.0, max_boost - existing))
             if delta != 0.0:
                 applied_any = True
             adj.append(
@@ -817,12 +868,13 @@ class BoardGraph:
                     card_id=c.card_id,
                     name=c.name,
                     similarity=c.similarity + delta,
+                    prior_boost=max(0.0, existing + delta),
                 )
             )
         adj.sort(key=lambda c: (-c.similarity, c.identity))
         top1 = adj[0]
-        rival = next((c.similarity for c in adj[1:] if c.identity != top1.identity), top1.similarity - obs.margin)
-        top1_raw = raw_by_ident.get(top1.identity, float(obs.top1_sim))
+        rival = next((c.similarity for c in adj[1:] if c.identity != top1.identity), top1.similarity - raw_margin)
+        top1_raw = raw_by_ident.get(top1.identity, raw_top1_sim)
         return adj, float(top1.similarity), float(top1.similarity - rival), top1_raw, raw_margin, applied_any
 
     def _update_belief(
@@ -904,7 +956,7 @@ class BoardGraph:
         # Continuous quality-weighted top-K cosine pooling with conservative missing-frame floor
         raw_lookup: dict[str, float] = {}
         for c in obs.top_candidates:
-            sim_c = float(c.similarity)
+            sim_c = float(c.similarity) - max(0.0, float(c.prior_boost))
             if c.identity not in raw_lookup or sim_c > raw_lookup[c.identity]:
                 raw_lookup[c.identity] = sim_c
 
