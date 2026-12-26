@@ -272,14 +272,14 @@ def test_board_graph_layer3_decklist_and_zone_soft_priors() -> None:
         raw_accepted=True,
     )
 
-    graph = BoardGraph(BoardGraphConfig(decklist_identities=frozenset({"DECK-1"}), decklist_boost=0.08))
+    graph = BoardGraph(BoardGraphConfig(decklist_identities=frozenset({"DECK-1"}), decklist_boost=0.08, max_total_prior_boost=0.08))
     s0 = graph.step(0.0, [ambig_obs, offlist_obs], frame_size=(1280, 720))
     by_det = s0.by_det_index
     assert by_det[0].locked_card_id == "DECK-1" and by_det[0].state == "VISIBLE"
     assert by_det[1].locked_card_id == "OFFLIST-TOK" and by_det[1].state == "VISIBLE"
 
     # Seat-specific ZonePrior: top half boosts SEAT-TOP, bottom half boosts SEAT-BOT.
-    z_graph = BoardGraph()
+    z_graph = BoardGraph(BoardGraphConfig(max_total_prior_boost=0.08))
     z_graph.set_decklist_prior(None)
     z_graph.set_zone_priors([
         ZonePrior(name="seat-top", rect=(0.0, 0.0, 1.0, 0.5), identities=frozenset({"SEAT-TOP"}), boost=0.08),
@@ -444,6 +444,7 @@ def test_python_browser_board_graph_hand_and_priors_parity() -> None:
         BoardGraphConfig(
             decklist_identities=frozenset({"DECK-BOT"}),
             decklist_boost=0.08,
+            max_total_prior_boost=0.08,
             zone_priors=(ZonePrior(name="top", rect=(0.0, 0.0, 1.0, 0.5), identities=frozenset({"ZONE-TOP"}), boost=0.08),),
         )
     )
@@ -482,6 +483,7 @@ const frames = {json.dumps(js_frames)};
 const g = new BoardGraph({{
   decklistIdentities: ["DECK-BOT"],
   decklistBoost: 0.08,
+  maxTotalPriorBoost: 0.08,
   zonePriors: [{{ name: "top", rect: [0, 0, 1, 0.5], identities: ["ZONE-TOP"], boost: 0.08 }}],
 }});
 const steps = frames.map((f) => {{
@@ -948,3 +950,116 @@ console.log(JSON.stringify(steps));
                     assert ts_t[key] == pytest.approx(py_t[key], abs=1.01e-3)
                 else:
                     assert ts_t[key] == py_t[key], f"mismatch on {key}: {ts_t[key]!r} vs {py_t[key]!r}"
+
+
+def test_board_graph_prevents_upstream_allowlist_double_boost_parity() -> None:
+    """Upstream recognizer allowlist boosts cannot stack past maxTotalPriorBoost (0.06)
+    or bypass minRawSimForLock (0.54) in either Python or browser TypeScript."""
+    assert BoardGraphConfig().max_total_prior_boost == pytest.approx(0.06)
+
+    slot_low = (40.0, 40.0, 80.0, 110.0)
+    slot_cap = (180.0, 40.0, 80.0, 110.0)
+    slot_clean = (320.0, 40.0, 80.0, 110.0)
+
+    # 1. Upstream boosted 0.52 + 0.06 = 0.58: true raw (0.52) is below min_raw_sim_for_lock (0.54)
+    #    and BoardGraph decklist boost (+0.05) must NOT stack to 0.63!
+    low_raw_obs = BoardObservation(
+        det_index=0,
+        box=slot_low,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="DECK-LOW", card_id="DECK-LOW", name="Deck Low", similarity=0.58, prior_boost=0.06),
+            BoardCandidate(identity="OTHER-A", card_id="OTHER-A", name="Other A", similarity=0.50),
+        ),
+        top1_sim=0.58,
+        margin=0.08,
+        raw_accepted=False,
+    )
+    # 2. Upstream boosted 0.55 + 0.04 = 0.59: BoardGraph decklist boost (+0.05) caps at +0.02
+    #    (total boost 0.06 -> 0.61 < tau_single 0.62 on frame 0; never 0.64!)
+    cap_obs = BoardObservation(
+        det_index=1,
+        box=slot_cap,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="DECK-CAP", card_id="DECK-CAP", name="Deck Cap", similarity=0.59, prior_boost=0.04),
+            BoardCandidate(identity="OTHER-B", card_id="OTHER-B", name="Other B", similarity=0.54),
+        ),
+        top1_sim=0.59,
+        margin=0.05,
+        raw_accepted=False,
+    )
+    # 3. Clean off-list card (raw 0.65) vs upstream-boosted in-deck rival (raw 0.59 + 0.06 = 0.65):
+    #    ambiguity gate sees raw 0.65 vs 0.59 (margin 0.06 >= 0.05) -> strips boost and locks OFFLIST!
+    clean_off_obs = BoardObservation(
+        det_index=2,
+        box=slot_clean,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="DECK-RIV", card_id="DECK-RIV", name="Deck Rival", similarity=0.65, prior_boost=0.06),
+            BoardCandidate(identity="OFFLIST-OK", card_id="OFFLIST-OK", name="Offlist OK", similarity=0.65),
+        ),
+        top1_sim=0.65,
+        margin=0.0,
+        raw_accepted=False,
+    )
+
+    py_g = BoardGraph(
+        BoardGraphConfig(
+            decklist_identities=frozenset({"DECK-LOW", "DECK-CAP", "DECK-RIV"}),
+            decklist_boost=0.05,
+        )
+    )
+    py_steps = [py_g.step(i * 0.5, [low_raw_obs, cap_obs, clean_off_obs]).to_json() for i in range(3)]
+    assert py_steps[0]["tracks"][0]["lockedCardId"] is None
+    assert py_steps[2]["tracks"][0]["lockedCardId"] is None  # raw 0.52 < 0.54 never locks even after 3 frames
+    assert py_steps[0]["tracks"][1]["lockedCardId"] is None  # capped at 0.61 < 0.62 on frame 0 (no double boost!)
+    assert py_steps[2]["tracks"][1]["lockedCardId"] == "DECK-CAP"  # pools cleanly across 3 frames at 0.61 vs 0.54
+    assert py_steps[0]["tracks"][2]["lockedCardId"] == "OFFLIST-OK"  # clean raw off-list card preserved
+
+    bundle = Path(__file__).resolve().parents[1] / "browser" / "dist" / "cardvision.js"
+    if not shutil.which("node") or not bundle.is_file():
+        return
+    js_obs = [
+        {
+            "detIndex": o.det_index,
+            "box": list(o.box),
+            "detScore": o.det_score,
+            "cls": o.cls,
+            "topCandidates": [
+                {
+                    "identity": c.identity,
+                    "cardId": c.card_id,
+                    "name": c.name,
+                    "similarity": c.similarity,
+                    **({"priorBoost": c.prior_boost} if c.prior_boost > 0 else {}),
+                }
+                for c in o.top_candidates
+            ],
+            "top1Sim": o.top1_sim,
+            "margin": o.margin,
+            "rawAccepted": o.raw_accepted,
+        }
+        for o in (low_raw_obs, cap_obs, clean_off_obs)
+    ]
+    script = f"""
+import {{ BoardGraph, trackSnapshotToJson }} from {json.dumps(bundle.as_uri())};
+const obs = {json.dumps(js_obs)};
+const g = new BoardGraph({{
+  decklistIdentities: ["DECK-LOW", "DECK-CAP", "DECK-RIV"],
+  decklistBoost: 0.05,
+}});
+const steps = [0, 0.5, 1.0].map((t) => {{
+  const res = g.step(t, obs);
+  return {{
+    frameIndex: res.frameIndex,
+    tSec: Math.round(res.tSec * 10000) / 10000,
+    discontinuity: res.discontinuity,
+    tracks: res.tracks.map(trackSnapshotToJson),
+  }};
+}});
+console.log(JSON.stringify(steps));
+"""
+    proc = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, check=True)
+    ts_steps = json.loads(proc.stdout)
+    assert ts_steps == py_steps

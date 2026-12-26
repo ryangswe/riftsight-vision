@@ -31,6 +31,7 @@ export interface BoardCandidate {
   readonly cardId: string;
   readonly name: string | null;
   readonly similarity: number;
+  readonly priorBoost?: number;
 }
 
 export interface BoardObservation {
@@ -156,7 +157,7 @@ export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<Omit<BoardGraphConfig
   decklistOfflistPenalty: 0.0,
   zonePriors: Object.freeze([]),
   priorAmbiguityGated: true,
-  maxTotalPriorBoost: 0.08,
+  maxTotalPriorBoost: 0.06,
   minRawSimForLock: 0.54,
   includeBacks: false,
   clearMatchSeenOnDiscontinuity: true,
@@ -634,11 +635,13 @@ export function observationsFromAnalysis(
       orientation = face.look;
       if (face.topK && face.topK.length > 0) {
         for (const cand of face.topK) {
+          const priorBoost = cand.boostDelta ?? 0;
           cands.push({
             identity: mapId(cand.cardId),
             cardId: cand.cardId,
             name: cand.name,
             similarity: cand.similarity,
+            ...(priorBoost > 0 ? { priorBoost } : {}),
           });
         }
       } else if (face.topId) {
@@ -882,29 +885,60 @@ export class BoardGraph {
       return { cands: [], top1Sim: 0, margin: 0, rawTop1Sim: 0, rawMargin: 0, usedPrior: false };
     }
     const rawByIdent = new Map<string, number>();
+    let hasUpstreamBoost = false;
     for (const c of ro.topCandidates) {
+      const eb = Math.max(0, c.priorBoost ?? 0);
+      if (eb > 0) hasUpstreamBoost = true;
+      const rawS = c.similarity - eb;
       const prev = rawByIdent.get(c.identity);
-      if (prev === undefined || c.similarity > prev) rawByIdent.set(c.identity, c.similarity);
+      if (prev === undefined || rawS > prev) rawByIdent.set(c.identity, rawS);
     }
-    const rawTop1Ident = ro.topCandidates[0]!.identity;
-    const rawTop1Sim0 = rawByIdent.get(rawTop1Ident) ?? ro.top1Sim;
-    let rawRival = rawTop1Sim0 - ro.margin;
-    for (let i = 1; i < ro.topCandidates.length; i++) {
-      if (ro.topCandidates[i]!.identity !== rawTop1Ident) {
-        rawRival = ro.topCandidates[i]!.similarity;
-        break;
-      }
-    }
+    const rawRanked = [...rawByIdent.entries()].sort(
+      (a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0),
+    );
+    const [rawTop1Ident, rawTop1Sim0] = rawRanked[0]!;
+    const rawRival = rawRanked.length > 1 ? rawRanked[1]![1] : rawTop1Sim0 - ro.margin;
     const rawMargin = rawTop1Sim0 - rawRival;
+    void rawTop1Ident;
+
+    const maxBoost = Math.max(0, this.config.maxTotalPriorBoost);
+    const baseCands: BoardCandidate[] = ro.topCandidates.map((c) => {
+      const eb = Math.max(0, c.priorBoost ?? 0);
+      if (eb <= 0) return c;
+      const clamped = Math.min(maxBoost, eb);
+      return {
+        ...c,
+        similarity: c.similarity - eb + clamped,
+        priorBoost: clamped,
+      };
+    });
 
     // Ambiguity gate: never let a prior override an already cleanly-accepted observation.
     const rawClean =
-      ro.rawAccepted || (rawTop1Sim0 >= this.config.tauSingle && rawMargin >= this.config.deltaSingle);
+      (!hasUpstreamBoost && ro.rawAccepted) ||
+      (rawTop1Sim0 >= this.config.tauSingle && rawMargin >= this.config.deltaSingle);
     if (this.config.priorAmbiguityGated && rawClean) {
+      if (!hasUpstreamBoost) {
+        return {
+          cands: [...ro.topCandidates],
+          top1Sim: ro.top1Sim,
+          margin: ro.margin,
+          rawTop1Sim: rawTop1Sim0,
+          rawMargin,
+          usedPrior: false,
+        };
+      }
+      const unboosted = ro.topCandidates
+        .map((c) => ({
+          ...c,
+          similarity: c.similarity - Math.max(0, c.priorBoost ?? 0),
+          priorBoost: 0,
+        }))
+        .sort((a, b) => b.similarity - a.similarity || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
       return {
-        cands: [...ro.topCandidates],
-        top1Sim: ro.top1Sim,
-        margin: ro.margin,
+        cands: unboosted,
+        top1Sim: rawTop1Sim0,
+        margin: rawMargin,
         rawTop1Sim: rawTop1Sim0,
         rawMargin,
         usedPrior: false,
@@ -928,19 +962,41 @@ export class BoardGraph {
     }
     const archIdents = this.activeArchetypeIdentities();
     if (memBoost <= 0 && !hasDeck && activeZones.length === 0 && archIdents.size === 0) {
+      if (!hasUpstreamBoost) {
+        return {
+          cands: [...ro.topCandidates],
+          top1Sim: ro.top1Sim,
+          margin: ro.margin,
+          rawTop1Sim: rawTop1Sim0,
+          rawMargin,
+          usedPrior: false,
+        };
+      }
+      const sortedBase = [...baseCands].sort(
+        (a, b) => b.similarity - a.similarity || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0),
+      );
+      const top1B = sortedBase[0]!;
+      let rivalB = top1B.similarity - rawMargin;
+      for (let i = 1; i < sortedBase.length; i++) {
+        if (sortedBase[i]!.identity !== top1B.identity) {
+          rivalB = sortedBase[i]!.similarity;
+          break;
+        }
+      }
       return {
-        cands: [...ro.topCandidates],
-        top1Sim: ro.top1Sim,
-        margin: ro.margin,
-        rawTop1Sim: rawTop1Sim0,
+        cands: sortedBase,
+        top1Sim: top1B.similarity,
+        margin: top1B.similarity - rivalB,
+        rawTop1Sim: rawByIdent.get(top1B.identity) ?? rawTop1Sim0,
         rawMargin,
-        usedPrior: false,
+        usedPrior: true,
       };
     }
-    const maxBoost = Math.max(0, this.config.maxTotalPriorBoost);
-    let appliedAny = false;
-    const adj = ro.topCandidates
+
+    let appliedAny = hasUpstreamBoost;
+    const adj = baseCands
       .map((c) => {
+        const existing = Math.max(0, c.priorBoost ?? 0);
         let delta = 0;
         if (memBoost > 0 && this.matchSeen.has(c.identity)) delta += memBoost;
         if (hasDeck) {
@@ -950,20 +1006,20 @@ export class BoardGraph {
           delta += zp.identities.has(c.identity) ? zp.boost : -zp.offlistPenalty;
         }
         if (archIdents.size > 0 && archIdents.has(c.identity)) delta += this.archBoost;
-        if (delta > maxBoost) delta = maxBoost;
+        if (delta > 0) delta = Math.min(delta, Math.max(0, maxBoost - existing));
         if (delta !== 0) appliedAny = true;
-        return { ...c, similarity: c.similarity + delta };
+        return { ...c, similarity: c.similarity + delta, priorBoost: Math.max(0, existing + delta) };
       })
       .sort((a, b) => b.similarity - a.similarity || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
     const top1 = adj[0]!;
-    let rival = top1.similarity - ro.margin;
+    let rival = top1.similarity - rawMargin;
     for (let i = 1; i < adj.length; i++) {
       if (adj[i]!.identity !== top1.identity) {
         rival = adj[i]!.similarity;
         break;
       }
     }
-    const rawTop1Sim = rawByIdent.get(top1.identity) ?? ro.top1Sim;
+    const rawTop1Sim = rawByIdent.get(top1.identity) ?? rawTop1Sim0;
     return {
       cands: adj,
       top1Sim: top1.similarity,
@@ -1043,8 +1099,9 @@ export class BoardGraph {
     // Continuous quality-weighted top-K cosine pooling with conservative missing-frame floor
     const rawLookup = new Map<string, number>();
     for (const c of ro.topCandidates) {
+      const rawS = c.similarity - Math.max(0, c.priorBoost ?? 0);
       const prev = rawLookup.get(c.identity);
-      if (prev === undefined || c.similarity > prev) rawLookup.set(c.identity, c.similarity);
+      if (prev === undefined || rawS > prev) rawLookup.set(c.identity, rawS);
     }
 
     const deduped: BoardCandidate[] = [];
