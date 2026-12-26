@@ -520,7 +520,7 @@ def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_mi
     # Backward propagation must never leak CARD-B onto the face-down frame 1
     assert bidir[1][0].cls == 1 and bidir[1][0].locked_card_id is None
 
-    # Finding 3 regression: default include_backs=False must ALSO block backward fill across a face->back->face flip!
+    # Regression: default include_backs=False must ALSO block backward fill across a face->back->face flip!
     g_flip_def = BoardGraph(BoardGraphConfig(include_backs=False, record_history=True))
     g_flip_def.step(0.0, [_make_obs(0, slot, card_id="CARD-A", name="Alpha", sim=0.49, margin=0.04, accepted=False, axis=0, cls=0)])
     g_flip_def.step(0.2, [BoardObservation(det_index=0, box=slot, det_score=0.95, cls=1)])
@@ -528,7 +528,7 @@ def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_mi
     bidir_def = g_flip_def.consolidate_bidirectional()
     assert bidir_def[0][0].locked_card_id is None and bidir_def[0][0].propagated_backward is False
 
-    # G1 + Finding 6 regression: wrong twin lock heals even at exact 5 Hz (0.2, 0.4, 0.6 where 0.6-0.2 = 0.39999999999999997)
+    # Regression: a wrong twin lock heals even at exact 5 Hz (0.2, 0.4, 0.6 where 0.6-0.2 = 0.39999999999999997)
     g_twin = BoardGraph()
     g_twin.step(0.0, [_make_obs(0, slot, card_id="WRONG-TWIN", name="Wrong", sim=0.78, margin=0.12, axis=0)])
     assert g_twin.step(0.2, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)]).tracks[0].locked_card_id == "WRONG-TWIN"
@@ -536,7 +536,7 @@ def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_mi
     healed = g_twin.step(0.6, [_make_obs(0, slot, card_id="TRUE-TWIN", name="True", sim=0.84, margin=0.18, axis=0)])
     assert healed.tracks[0].locked_card_id == "TRUE-TWIN"
 
-    # Finding 5 regression: multi-printing identity keeps max raw similarity (not last-write-wins)
+    # Regression: a multi-printing identity keeps max raw similarity (not last-write-wins)
     g_multi = BoardGraph(BoardGraphConfig(min_raw_sim_for_lock=0.50))
     mp_obs = BoardObservation(
         det_index=0,

@@ -26,6 +26,10 @@ break the public surface; this file names each break and how to migrate.
   refuses such a file and names the key. Loading one, in Python or with `loadSpatial` in the
   browser, still works as before but warns, so releases that are already live keep their spatial
   stage. New: `cardvision.spatial.spatial_config_problems` for publishers with their own tool.
+- **A `spatial.json` that names another `spatial.bin` is refused at publish:** when its
+  `index.sha256` or `index.bytes` does not match the file that ships with it,
+  `cardvision cdn publish-release --spatial` now stops before any upload. It used to publish, and a
+  loader that checks the hash then refused the index.
 
 ## [0.21.0] - 2026-12-26
 

@@ -182,7 +182,7 @@ describe("chooseRelease", () => {
     if (cCascadeFail.source === "remote") expect(cCascadeFail.pointer.id).toBe(ID);
     expect(tBrokenGpu.data[SKIP_KEY]).toMatchObject({ id: GPU_ID, sha256: gpuPtr.sha256, reason: "doc-sha" });
 
-    // Finding 2 regression: when BOTH Tier-1 WebGPU and Tier-2 WASM fail with recordable errors,
+    // Regression: when BOTH Tier-1 WebGPU and Tier-2 WASM fail with recordable errors,
     // both stay skip-listed (no ping-pong retrying on subsequent page loads!).
     const tBothBroken = setup({
       field: null,

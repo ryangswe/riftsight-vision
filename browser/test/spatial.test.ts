@@ -980,7 +980,7 @@ describe("spatial.bin format v2 (multi-scale CVSPAT\\0\\x02)", () => {
     );
     expect(abstained.candidates.every((c) => c.evidence === 0 && c.fused === 0.55)).toBe(true);
 
-    // Finding 4 regression: non-zero fine mask whose coarse blocks all fall below 75% visible abstains cleanly (no penalty!)
+    // Regression: a non-zero fine mask whose coarse blocks all fall below 75% visible abstains cleanly (no penalty!)
     const penStage = new SpatialStage(parseSpatialIndex(bin), {
       ...DEFAULT_SPATIAL_CONFIG,
       embeddingTopK: 5,
