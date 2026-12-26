@@ -1,7 +1,208 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* TabletopCV landing page (Holo Violet + Rose on Warm Paper).
-   Rule 1: paper is for words, the dark mat is for pixels.
-   Rule 2: no decorative colour; every hue on the stage carries a CV state. */
+/* TabletopCV landing page (Holo Violet + Rose — adaptive Light Warm Paper & Dark Obsidian).
+   Rule 1: alternating calm surfaces & washes carry words; the dark mat frames video pixels.
+   Rule 2: every accent hue on the stage carries a CV state; dark mode uses native brand tokens. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Adaptive semantic tokens (Light Warm Paper default + fallback before light-dark()) */
+  --bg-page: var(--paper);
+  --bg-alt: var(--paper-raised);
+  --bg-card: var(--paper-raised);
+  --fg: var(--ink);
+  --fg-2: var(--ink-2);
+  --fg-3: var(--ink-3);
+  --link: var(--primary-deep);
+  --link-underline: rgba(91, 33, 182, 0.38);
+  --border-subtle: var(--rule);
+  --keyline: var(--ink);
+
+  --wash-violet: rgba(167, 139, 250, 0.34);
+  --wash-rose: rgba(255, 107, 157, 0.24);
+
+  --lockon-text: var(--ink);
+  --lockon-border: var(--ink);
+  --lockon-node-bg: var(--paper-raised);
+
+  --btn-primary-bg: var(--ink);
+  --btn-primary-fg: var(--paper);
+  --btn-hover-bg: var(--lock);
+  --btn-hover-fg: var(--ink);
+  --btn-border: var(--ink);
+
+  --stage-ring: var(--ink);
+  --stage-shadow: 0 34px 60px -34px rgba(20, 18, 27, 0.56);
+
+  --popout-bg: var(--paper-raised);
+  --popout-border: var(--ink);
+  --popout-shadow: 0 26px 44px -22px rgba(20, 18, 27, 0.56);
+  --popout-fg: var(--ink);
+  --popout-fg-2: var(--ink-2);
+  --popout-fg-3: var(--ink-3);
+  --popout-dot-ring: var(--ink);
+
+  --code-bg: var(--stage);
+  --code-border: var(--ink);
+  --focus-color: var(--ink);
+}
+
+/* Reflect <meta name="color-scheme"> / data-theme overrides back into CSS color-scheme */
+:root:has(> head > meta[name="color-scheme"][content="dark"]),
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]),
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+/* Native dark tokens via system preference (when not pinned light) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(:has(> head > meta[name="color-scheme"][content="light"])) {
+    --bg-page: var(--stage);
+    --bg-alt: var(--stage-alt);
+    --bg-card: var(--stage-raised);
+    --fg: var(--stage-ink);
+    --fg-2: var(--stage-ink-2);
+    --fg-3: var(--stage-muted);
+    --link: var(--lock);
+    --link-underline: rgba(196, 181, 253, 0.42);
+    --border-subtle: var(--stage-rule);
+    --keyline: rgba(247, 244, 250, 0.28);
+
+    --header-bg: rgba(14, 13, 20, 0.88);
+    --header-rule: var(--stage-rule);
+    --header-fg: var(--stage-ink);
+    --header-link: var(--stage-muted);
+    --header-node-ring: var(--stage-ink);
+
+    --wash-violet: rgba(167, 139, 250, 0.14);
+    --wash-rose: rgba(255, 107, 157, 0.1);
+
+    --lockon-text: var(--ink);
+    --lockon-border: var(--stage-ink);
+    --lockon-node-bg: var(--stage);
+
+    --btn-primary-bg: var(--lock);
+    --btn-primary-fg: var(--ink);
+    --btn-hover-bg: var(--stage-ink);
+    --btn-hover-fg: var(--ink);
+    --btn-border: rgba(247, 244, 250, 0.34);
+
+    --stage-ring: rgba(247, 244, 250, 0.18);
+    --stage-shadow: 0 34px 64px -28px rgba(0, 0, 0, 0.72);
+
+    --popout-bg: var(--stage-raised);
+    --popout-border: rgba(247, 244, 250, 0.22);
+    --popout-shadow: 0 26px 48px -20px rgba(0, 0, 0, 0.78);
+    --popout-fg: var(--stage-ink);
+    --popout-fg-2: var(--stage-ink-2);
+    --popout-fg-3: var(--stage-muted);
+    --popout-dot-ring: var(--stage);
+
+    --code-bg: #09080e;
+    --code-border: var(--stage-rule);
+    --focus-color: var(--lock);
+  }
+}
+
+/* Explicit manual dark override */
+:root[data-theme="dark"],
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  --bg-page: var(--stage);
+  --bg-alt: var(--stage-alt);
+  --bg-card: var(--stage-raised);
+  --fg: var(--stage-ink);
+  --fg-2: var(--stage-ink-2);
+  --fg-3: var(--stage-muted);
+  --link: var(--lock);
+  --link-underline: rgba(196, 181, 253, 0.42);
+  --border-subtle: var(--stage-rule);
+  --keyline: rgba(247, 244, 250, 0.28);
+
+  --header-bg: rgba(14, 13, 20, 0.88);
+  --header-rule: var(--stage-rule);
+  --header-fg: var(--stage-ink);
+  --header-link: var(--stage-muted);
+  --header-node-ring: var(--stage-ink);
+
+  --wash-violet: rgba(167, 139, 250, 0.14);
+  --wash-rose: rgba(255, 107, 157, 0.1);
+
+  --lockon-text: var(--ink);
+  --lockon-border: var(--stage-ink);
+  --lockon-node-bg: var(--stage);
+
+  --btn-primary-bg: var(--lock);
+  --btn-primary-fg: var(--ink);
+  --btn-hover-bg: var(--stage-ink);
+  --btn-hover-fg: var(--ink);
+  --btn-border: rgba(247, 244, 250, 0.34);
+
+  --stage-ring: rgba(247, 244, 250, 0.18);
+  --stage-shadow: 0 34px 64px -28px rgba(0, 0, 0, 0.72);
+
+  --popout-bg: var(--stage-raised);
+  --popout-border: rgba(247, 244, 250, 0.22);
+  --popout-shadow: 0 26px 48px -20px rgba(0, 0, 0, 0.78);
+  --popout-fg: var(--stage-ink);
+  --popout-fg-2: var(--stage-ink-2);
+  --popout-fg-3: var(--stage-muted);
+  --popout-dot-ring: var(--stage);
+
+  --code-bg: #09080e;
+  --code-border: var(--stage-rule);
+  --focus-color: var(--lock);
+}
+
+/* Light-dark() progressive enhancement for native browser UI accent */
+@supports (color: light-dark(white, black)) {
+  :root {
+    accent-color: light-dark(var(--primary-deep), var(--lock));
+  }
+}
+
+/* Toggle option visibility & dark mark tile stroke (pure CSS, zero JS needed for OS sync) */
+.theme-opt-light {
+  display: none;
+}
+
+.theme-opt-dark {
+  display: inline-flex;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-opt-dark {
+    display: none;
+  }
+  :root:not([data-theme="light"]):not(:has(> head > meta[name="color-scheme"][content="light"])) .theme-opt-light {
+    display: inline-flex;
+  }
+  :root:not([data-theme="light"]):not(:has(> head > meta[name="color-scheme"][content="light"])) .tcv-mark-tile {
+    fill: #171521;
+    stroke: rgba(247, 244, 250, 0.22);
+    stroke-width: 2;
+  }
+}
+
+:root[data-theme="dark"] .theme-opt-dark,
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-opt-dark {
+  display: none;
+}
+
+:root[data-theme="dark"] .theme-opt-light,
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-opt-light {
+  display: inline-flex;
+}
+
+:root[data-theme="dark"] .tcv-mark-tile,
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .tcv-mark-tile {
+  fill: #171521;
+  stroke: rgba(247, 244, 250, 0.22);
+  stroke-width: 2;
+}
 
 *,
 *::before,
@@ -20,7 +221,6 @@
 html {
   scroll-behavior: smooth;
   scroll-padding-top: 80px;
-  accent-color: var(--primary-deep);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -37,8 +237,8 @@ html {
 
 body {
   margin: 0;
-  background: var(--paper);
-  color: var(--ink-2);
+  background: var(--bg-page);
+  color: var(--fg-2);
   font-family: var(--body);
   font-size: 1rem;
   line-height: 1.55;
@@ -53,7 +253,7 @@ body {
 }
 
 a {
-  color: var(--primary-deep);
+  color: var(--link);
   text-decoration: none;
   text-underline-offset: 0.24em;
 }
@@ -63,7 +263,7 @@ a:hover {
 }
 
 :focus-visible {
-  outline: 2px solid var(--ink);
+  outline: 2px solid var(--focus-color);
   outline-offset: 3px;
   border-radius: 6px;
 }
@@ -91,18 +291,20 @@ a:hover {
   left: 12px;
   z-index: 100;
   padding: 10px 14px;
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
   font-size: 0.875rem;
   font-weight: 600;
   border-radius: var(--radius-sm);
   text-decoration: none;
 }
 
-/* ---- Hero: Warm Paper with 2-color Violet + Rose radial washes ------------ */
+/* ---- Section 1 (Hero): Warm Paper / Obsidian + Violet & Rose radial wash -- */
 .hero {
   position: relative;
-  padding: 36px 0 64px;
+  isolation: isolate;
+  padding: 36px 0 60px;
+  background: var(--bg-page);
   text-align: center;
   overflow-x: clip;
 }
@@ -114,13 +316,13 @@ a:hover {
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(52% 58% at 88% 4%, rgba(167, 139, 250, 0.34), transparent 70%),
-    radial-gradient(46% 52% at 6% 78%, rgba(255, 107, 157, 0.24), transparent 72%);
+    radial-gradient(52% 58% at 88% 4%, var(--wash-violet), transparent 70%),
+    radial-gradient(46% 52% at 6% 78%, var(--wash-rose), transparent 72%);
 }
 
 h1 {
   margin: 0;
-  color: var(--ink);
+  color: var(--fg);
   font-family: var(--display);
   font-weight: 800;
   font-size: clamp(2.25rem, 1.3rem + 3.4vw, 4.05rem);
@@ -135,6 +337,7 @@ h1 {
   z-index: 0;
   display: inline-block;
   padding: 0 0.16em;
+  color: var(--lockon-text);
   white-space: nowrap;
 }
 
@@ -143,7 +346,7 @@ h1 {
   inset: 0.07em 0 0;
   z-index: -1;
   background: var(--lock);
-  border: 3px solid var(--ink);
+  border: 3px solid var(--lockon-border);
   border-radius: 8px;
   transform: rotate(-1.6deg);
 }
@@ -154,8 +357,8 @@ h1 {
   height: 15px;
   margin: -8px;
   border-radius: 50%;
-  background: var(--paper-raised);
-  border: 3px solid var(--ink);
+  background: var(--lockon-node-bg);
+  border: 3px solid var(--lockon-border);
 }
 
 .lockon i:nth-child(1) { left: 0; top: 0; }
@@ -168,7 +371,7 @@ h1 {
   margin: 18px auto 0;
   font-size: 1.125rem;
   line-height: 1.5;
-  color: var(--ink-2);
+  color: var(--fg-2);
   text-wrap: pretty;
 }
 
@@ -187,43 +390,45 @@ h1 {
   justify-content: center;
   min-block-size: 46px;
   padding: 10px 20px;
-  border: 1.5px solid var(--ink);
+  border: 1.5px solid var(--btn-border);
   border-radius: var(--radius-md);
   background: transparent;
-  color: var(--ink);
+  color: var(--fg);
   font-family: var(--body);
   font-size: 0.9375rem;
   font-weight: 600;
   line-height: 1.2;
   text-decoration: none;
-  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+  transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out), border-color 160ms var(--ease-out);
 }
 
 .btn.primary {
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
 }
 
 .btn:hover {
-  background: var(--lock);
-  color: var(--ink);
+  background: var(--btn-hover-bg);
+  border-color: var(--btn-hover-bg);
+  color: var(--btn-hover-fg);
   text-decoration: none;
 }
 
 .meta {
   margin-left: 6px;
-  color: var(--ink-3);
+  color: var(--fg-3);
   font-size: 0.84375rem;
 }
 
-/* ---- Dark Camera Stage + Right-Rail Paper Pop-out ------------------------- */
+/* ---- Dark Camera Stage + Right-Rail Pop-out ------------------------------- */
 .stage {
   margin: 30px auto 0;
   max-width: 1120px;
   text-align: left;
 }
 
-/* Right-rail grid reserves space for the paper pop-out so real far-right cards stay unobstructed. */
+/* Right-rail grid reserves space for the pop-out so real far-right cards stay unobstructed. */
 .stage-shell {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 216px;
@@ -243,7 +448,8 @@ h1 {
   overflow: hidden;
   border-radius: var(--radius-stage);
   background: var(--stage);
-  box-shadow: 0 34px 60px -34px rgba(20, 18, 27, 0.56), 0 0 0 1px var(--ink);
+  color-scheme: dark;
+  box-shadow: var(--stage-shadow), 0 0 0 1px var(--stage-ring);
 }
 
 .stage-still {
@@ -491,7 +697,7 @@ h1 {
   gap: 8px 16px;
   flex-wrap: wrap;
   margin: 10px 2px 0;
-  color: var(--ink-2);
+  color: var(--fg-2);
   font-family: var(--mono);
   font-size: 0.6875rem;
   font-weight: 500;
@@ -505,11 +711,11 @@ h1 {
   margin-right: 6px;
   border-radius: 50%;
   background: var(--s);
-  box-shadow: 0 0 0 1.5px var(--ink);
+  box-shadow: 0 0 0 1.5px var(--popout-dot-ring);
   vertical-align: -1px;
 }
 
-/* Paper pop-out docked cleanly on the right rail, gently kissing the stage border */
+/* Pop-out card docked cleanly on the right rail, gently kissing the stage border */
 .popout {
   position: relative;
   z-index: 5;
@@ -517,8 +723,8 @@ h1 {
   width: 240px;
   padding: 12px;
   border-radius: var(--radius-lg);
-  background: var(--paper-raised);
-  box-shadow: 0 26px 44px -22px rgba(20, 18, 27, 0.56), 0 0 0 1px var(--ink);
+  background: var(--popout-bg);
+  box-shadow: var(--popout-shadow), 0 0 0 1px var(--popout-border);
   rotate: 1.5deg;
 }
 
@@ -561,7 +767,7 @@ h1 {
 }
 
 .readout strong {
-  color: var(--ink);
+  color: var(--popout-fg);
   font-family: var(--display);
   font-weight: 700;
   font-size: 1.25rem;
@@ -571,7 +777,7 @@ h1 {
 }
 
 .readout code {
-  color: var(--ink-2);
+  color: var(--popout-fg-2);
   font-family: var(--mono);
   font-size: 0.75rem;
   font-weight: 500;
@@ -582,7 +788,7 @@ h1 {
   display: flex;
   align-items: center;
   gap: 7px;
-  color: var(--ink-3);
+  color: var(--popout-fg-3);
   font-size: 0.8125rem;
 }
 
@@ -593,7 +799,7 @@ h1 {
   flex-shrink: 0;
   border-radius: 50%;
   background: var(--lock);
-  box-shadow: 0 0 0 1.5px var(--ink);
+  box-shadow: 0 0 0 1.5px var(--popout-dot-ring);
 }
 
 .popout[data-state="held"] .readout span::before {
@@ -604,22 +810,27 @@ h1 {
   background: var(--rot);
 }
 
-/* ---- Built on TabletopCV strip (visible directly under the stage) --------- */
+/* ---- Built on TabletopCV strip (no top divider line — flows smoothly from hero) ---- */
 .built-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 1120px;
+  margin: 28px auto 0;
+  padding-top: 4px;
+  text-align: left;
+}
+
+.built-row {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 14px 28px;
-  max-width: 1120px;
-  margin: 28px auto 0;
-  padding-top: 20px;
-  border-top: 1px solid var(--rule);
-  text-align: left;
+  gap: 12px 28px;
 }
 
 .built-label {
-  color: var(--ink-3);
+  color: var(--fg-3);
   font-family: var(--mono);
   font-size: 0.75rem;
   font-weight: 600;
@@ -634,7 +845,7 @@ h1 {
   padding: 0;
   display: flex;
   flex-wrap: wrap;
-  gap: 12px 28px;
+  gap: 10px 26px;
 }
 
 .built-strip li {
@@ -646,30 +857,48 @@ h1 {
 }
 
 .built-strip a {
-  color: var(--ink);
+  color: var(--fg);
   font-weight: 600;
   text-decoration: underline;
-  text-decoration-color: rgba(91, 33, 182, 0.38);
+  text-decoration-color: var(--link-underline);
 }
 
 .built-strip a:hover {
-  color: var(--primary-deep);
-  text-decoration-color: var(--primary-deep);
+  color: var(--link);
+  text-decoration-color: var(--link);
 }
 
 .built-strip span {
-  color: var(--ink-3);
+  color: var(--fg-3);
 }
 
-/* ---- Proof Ledger (Receipt layout on Warm Paper) -------------------------- */
+.built-tag {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  color: var(--fg-3);
+}
+
+.built-invite {
+  margin: 2px 0 0;
+  color: var(--fg-3);
+  font-size: 0.8125rem;
+}
+
+.built-invite a {
+  color: var(--link);
+  font-weight: 500;
+}
+
+/* ---- Section 2 (Proof Ledger): Clean solid alternating surface ------------ */
 .proof {
-  padding: 64px 0 72px;
-  border-top: 1px solid var(--rule);
+  padding: 68px 0 76px;
+  background: var(--bg-alt);
+  border-top: 1px solid var(--border-subtle);
 }
 
 h2 {
-  margin: 0 0 22px;
-  color: var(--ink);
+  margin: 0 0 24px;
+  color: var(--fg);
   font-family: var(--display);
   font-weight: 700;
   font-size: clamp(1.55rem, 1.15rem + 1.5vw, 2.2rem);
@@ -680,47 +909,67 @@ h2 {
 
 .ledger {
   margin: 0;
-  border-top: 1.5px solid var(--ink);
+  padding-top: 28px;
+  display: grid;
+  gap: 28px;
+  border-top: 1.5px solid var(--keyline);
 }
 
 .ledger > div {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
-  gap: 8px 32px;
-  align-items: baseline;
-  padding: 22px 0;
-  border-bottom: 1px solid var(--rule);
+  gap: 8px 36px;
+  align-items: start;
 }
 
 .ledger dt {
-  color: var(--ink);
+  margin: 0;
+  color: var(--fg);
   font-family: var(--display);
   font-weight: 800;
   font-size: clamp(1.85rem, 1.4rem + 1.4vw, 2.375rem);
-  line-height: 1.05;
+  line-height: 0.96;
   letter-spacing: -0.035em;
   font-variant-numeric: tabular-nums;
 }
 
 .ledger dd {
   margin: 0;
+  padding-top: 2px;
   max-width: 70ch;
   font-size: 0.96875rem;
-  color: var(--ink-2);
+  line-height: 1.55;
+  color: var(--fg-2);
   text-wrap: pretty;
 }
 
 .ledger strong {
   display: block;
-  margin-bottom: 2px;
-  color: var(--ink);
+  margin-bottom: 4px;
+  color: var(--fg);
   font-weight: 600;
+  line-height: 1.3;
 }
 
-/* ---- Pick Your Path (Accessible Tabs on Warm Paper) ----------------------- */
+/* ---- Section 3 (Pick Your Path): Alternating soft mirrored Violet/Rose wash */
 .start {
-  padding: 64px 0 88px;
-  border-top: 1px solid var(--rule);
+  position: relative;
+  isolation: isolate;
+  padding: 68px 0 92px;
+  background: var(--bg-page);
+  border-top: 1px solid var(--border-subtle);
+  overflow-x: clip;
+}
+
+.start::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(50% 60% at 10% 88%, var(--wash-violet), transparent 72%),
+    radial-gradient(46% 56% at 92% 12%, var(--wash-rose), transparent 72%);
 }
 
 .tabs {
@@ -732,7 +981,7 @@ h2 {
   display: flex;
   flex-wrap: wrap;
   gap: 4px 28px;
-  border-bottom: 1px solid var(--rule);
+  border-bottom: 1px solid var(--border-subtle);
 }
 
 .tablist [role="tab"] {
@@ -742,7 +991,7 @@ h2 {
   padding: 10px 2px 12px;
   border: 0;
   background: transparent;
-  color: var(--ink-3);
+  color: var(--fg-3);
   font-family: var(--body);
   font-size: 0.9375rem;
   font-weight: 600;
@@ -754,7 +1003,7 @@ h2 {
 
 .tablist [role="tab"]:hover,
 .tablist [role="tab"][aria-selected="true"] {
-  color: var(--ink);
+  color: var(--fg);
 }
 
 /* Selected underline via border on ::after — visible in Forced Colors Mode. */
@@ -762,7 +1011,7 @@ h2 {
   content: "";
   position: absolute;
   inset: auto 0 0;
-  border-block-end: 2.5px solid var(--ink);
+  border-block-end: 2.5px solid var(--fg);
 }
 
 /* Padding & borders live on inner .path-card so hidden="until-found" leaves zero strips. */
@@ -793,8 +1042,8 @@ h2 {
   min-width: 0;
   max-width: 100%;
   padding: 28px;
-  background: var(--paper-raised);
-  border: 1px solid var(--rule);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
 }
 
@@ -807,7 +1056,7 @@ h2 {
 
 .path-prose h3 {
   margin: 0 0 10px;
-  color: var(--ink);
+  color: var(--fg);
   font-family: var(--display);
   font-size: 1.25rem;
   font-weight: 700;
@@ -818,7 +1067,7 @@ h2 {
 .path-intro {
   margin: 0 0 20px;
   max-width: 62ch;
-  color: var(--ink-2);
+  color: var(--fg-2);
   font-size: 0.96875rem;
   line-height: 1.6;
   text-wrap: pretty;
@@ -832,12 +1081,12 @@ h2 {
 
 .path-aside {
   padding-left: 32px;
-  border-left: 1px solid var(--rule);
+  border-left: 1px solid var(--border-subtle);
 }
 
 .path-aside h4 {
   margin: 0 0 14px;
-  color: var(--ink-3);
+  color: var(--fg-3);
   font-size: 0.8125rem;
   font-weight: 600;
 }
@@ -858,23 +1107,23 @@ h2 {
 }
 
 .built-list a {
-  color: var(--ink);
+  color: var(--fg);
   font-size: 0.9375rem;
   font-weight: 600;
   text-decoration: underline;
-  text-decoration-color: rgba(91, 33, 182, 0.35);
+  text-decoration-color: var(--link-underline);
 }
 
 .built-list a:hover {
-  color: var(--primary-deep);
+  color: var(--link);
 }
 
 .built-list span {
-  color: var(--ink-3);
+  color: var(--fg-3);
   font-size: 0.84375rem;
 }
 
-/* ---- Code Blocks & Copy Buttons (Dark stage code well on paper card) ------ */
+/* ---- Code Blocks & Copy Buttons (Component-specific dark surface) --------- */
 .code-stack {
   display: flex;
   flex-direction: column;
@@ -887,8 +1136,10 @@ h2 {
   position: relative;
   min-width: 0;
   max-width: 100%;
-  background: var(--stage);
-  border: 1px solid var(--ink);
+  color-scheme: dark;
+  background: var(--code-bg);
+  color: var(--stage-ink);
+  border: 1px solid var(--code-border);
   border-radius: var(--radius-md);
 }
 
@@ -995,23 +1246,24 @@ h2 {
   gap: 10px 22px;
   margin-top: 20px;
   padding-top: 18px;
-  border-top: 1px solid var(--rule);
+  border-top: 1px solid var(--border-subtle);
   font-size: 0.875rem;
 }
 
 .starter-label {
-  color: var(--ink-3);
+  color: var(--fg-3);
 }
 
 .starter-links a {
-  color: var(--primary-deep);
+  color: var(--link);
   font-weight: 600;
 }
 
-/* ---- Footer --------------------------------------------------------------- */
+/* ---- Footer (Clean solid surface) ----------------------------------------- */
 .site-footer {
   padding: 36px 0 48px;
-  border-top: 1px solid var(--rule);
+  background: var(--bg-alt);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .footer-row {
@@ -1030,16 +1282,16 @@ h2 {
 }
 
 .footer-links a {
-  color: var(--ink-2);
+  color: var(--fg-2);
 }
 
 .footer-links a:hover {
-  color: var(--ink);
+  color: var(--fg);
 }
 
 .footer-note {
   margin: 0;
-  color: var(--ink-3);
+  color: var(--fg-3);
   font-size: 0.8125rem;
 }
 
@@ -1080,7 +1332,7 @@ h2 {
     padding-left: 0;
     padding-top: 24px;
     border-left: 0;
-    border-top: 1px solid var(--rule);
+    border-top: 1px solid var(--border-subtle);
   }
 }
 

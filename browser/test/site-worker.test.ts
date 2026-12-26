@@ -155,6 +155,8 @@ describe("tabletop.cv Cloudflare Worker", () => {
       "/demo/index.html": { body: "<!doctype html><html></html>", contentType: "text/html; charset=utf-8" },
       "/inspect/index.html": { body: "<!doctype html><html></html>", contentType: "text/html; charset=utf-8" },
       "/fonts/inter-latin-wght-normal.woff2": { body: "woff", contentType: "font/woff2" },
+      "/media/manifest.json": { body: "{}", contentType: "application/json" },
+      "/media/reel-web.mp4": { body: "mp4", contentType: "video/mp4" },
     });
     const { ctx } = makeCtx();
 
@@ -184,6 +186,12 @@ describe("tabletop.cv Cloudflare Worker", () => {
 
     const fontRes = await handleRequest(new Request("https://tabletop.cv/fonts/inter-latin-wght-normal.woff2"), { ASSETS: assets }, ctx);
     expect(fontRes.headers.get("Cache-Control")).toContain("immutable");
+
+    const mediaManifestRes = await handleRequest(new Request("https://tabletop.cv/media/manifest.json"), { ASSETS: assets }, ctx);
+    expect(mediaManifestRes.headers.get("Cache-Control")).toBe("public, max-age=60");
+
+    const mediaVideoRes = await handleRequest(new Request("https://tabletop.cv/media/reel-web.mp4"), { ASSETS: assets }, ctx);
+    expect(mediaVideoRes.headers.get("Cache-Control")).toBe("public, max-age=86400");
   });
 });
 
@@ -208,7 +216,10 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
       expect(lower, `banned term ${banned}`).not.toContain(banned);
     }
 
-    // Modern Web Guidance accessible tabs & copy buttons + OG/Twitter metadata + required links.
+    // Modern Web Guidance accessible tabs, dark-mode toggle & copy buttons + OG/Twitter metadata + required links.
+    expect(html).toContain('<meta name="color-scheme" content="light dark">');
+    expect(html).toContain('<script src="/theme-init.js"></script>');
+    expect(html).toContain('id="theme-toggle"');
     expect(html).toContain('role="tablist"');
     expect(html).toContain('focusgroup="tablist nomemory"');
     expect(html).toContain('hidden="until-found"');
@@ -218,7 +229,9 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(html).toContain('href="/demo/"');
     expect(html).toContain('href="/inspect/"');
     expect(html).toContain('href="/notices.txt"');
-    expect(html).toContain("hello@tabletop.cv");
+    expect(html).toContain("support@tabletop.cv");
+    expect(html).not.toContain("hello@");
+    expect(html).toContain('id="community-projects"');
   });
 
   it("matches live Cloudflare Worker configuration in site/wrangler.jsonc", () => {
@@ -258,6 +271,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(built.files.every((f) => f.bytes < CLOUDFLARE_MAX_ASSET_BYTES)).toBe(true);
     expect(existsSync(join(out, "index.html"))).toBe(true);
     expect(existsSync(join(out, "brand.css"))).toBe(true);
+    expect(existsSync(join(out, "theme-init.js"))).toBe(true);
     expect(existsSync(join(out, "demo", "index.html"))).toBe(true);
     expect(existsSync(join(out, "inspect", "index.html"))).toBe(true);
     expect(existsSync(join(out, "notices.txt"))).toBe(true);

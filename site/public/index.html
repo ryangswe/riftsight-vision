@@ -4,7 +4,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
+  <script src="/theme-init.js"></script>
   <title>TabletopCV — Open card vision for any TCG</title>
   <meta name="description" content="Detect, track, and name cards in live gameplay video and streams. Runs locally in browsers and Python — zero cloud fees, zero training.">
   <meta property="og:type" content="website">
@@ -30,7 +31,7 @@
     <div class="tcv-header-inner">
       <a class="tcv-brand" href="/" aria-label="TabletopCV home">
         <svg viewBox="0 0 64 64" aria-hidden="true">
-          <rect width="64" height="64" rx="14" fill="#14121B"/>
+          <rect class="tcv-mark-tile" width="64" height="64" rx="14" fill="#14121B"/>
           <path d="M22 12 48 17 43 53 14 46Z" fill="#C4B5FD" stroke="#C4B5FD" stroke-width="5" stroke-linejoin="round"/>
           <g fill="#F7F4FA" stroke="#14121B" stroke-width="2.5">
             <circle cx="22" cy="12" r="5"/>
@@ -46,6 +47,16 @@
         <a class="tcv-wide" href="/inspect/">Inspector</a>
         <a class="tcv-wide" href="https://github.com/ryangswe/tabletopcv#documentation" rel="noopener noreferrer">Docs</a>
         <a href="https://github.com/ryangswe/tabletopcv" rel="noopener noreferrer">GitHub</a>
+        <button type="button" class="tcv-theme-toggle" id="theme-toggle">
+          <span class="theme-opt-dark">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+            <span class="visually-hidden">Switch to dark theme</span>
+          </span>
+          <span class="theme-opt-light">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+            <span class="visually-hidden">Switch to light theme</span>
+          </span>
+        </button>
       </nav>
     </div>
   </header>
@@ -177,21 +188,32 @@
         </figure>
 
         <div class="built-bar" aria-label="Projects built on TabletopCV">
-          <span class="built-label">Built on TabletopCV</span>
-          <ul class="built-strip">
-            <li>
-              <a href="https://riftsight.gg" rel="noopener noreferrer">RiftSight</a>
-              <span>Riftbound hover extension &amp; broadcast overlay</span>
-            </li>
-            <li>
-              <a href="https://github.com/ryangswe/kenbunshoku" rel="noopener noreferrer">Kenbunshoku</a>
-              <span>One Piece Card Game hover extension</span>
-            </li>
-            <li>
-              <a href="https://github.com/ryangswe/duelsight" rel="noopener noreferrer">DuelSight</a>
-              <span>Yu-Gi-Oh! tabletop companion</span>
-            </li>
-          </ul>
+          <div class="built-row">
+            <span class="built-label">Built on TabletopCV</span>
+            <ul class="built-strip">
+              <li>
+                <a href="https://riftsight.gg" rel="noopener noreferrer">RiftSight</a>
+                <span>Riftbound hover extension &amp; broadcast overlay</span>
+              </li>
+              <li>
+                <a href="https://github.com/ryangswe/kenbunshoku" rel="noopener noreferrer">Kenbunshoku</a>
+                <span>One Piece Card Game hover extension</span>
+              </li>
+              <li>
+                <a href="https://github.com/ryangswe/duelsight" rel="noopener noreferrer">DuelSight</a>
+                <span>Yu-Gi-Oh! tabletop companion</span>
+              </li>
+            </ul>
+          </div>
+          <div class="built-row built-community" id="community-projects-row" hidden>
+            <span class="built-label">Community projects</span>
+            <ul class="built-strip" id="community-projects"></ul>
+          </div>
+          <p class="built-invite">
+            Built something with TabletopCV? Share it via
+            <a href="https://github.com/ryangswe/tabletopcv/issues" rel="noopener noreferrer">GitHub</a>
+            or <a href="mailto:support@tabletop.cv">support@tabletop.cv</a>.
+          </p>
         </div>
       </div>
     </section>
@@ -358,7 +380,7 @@ tabletopcv try "$GAME/cards.csv" --images "$GAME/images" --video "$GAME/video.mp
         <a href="https://pypi.org/project/tabletopcv/" rel="noopener noreferrer">PyPI (v0.21.0)</a>
         <a href="https://www.npmjs.com/package/@tabletopcv/core" rel="noopener noreferrer">npm (@tabletopcv/core)</a>
         <a href="/notices.txt">Third-party notices</a>
-        <a href="mailto:hello@tabletop.cv">hello@tabletop.cv</a>
+        <a href="mailto:support@tabletop.cv">support@tabletop.cv</a>
       </nav>
       <p class="footer-note">
         Apache-2.0 open source. Independent fan and developer toolkit; not endorsed by Riot Games,

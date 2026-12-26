@@ -27,7 +27,7 @@
 }
 
 :root {
-  /* Paper surfaces & inks */
+  /* Raw light paper surfaces & inks */
   --paper: #f7f4fa;
   --paper-raised: #fcf9fe;
   --paper-sunk: #ece6f2;
@@ -36,10 +36,12 @@
   --ink-3: #686276;
   --rule: rgba(20, 18, 27, 0.14);
 
-  /* Dark camera stage surfaces & inks */
+  /* Raw dark camera-stage surfaces & inks */
   --stage: #0e0d14;
+  --stage-alt: #13111c;
   --stage-raised: #171521;
   --stage-ink: #f7f4fa;
+  --stage-ink-2: #c9c4d6;
   --stage-muted: #a4a0b3;
   --stage-rule: rgba(247, 244, 250, 0.14);
   --scrim: rgba(14, 13, 20, 0.86);
@@ -52,6 +54,13 @@
   --rot: #5ce1e6;
   --selected: #ffffff;
   --casing: rgba(8, 7, 12, 0.78);
+
+  /* Adaptive header tokens (default light; overridden by landing dark mode) */
+  --header-bg: rgba(247, 244, 250, 0.86);
+  --header-rule: var(--rule);
+  --header-fg: var(--ink);
+  --header-link: var(--ink-2);
+  --header-node-ring: var(--ink);
 
   /* Typography */
   --display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
@@ -66,10 +75,10 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* ---- Shared Top Header (Paper on /, Dark Stage on /demo/ and /inspect/) ---- */
+/* ---- Shared Top Header (Adaptive on /, Dark Stage on /demo/ and /inspect/) ---- */
 .tcv-header {
-  border-bottom: 1px solid var(--rule);
-  background: rgba(247, 244, 250, 0.86);
+  border-bottom: 1px solid var(--header-rule);
+  background: var(--header-bg);
   backdrop-filter: blur(10px);
   position: sticky;
   top: 0;
@@ -91,7 +100,7 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  color: var(--ink);
+  color: var(--header-fg);
   font-family: var(--display);
   font-weight: 800;
   font-size: 1.3125rem;
@@ -118,7 +127,7 @@
   margin: 0 0.13em 0 0.12em;
   border-radius: 50%;
   background: var(--lock);
-  box-shadow: 0 0 0 2px var(--ink);
+  box-shadow: 0 0 0 2px var(--header-node-ring);
   vertical-align: 0.04em;
 }
 
@@ -126,14 +135,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 26px;
+  gap: 8px 24px;
   font-family: var(--body);
   font-size: 0.90625rem;
   font-weight: 500;
 }
 
 .tcv-nav a {
-  color: var(--ink-2);
+  color: var(--header-link);
   text-decoration: none;
   padding: 6px 0;
   transition: color 140ms var(--ease-out);
@@ -141,15 +150,45 @@
 
 .tcv-nav a:hover,
 .tcv-nav a[aria-current="page"] {
-  color: var(--ink);
+  color: var(--header-fg);
   text-decoration: underline;
   text-underline-offset: 0.3em;
 }
 
+/* Subtle minimal color-scheme toggle in the header */
+.tcv-theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 34px;
+  min-block-size: 34px;
+  padding: 6px;
+  border: 1px solid var(--header-rule);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--header-link);
+  cursor: pointer;
+  transition: color 140ms var(--ease-out), border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.tcv-theme-toggle:hover {
+  color: var(--header-fg);
+  border-color: var(--header-fg);
+}
+
+.tcv-theme-toggle svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
 /* Dark camera-stage header variant used on /demo/ and /inspect/ */
 .tcv-header--dark {
-  background: rgba(14, 13, 20, 0.92);
-  border-bottom-color: var(--stage-rule);
+  --header-bg: rgba(14, 13, 20, 0.92);
+  --header-rule: var(--stage-rule);
+  --header-fg: var(--stage-ink);
+  --header-link: var(--stage-muted);
+  --header-node-ring: var(--stage-ink);
   margin: calc(var(--space-5, 24px) * -1) calc(var(--space-5, 24px) * -1) var(--space-5, 24px);
 }
 
@@ -157,23 +196,6 @@
   width: 100%;
   max-width: var(--page-width, 1120px);
   padding-inline: var(--space-5, 24px);
-}
-
-.tcv-header--dark .tcv-brand {
-  color: var(--stage-ink);
-}
-
-.tcv-header--dark .tcv-node {
-  box-shadow: 0 0 0 2px var(--stage-ink);
-}
-
-.tcv-header--dark .tcv-nav a {
-  color: var(--stage-muted);
-}
-
-.tcv-header--dark .tcv-nav a:hover,
-.tcv-header--dark .tcv-nav a[aria-current="page"] {
-  color: var(--stage-ink);
 }
 
 .tcv-header--dark .tcv-nav a[aria-current="page"] {
@@ -191,7 +213,7 @@
     padding-inline: 18px;
   }
   .tcv-nav {
-    gap: 6px 16px;
+    gap: 6px 14px;
     font-size: 0.875rem;
   }
   .tcv-nav .tcv-wide {
