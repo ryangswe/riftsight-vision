@@ -19,3 +19,8 @@ venv/
 
 # What the labeling tool makes when it is started in this checkout (the toy example, exports)
 work/
+
+# TabletopCV Cloudflare Workers site build & local Wrangler state
+site/dist/
+site/.wrangler/
+site/node_modules/

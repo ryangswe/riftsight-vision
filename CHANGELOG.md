@@ -9,6 +9,15 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Added
+
+- **TabletopCV showcase site & hosted Cloudflare Workers demo (`site/`):**
+  - Added Cloudflare Workers Static Assets project (`site/wrangler.jsonc`, `site/worker/index.ts`, `site/build.mjs`, `site/README.md`) serving the showcase landing page (`site/public/`), hosted `/demo/` (via `browser/scripts/pages.mjs`), and hosted `/inspect/`.
+  - Streams `onnxruntime-web`'s `26.51 MiB` `ort-wasm-simd-threaded.jsep.wasm` sequentially from `<14 MiB` static chunks (`/_chunks/manifest.json`) via `TransformStream` to stay strictly under Cloudflare Workers Static Assets' 25 MiB per-asset limit without an external CDN or extra bucket, enforces `301` redirects from secondary domains (`www.tabletop.cv`, `tabletopcv.com`, `www.tabletopcv.com`) to `https://tabletop.cv`, and sets route-scoped CSP and security headers.
+  - Added unit and end-to-end build/streaming verification tests in `browser/test/site-worker.test.ts`.
+- **Hosted `/inspect/` presets & local spatial auto-attach (`browser/demo/inspect.ts`):**
+  - Automatically attaches local `spatial.json` + `spatial.bin` when opening a `tabletopcv try` release folder in the inspector, adds a clear WebAssembly CPU fallback status note when WebGPU is unavailable, and supports opt-in hosted quick-load presets via `<meta name="tabletopcv-inspect-presets">`.
+
 ## [0.21.0] - 2026-12-26
 
 First **TabletopCV** release (`ryangswe/tabletopcv`, PyPI `tabletopcv`, npm `@tabletopcv/core`,
