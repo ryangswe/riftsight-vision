@@ -28,12 +28,12 @@ node site/build.mjs --toy /tmp/tabletopcv-toy --media "/path/to/media-dir"
 Preview locally with Wrangler:
 
 ```bash
-cd site && CLOUDFLARE_API_TOKEN= wrangler dev --local
+cd site && npx wrangler dev --local
 ```
 
 ## Deploy
 
-Only deploy with explicit owner approval from a clean, merged `main`:
+Deploy only from a clean, merged `main` branch:
 
 ```bash
 cd site && wrangler deploy --dry-run

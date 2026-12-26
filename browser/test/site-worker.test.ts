@@ -360,6 +360,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
 
     const html = readFileSync(join(out, "index.html"), "utf-8");
     expect(html).toContain('<meta name="tabletopcv-media" content="/media/manifest.json">');
+    expect(html).toContain('<div class="frame" id="stage-frame" data-has-media="true">');
     expect(html).toContain('src="/media/games/riftbound/still.webp"');
     expect(html).toContain('fetchpriority="high"');
     expect(html).toContain('src="/media/games/riftbound/thumbs/OGN-042.webp"');

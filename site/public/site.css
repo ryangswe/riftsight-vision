@@ -9,6 +9,14 @@
   box-sizing: border-box;
 }
 
+[hidden]:not([hidden="until-found"]) {
+  display: none !important;
+}
+
+[data-has-media="true"] #stage-fallback {
+  display: none;
+}
+
 html {
   scroll-behavior: smooth;
   scroll-padding-top: 80px;
@@ -772,6 +780,15 @@ h2 {
   max-width: 100%;
 }
 
+.tab-panels > [role="tabpanel"][hidden="until-found"] {
+  pointer-events: none;
+  z-index: 0;
+}
+
+.tab-panels > [role="tabpanel"]:not([hidden]) {
+  z-index: 1;
+}
+
 .path-card {
   min-width: 0;
   max-width: 100%;
@@ -880,6 +897,7 @@ h2 {
   max-width: 100%;
   padding: 16px 56px 16px 18px;
   overflow-x: auto;
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
   font-family: var(--mono);
   font-size: 0.84375rem;
@@ -893,6 +911,7 @@ h2 {
 
 .copyable .copy {
   position: absolute;
+  z-index: 2;
   inset-block-start: 10px;
   inset-inline-end: 10px;
   display: inline-flex;

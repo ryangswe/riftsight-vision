@@ -205,12 +205,14 @@ function initRealMediaStage(manifest) {
     return;
   }
 
-  if (fallbackGroup) fallbackGroup.setAttribute("hidden", "");
+  fallbackGroup?.remove();
+  frameEl.dataset.hasMedia = "true";
   if (slotEl) slotEl.textContent = "Real tabletop frame · hover or select any card";
 
-  // Wire optional deploy-time Hero Reel toggle.
+  // Wire optional deploy-time Hero Reel toggle (keep strictly hidden when absent).
   const reelUrl = safeMediaUrl(manifest.reel);
   const posterUrl = safeMediaUrl(manifest.reelPoster);
+  if (reelToggle) reelToggle.hidden = !reelUrl;
   if (reelUrl && reelToggle && reelLayer && videoEl instanceof HTMLVideoElement) {
     reelToggle.hidden = false;
     if (posterUrl) videoEl.poster = posterUrl;
@@ -330,24 +332,42 @@ function initRealMediaStage(manifest) {
       g.append(ring);
       cardRings.push(ring);
 
+      let tagInfo = null;
       if (card.showTag) {
         const minX = Math.min(...pts.map((p) => p[0]));
         const minY = Math.min(...pts.map((p) => p[1]));
         const label = tagTextForCard(card);
-        const tagW = Math.max(140, label.length * 12.6 + 26);
+        const tagW = Math.max(156, label.length * 14.8 + 34);
         const tx = Math.max(16, Math.min(minX, W - tagW - 16));
         const ty = Math.max(60, minY - 50);
         const tag = svgEl("g", { class: `tag ${cls}`, transform: `translate(${tx.toFixed(1)} ${ty.toFixed(1)})` });
         const inner = svgEl("g");
-        inner.append(svgEl("rect", { width: tagW.toFixed(0), height: 40, rx: 8 }));
-        const text = svgEl("text", { x: 13, y: 27 });
+        const rect = svgEl("rect", { width: tagW.toFixed(0), height: 40, rx: 8 });
+        const text = svgEl("text", { x: 14, y: 27 });
         text.textContent = label;
-        inner.append(text);
+        inner.append(rect, text);
         tag.append(inner);
         g.append(tag);
+        tagInfo = { tag, rect, text, minX, ty, labelLen: label.length };
       }
 
       dynamicGroup.append(g);
+
+      // Fit tag pill width to measured glyph length (and keep safe Martian Mono floor pre-font-load).
+      const fitTag = () => {
+        if (!tagInfo || typeof tagInfo.text.getComputedTextLength !== "function") return;
+        const measured = tagInfo.text.getComputedTextLength();
+        if (measured > 0) {
+          const exactW = Math.max(Math.ceil(measured + 28), Math.ceil(tagInfo.labelLen * 14.8 + 34));
+          tagInfo.rect.setAttribute("width", String(exactW));
+          const exactTx = Math.max(16, Math.min(tagInfo.minX, W - exactW - 16));
+          tagInfo.tag.setAttribute("transform", `translate(${exactTx.toFixed(1)} ${tagInfo.ty.toFixed(1)})`);
+        }
+      };
+      fitTag();
+      if (document.fonts && typeof document.fonts.ready?.then === "function") {
+        void document.fonts.ready.then(fitTag);
+      }
 
       // Accessible bounding hit button over this card.
       const xs = card.quad.map((p) => p[0]);
@@ -381,11 +401,14 @@ function initRealMediaStage(manifest) {
         else ring.setAttribute("hidden", "");
       });
       hitButtons.forEach((btn, i) => btn.setAttribute("aria-pressed", String(i === idx)));
+      const rawState = String(card.stateLabel || "Locked").trim();
+      const prefix = `${game.label} · `;
+      const meta = rawState.startsWith(prefix) ? rawState : `${prefix}${rawState}`;
       updatePopout({
         name: String(card.name || "Recognized card"),
         cardId: String(card.cardId || ""),
         state: card.state || "locked",
-        meta: `${game.label} · ${card.stateLabel || "Locked"}`,
+        meta,
         thumbUrl: card.thumb || null,
       });
     }

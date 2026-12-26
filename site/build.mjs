@@ -311,6 +311,12 @@ export async function buildSite({ toy, media = null, out = join(siteRoot, "dist"
       '<meta name="tabletopcv-media" content="/media/manifest.json">',
       "index.html",
     );
+    indexHtml = replaceOnce(
+      indexHtml,
+      '<div class="frame" id="stage-frame">',
+      '<div class="frame" id="stage-frame" data-has-media="true">',
+      "index.html",
+    );
     const widthAttr = typeof defaultGame.width === "number" ? ` width="${defaultGame.width}"` : "";
     const heightAttr = typeof defaultGame.height === "number" ? ` height="${defaultGame.height}"` : "";
     indexHtml = replaceOnce(
