@@ -10,7 +10,7 @@ import type { Cv } from "./geometric/features.js";
 import { type GeometricStage, openGeometricStage, type StageIndex, type StageVoter, voteIdentities } from "./geometric/stage.js";
 import { isSpatialIndex, parseSpatialIndex, spatialBankMismatch, type SpatialCardStore, spatialShapeMismatch } from "./spatial/index.js";
 import { LazyRangeSpatialIndex } from "./spatial/range-index.js";
-import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
+import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, spatialConfigProblems, type SpatialConfig, SpatialStage } from "./spatial/stage.js";
 import { readResponseBytes } from "./response-bytes.js";
 import type { AnalyzeOptions, FrameAnalysis, Pipeline } from "./pipeline.js";
 import { RELEASE_FILES_BASE, releaseFileKey } from "./messages.js";
@@ -354,6 +354,8 @@ export async function loadSpatial(
     }
     const raw: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     config = parseSpatialConfig(raw);
+    const problems = spatialConfigProblems(raw);
+    if (problems.length > 0) console.warn(`spatial settings not used as written: ${problems.join("; ")} (${url})`);
     const indexBlock = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? (raw as Record<string, unknown>).index : null;
     if (typeof indexBlock !== "object" || indexBlock === null || Array.isArray(indexBlock) || typeof (indexBlock as Record<string, unknown>).path !== "string") {
       throw new Error("spatial settings document has no index.path");

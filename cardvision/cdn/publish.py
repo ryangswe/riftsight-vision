@@ -563,7 +563,7 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         if not product.spatial:
             raise Refused("--spatial: this product has no spatial stage (cdn.config.json spatial: false)")
         from cardvision.spatial.index import bank_mismatch, decode_spatial
-        from cardvision.spatial.stage import parse_spatial_config
+        from cardvision.spatial.stage import parse_spatial_config, spatial_config_problems
 
         sp_file = Path(spatial_path)
         sp_bytes = sp_file.read_bytes()
@@ -573,7 +573,13 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
             sp_doc = json.loads(sp_bytes)
         except json.JSONDecodeError as exc:
             raise Refused(f"--spatial: settings file is not JSON ({exc})") from None
-        parse_spatial_config(sp_doc)
+        problems = spatial_config_problems(sp_doc)
+        if problems:
+            raise Refused(f"--spatial: installs would not use these settings as written: {'; '.join(problems)}")
+        try:
+            parse_spatial_config(sp_doc)
+        except ValueError as exc:
+            raise Refused(f"--spatial: {exc}") from None
         idx_block = sp_doc.get("index") if isinstance(sp_doc, dict) else None
         if not isinstance(idx_block, dict) or not isinstance(idx_block.get("path"), str):
             raise Refused("--spatial: settings file must name index.path")
@@ -585,6 +591,11 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         if not idx_file.is_file():
             raise Refused(f"--spatial: spatial index file not found at {idx_file}")
         idx_bytes = idx_file.read_bytes()
+        idx_sha = hashlib.sha256(idx_bytes).hexdigest()
+        for key, actual in (("sha256", idx_sha), ("bytes", len(idx_bytes))):
+            if key in idx_block and idx_block[key] != actual:
+                raise Refused(f"--spatial: settings index.{key} is {idx_block[key]!r}, but {idx_file.name} has {actual!r}: "
+                              "write the settings again for this file")
         sp_idx = decode_spatial(idx_bytes)
         problem = bank_mismatch(sp_idx, Path(args.release) / lr.doc["bank"]["path"])
         if problem:
@@ -592,7 +603,7 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         lr.spatial_index = ReleaseFile(
             f"{lr.prefix}{lr.id}/spatial.bin",
             idx_bytes,
-            hashlib.sha256(idx_bytes).hexdigest(),
+            idx_sha,
             "application/octet-stream",
         )
         lr.spatial = ReleaseFile(

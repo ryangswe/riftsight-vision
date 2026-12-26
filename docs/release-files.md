@@ -152,6 +152,14 @@ scales contiguously (`scale_0[i] || scale_1[i] || ...`) so HTTP 206 Range client
 (`LazyRangeSpatialIndex`) fetch every scale for a candidate card in one request. Format
 version 1 (`CVSPAT\0\x01`) stays supported unchanged.
 
+`--write-settings` writes the `spatial.json` that goes with it. The settings sit in four blocks:
+`candidates`, `match`, `fusion` and `gate`. A setting anywhere else is ignored and its default
+applies, so `cardvision cdn publish-release` refuses such a file, and the loaders (Python and
+browser) warn and name the key. A publisher of your own can make the same check with
+`cardvision.spatial.spatial_config_problems(document)`, which returns an empty list for a good file.
+`publish-release` also refuses settings whose `index.sha256` or `index.bytes` doesn't match the
+`spatial.bin` they ship with: write the settings again whenever you rebuild the index.
+
 ## 4-corner quad detector output (`13 + C` columns)
 
 Under `detector.arm: "yolox"`, a release may optionally pin a 4-corner quad detector whose

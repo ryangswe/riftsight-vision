@@ -3,7 +3,7 @@
 // Pipeline integration (src/spatial/index.ts, src/spatial/stage.ts, src/pipeline.ts).
 
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { rectOf } from "../src/boxes.js";
 import type { FrameDetector } from "../src/detector/detector.js";
@@ -32,7 +32,7 @@ import { computeHandVisibilityMask } from "../src/spatial/mask.js";
 import { HAND_CLASS } from "../src/detector/decode.js";
 import type { BatchEmbedder } from "../src/embedder.js";
 import type { EmbeddingBank } from "../src/bank.js";
-import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, SpatialStage } from "../src/spatial/stage.js";
+import { DEFAULT_SPATIAL_CONFIG, parseSpatialConfig, spatialConfigProblems, SpatialStage } from "../src/spatial/stage.js";
 import { createWorkerHost } from "../src/worker-host.js";
 import { createWorkerSession, plainLoad, type WorkerLike } from "../src/worker-session.js";
 import { solidFrame } from "./support.js";
@@ -408,6 +408,64 @@ describe("LazyRangeSpatialIndex, loadSpatial, worker-host, and SessionCore/host-
         expectedSha256: "0".repeat(64),
       }),
     ).rejects.toThrow(/SHA-256 mismatch/);
+  });
+
+  it("lists settings the parser would ignore, and loadSpatial warns about them but still opens the stage", async () => {
+    const { embeddingTopK, maskedEmbeddingTopK, topKCells, topKFraction, neighborhoodRadius, belowAccept, sources, ...fusion } =
+      DEFAULT_SPATIAL_CONFIG;
+    const every = {
+      schemaVersion: 1,
+      kind: "spatial-stage",
+      candidates: { embeddingTopK, maskedEmbeddingTopK },
+      match: { topKCells, topKFraction, neighborhoodRadius },
+      fusion,
+      gate: { belowAccept, sources },
+      index: { path: "spatial.bin", sha256: "a", bytes: 9 },
+    };
+    expect(spatialConfigProblems(every)).toEqual([]);
+    for (const [raw, said] of [
+      [[], "must be a JSON object"],
+      [{ config: { penalty: 0.05 } }, "unknown key(s) config (settings go in candidates, match, fusion, gate)"],
+      [{ index: "spatial.bin" }, "index must be an object"],
+      [{ index: { file: "x" } }, "index has unknown key(s) file"],
+      [{ index: { path: "x", sha256: 1 } }, "index.sha256 must be a string"],
+      [{ index: { path: "x", bytes: "9" } }, "index.bytes must be a number"],
+      [{ schemaVersion: 2 }, "schemaVersion must be 1"],
+      [{ kind: "geometric-stage" }, "kind must be spatial-stage or spatial-settings"],
+      [{ match: { topKCells: 1.5 } }, "match.topKCells must be a whole number"],
+      [{ fusion: null }, "fusion must be an object"],
+      [{ match: { penalty: 0.1 } }, "match has unknown key(s) penalty"],
+      [{ fusion: { penalty: "0.05" } }, "fusion.penalty must be a number"],
+      [{ fusion: { reorder: 1 } }, "fusion.reorder must be true or false"],
+      [{ gate: { sources: "digital" } }, "gate.sources must be null or a list of strings"],
+    ] as const) {
+      const problems = spatialConfigProblems(raw);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]).toContain(said);
+    }
+
+    const ids = ["C0", "C1", "C2"];
+    const bin = buildSpatialBin(ids, ids.map((_, i) => makeFeatureMap(200 + i * 17, 16, 8, 8)), 8, 8, 16, 2);
+    const open = async (extra: object) => {
+      const base = "https://cdn.example/vision/releases/0123456789abcdef";
+      const settings = new TextEncoder().encode(JSON.stringify({ index: { path: "spatial.bin", sha256: sha256Hex(bin) }, ...extra }));
+      const { fetchFn } = makeRangeFetch({ [`${base}/spatial.bin`]: bin, [`${base}/spatial.json`]: settings }, false);
+      return loadSpatial(
+        { stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [16, 8, 8] } },
+        `${base}/spatial.json`,
+        { fetchFn, sha256Hex: async (b) => sha256Hex(b) },
+      );
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect((await open({ fusion: { penalty: 0.05 } })).stage.config.penalty).toBe(0.05);
+      expect(warn).not.toHaveBeenCalled();
+      expect((await open({ config: { penalty: 0.05 } })).stage.config.penalty).toBe(0);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]![0]).toContain("unknown key(s) config");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("loads spatial stage in worker-host via load-spatial and splits/strips it in worker-session & host-compute", async () => {
@@ -922,7 +980,7 @@ describe("spatial.bin format v2 (multi-scale CVSPAT\\0\\x02)", () => {
     );
     expect(abstained.candidates.every((c) => c.evidence === 0 && c.fused === 0.55)).toBe(true);
 
-    // Finding 4 regression: non-zero fine mask whose coarse blocks all fall below 75% visible abstains cleanly (no penalty!)
+    // Regression: a non-zero fine mask whose coarse blocks all fall below 75% visible abstains cleanly (no penalty!)
     const penStage = new SpatialStage(parseSpatialIndex(bin), {
       ...DEFAULT_SPATIAL_CONFIG,
       embeddingTopK: 5,

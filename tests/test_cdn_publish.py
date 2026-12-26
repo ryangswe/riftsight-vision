@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from cardvision.cdn.config import CONFIG_KEY, Refused
@@ -19,6 +20,7 @@ from cardvision.cdn.release import RELEASE_CACHE, load_local_release, pointer_bl
 from cardvision.cdn.settings import load_data_file
 from cardvision.cdn.target import Target
 from cardvision.cdn.verify import verify_release_live
+from cardvision.spatial.index import encode_spatial, normalize_spatial_chw
 from support_cdn import (
     BASE, EXAMPLE_SETTINGS, GEO_CONFIG, PANEL_CONFIG, RID, FakeS3, new_models, no_urlopen, node_ok, product, quiet,
     refused, release_args, same_models, write_release,
@@ -91,6 +93,49 @@ def test_every_check_comes_before_any_write(config, setup):
     assert pr(p, SimpleNamespace(**{**vars(a), "set_pointer": True, "sessions": True}), FakeS3(), refs, runtimes=new_models(refs)) == 0
     assert refused(lambda: pr(p, SimpleNamespace(**{**vars(a), "set_pointer": True}), FakeS3(), refs,
                               runtimes={"0.3.0": {"ortWeb": "1.30.0"}})), "another ORT minor"
+
+
+@pytest.mark.parametrize("doc, said", [
+    ({"index": {"path": "spatial.bin"}, "config": {"penalty": 0.05}}, r"not use these settings as written: unknown key\(s\) config"),
+    ({"index": {"path": "spatial.bin"}, "fusion": {"baseline": "mean"}}, "baseline must be 'median' or 'none'"),
+    ([], "must be a JSON object"),
+    # Settings in the right place pass this check and reach the next one.
+    ({"index": {"path": "spatial.bin"}, "fusion": {"penalty": 0.05}}, "spatial index file not found"),
+])
+def test_spatial_settings_that_installs_would_ignore_are_refused(setup, doc, said):
+    p = product({**PANEL_CONFIG, "spatial": True}, setup.tmp)
+    settings = setup.tmp / "spatial.json"
+    settings.write_text(json.dumps(doc))
+    s3 = FakeS3()
+    args = SimpleNamespace(**{**vars(setup.args), "dry_run": False, "set_pointer": True, "spatial": str(settings)})
+    with pytest.raises(Refused, match=said):
+        pr(p, args, s3, setup.refs)
+    assert not s3.puts, "refused before any write"
+
+
+def test_spatial_settings_must_match_the_index_file_they_ship_with(setup, monkeypatch):
+    """A stale index.sha256 used to publish, and a loader that checks it then refuses the index."""
+    monkeypatch.setattr("cardvision.spatial.index.bank_mismatch", lambda index, bank: None)  # the toy bank is not a real one
+    p = product({**PANEL_CONFIG, "spatial": True}, setup.tmp)
+    cells = normalize_spatial_chw(np.random.default_rng(3).standard_normal((2, 16, 8, 8)).astype(np.float32))
+    body = encode_spatial(["C0", "C1"], cells, grid=(8, 8), layer="mid8", bits=2)
+    (setup.tmp / "spatial.bin").write_bytes(body)
+    sha = hashlib.sha256(body).hexdigest()
+    settings = setup.tmp / "spatial.json"
+    args = SimpleNamespace(**{**vars(setup.args), "dry_run": False, "set_pointer": True, "spatial": str(settings)})
+
+    for stale, said in (({"sha256": "0" * 64}, "index.sha256 is '0000"), ({"sha256": sha, "bytes": len(body) + 1}, "index.bytes is")):
+        settings.write_text(json.dumps({"index": {"path": "spatial.bin", **stale}}))
+        s3 = FakeS3()
+        with pytest.raises(Refused, match=said):
+            pr(p, args, s3, setup.refs)
+        assert not s3.puts, "refused before any write"
+
+    for named in ({}, {"sha256": sha}, {"sha256": sha, "bytes": len(body)}):
+        settings.write_text(json.dumps({"index": {"path": "spatial.bin", **named}}))
+        s3 = FakeS3()
+        assert pr(p, args, s3, setup.refs, verify_live=lambda *a, **k: 0) == 0
+        assert s3.objects[f"{PREFIX}{RID}/spatial.bin"]["Body"] == body
 
 
 def test_a_new_model_is_noticed_against_the_live_pointer(setup):
