@@ -35,6 +35,7 @@ _ASSIGN_INF = 1e6
 _MAX_ASSIGN_COST = 1.15
 _LUMA_MAX_W = 160
 _LUMA_MAX_H = 90
+_QUAL_GRID = 32
 _REF_STEP_DT_SEC = 0.2
 
 
@@ -243,6 +244,54 @@ def _box_thumb_8x8(box: tuple[float, float, float, float], luma: _LumaImage | No
     return roi[np.ix_(ys, xs)].astype(np.float32, copy=True)
 
 
+def _box_image_quality(
+    box: tuple[float, float, float, float],
+    frame_rgb: np.ndarray | None,
+) -> tuple[float, float, float]:
+    """Compute ``(glare_frac, sharpness, haze_contrast)`` inside ``box`` via pure NumPy array math.
+
+    Uses a deterministic ``32x32`` nearest-sampled grid matching
+    ``browser/src/board-graph.ts#boxImageQuality`` with zero OpenCV dependency.
+    """
+    if frame_rgb is None or frame_rgb.ndim < 2:
+        return 0.0, 1.0, 1.0
+    src_h, src_w = int(frame_rgb.shape[0]), int(frame_rgb.shape[1])
+    if src_h <= 0 or src_w <= 0:
+        return 0.0, 1.0, 1.0
+    x0 = max(0, min(src_w - 1, int(math.floor(box[0]))))
+    y0 = max(0, min(src_h - 1, int(math.floor(box[1]))))
+    x1 = max(x0 + 1, min(src_w, int(math.ceil(box[0] + box[2]))))
+    y1 = max(y0 + 1, min(src_h, int(math.ceil(box[1] + box[3]))))
+    rw, rh = x1 - x0, y1 - y0
+    if rw < 4 or rh < 4:
+        return 0.0, 1.0, 1.0
+
+    ys = y0 + (np.arange(_QUAL_GRID) * rh) // _QUAL_GRID
+    xs = x0 + (np.arange(_QUAL_GRID) * rw) // _QUAL_GRID
+    sub = np.asarray(frame_rgb[np.ix_(ys, xs)], dtype=np.float64)
+    if sub.ndim == 2:
+        luma = sub
+        sat = np.zeros_like(luma)
+    else:
+        r, g, b = sub[:, :, 0], sub[:, :, 1], sub[:, :, 2]
+        luma = 0.299 * r + 0.587 * g + 0.114 * b
+        sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
+
+    glare_frac = float(np.mean((luma >= 225.0) & (sat <= 45.0)))
+    lap = (
+        luma[:-2, 1:-1] + luma[2:, 1:-1] + luma[1:-1, :-2] + luma[1:-1, 2:]
+        - 4.0 * luma[1:-1, 1:-1]
+    )
+    lap_var = float(np.var(lap))
+    sharpness = float(1.0 - math.exp(-lap_var / 250.0))
+    flat = np.sort(luma.reshape(-1))
+    n_pix = int(flat.size)
+    p10 = float(flat[int(math.floor(0.10 * (n_pix - 1)))])
+    p90 = float(flat[int(math.floor(0.90 * (n_pix - 1)))])
+    haze_contrast = float(max(0.0, min(1.0, (p90 - p10) / 255.0)))
+    return glare_frac, sharpness, haze_contrast
+
+
 @dataclass(frozen=True)
 class BoardCandidate:
     """One ranked recognition candidate attached to a ``BoardObservation``."""
@@ -271,7 +320,9 @@ class BoardObservation:
     embedding: np.ndarray | None = None
     overlap_frac: float | None = None
     overlap_det_indices: tuple[int, ...] | None = None
-    glare_frac: float = 0.0
+    glare_frac: float | None = None
+    sharpness: float | None = None
+    haze_contrast: float | None = None
     motion_score: float | None = None
     quality_score: float | None = None
     used_spatial_escalation: bool = False
@@ -307,11 +358,18 @@ class ZonePrior:
 class BoardGraphConfig:
     """Tunable parameters for ``BoardGraph`` (matching ``browser/src/board-graph.ts``)."""
 
-    tau_single: float = 0.56
-    delta_single: float = 0.055
-    tau_consensus: float = 0.46
-    delta_consensus: float = 0.035
-    min_consensus_obs: int = 2
+    tau_single: float = 0.62
+    delta_single: float = 0.05
+    fast_lock_max_glare: float = 0.03
+    fast_lock_min_sharpness: float = 0.55
+    fast_lock_min_haze: float = 0.35
+    tau_consensus: float = 0.56
+    delta_consensus: float = 0.055
+    min_consensus_obs: int = 3
+    pool_quality_power: float = 3.0
+    pool_top_k: int = 20
+    pool_missing_floor: float = 0.38
+    min_pool_weight: float = 0.05
     move_vel_frac: float = 0.14
     motion_hand_thresh: float = 11.0
     hand_cover_thresh: float = 0.15
@@ -329,8 +387,9 @@ class BoardGraphConfig:
     decklist_boost: float = 0.05
     decklist_offlist_penalty: float = 0.0
     zone_priors: tuple[ZonePrior, ...] = ()
+    prior_ambiguity_gated: bool = True
     max_total_prior_boost: float = 0.08
-    min_raw_sim_for_lock: float = 0.48
+    min_raw_sim_for_lock: float = 0.54
     include_backs: bool = False
     clear_match_seen_on_discontinuity: bool = True
     discontinuity_forward_sec: float = DEFAULT_DISCONTINUITY_FORWARD_SEC
@@ -340,6 +399,10 @@ class BoardGraphConfig:
     def __post_init__(self) -> None:
         if self.max_removed_tracks < 0:
             raise ValueError(f"max_removed_tracks must be >= 0, got {self.max_removed_tracks}")
+        if self.pool_top_k < 1:
+            raise ValueError(f"pool_top_k must be >= 1, got {self.pool_top_k}")
+        if self.pool_quality_power < 0.0:
+            raise ValueError(f"pool_quality_power must be >= 0, got {self.pool_quality_power}")
 
 
 @dataclass
@@ -430,6 +493,9 @@ class _ResolvedObs:
     overlap_frac: float
     overlap_det_indices: tuple[int, ...]
     hand_cover_frac: float
+    glare_frac: float
+    sharpness: float
+    haze_contrast: float
     motion_score: float
     quality_score: float
 
@@ -459,11 +525,11 @@ class _BoardTrack:
     empty_since_t: float | None = None
     appearance_ema: np.ndarray | None = None
     settled_thumb: np.ndarray | None = None
-    belief_weight: dict[str, float] = field(default_factory=lambda: defaultdict(float))
-    belief_max_sim: dict[str, float] = field(default_factory=dict)
-    belief_raw_max_sim: dict[str, float] = field(default_factory=dict)
-    belief_best_margin: dict[str, float] = field(default_factory=dict)
-    belief_meta: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    pool_score_num: dict[str, float] = field(default_factory=dict)
+    pool_raw_max_sim: dict[str, float] = field(default_factory=dict)
+    pool_meta: dict[str, tuple[str, str | None]] = field(default_factory=dict)
+    pool_total_w: float = 0.0
+    pool_used_prior: bool = False
     settled_obs_count: int = 0
     locked_identity: str | None = None
     locked_card_id: str | None = None
@@ -544,6 +610,16 @@ class BoardGraph:
         self._decklist_boost: float = float(self.config.decklist_boost)
         self._decklist_offlist_penalty: float = float(self.config.decklist_offlist_penalty)
         self._zone_priors: tuple[ZonePrior, ...] = tuple(self.config.zone_priors)
+        # Opt-in narrow-tag auto-archetype prior (disabled until set_archetype_catalog is called)
+        self._arch_tag_to_idents: dict[str, frozenset[str]] = {}
+        self._arch_ident_to_tags: dict[str, tuple[str, ...]] = {}
+        self._arch_boost: float = 0.04
+        self._arch_min_seeds: int = 2
+        self._arch_max_active: int = 2
+        self._arch_clean_tau: float = 0.68
+        self._arch_clean_delta: float = 0.08
+        self._arch_votes: dict[str, int] = {}
+        self._arch_seeded_tracks: set[int] = set()
         self._removed_order: list[int] = []
         # Opt-in VOD buffers (strictly empty when record_history=False)
         self._frame_all_boxes: dict[int, list[tuple[tuple[float, float, float, float], Quad | None, str]]] = {}
@@ -568,9 +644,74 @@ class BoardGraph:
         """Hot-swap Layer-3 spatial zone soft priors."""
         self._zone_priors = tuple(priors)
 
+    def set_archetype_catalog(
+        self,
+        tag_to_identities: Mapping[str, Sequence[str] | frozenset[str] | set[str]] | None,
+        *,
+        bank_size: int,
+        boost: float = 0.04,
+        max_tag_frac: float = 0.02,
+        min_clean_seeds: int = 2,
+        max_active_tags: int = 2,
+        clean_seed_tau: float = 0.68,
+        clean_seed_delta: float = 0.08,
+    ) -> None:
+        """Enable opt-in narrow-tag auto-inferred archetype priors (zero user decklist).
+
+        Tags covering more than ``max_tag_frac * bank_size`` identities (such as broad colors or
+        factions) are excluded automatically so broad tags cannot hijack rogue/tech cards. Only
+        tracks locked cleanly without any prior boost may cast archetype votes.
+        """
+        self._arch_tag_to_idents = {}
+        self._arch_ident_to_tags = {}
+        self._arch_votes.clear()
+        self._arch_seeded_tracks.clear()
+        if not tag_to_identities or bank_size <= 0:
+            return
+        max_cards = max(1, int(math.floor(max_tag_frac * bank_size)))
+        ident_tags: dict[str, list[str]] = defaultdict(list)
+        for tag, idents in tag_to_identities.items():
+            fset = frozenset(idents)
+            if 0 < len(fset) <= max_cards:
+                self._arch_tag_to_idents[tag] = fset
+                for ident in fset:
+                    ident_tags[ident].append(tag)
+        self._arch_ident_to_tags = {k: tuple(sorted(v)) for k, v in ident_tags.items()}
+        self._arch_boost = float(boost)
+        self._arch_min_seeds = max(1, int(min_clean_seeds))
+        self._arch_max_active = max(1, int(max_active_tags))
+        self._arch_clean_tau = float(clean_seed_tau)
+        self._arch_clean_delta = float(clean_seed_delta)
+
+    def _active_archetype_identities(self) -> set[str]:
+        if not self._arch_votes or self._arch_boost <= 0.0:
+            return set()
+        ranked = sorted(
+            ((cnt, tag) for tag, cnt in self._arch_votes.items() if cnt >= self._arch_min_seeds),
+            key=lambda kv: (-kv[0], kv[1]),
+        )
+        out: set[str] = set()
+        for _, tag in ranked[: self._arch_max_active]:
+            out.update(self._arch_tag_to_idents.get(tag, ()))
+        return out
+
+    def _record_archetype_seed(self, track_num_id: int, identity: str, raw_sim: float, raw_margin: float, used_prior: bool) -> None:
+        if used_prior or not self._arch_ident_to_tags or track_num_id in self._arch_seeded_tracks:
+            return
+        if raw_sim < self._arch_clean_tau or raw_margin < self._arch_clean_delta:
+            return
+        tags = self._arch_ident_to_tags.get(identity)
+        if not tags:
+            return
+        self._arch_seeded_tracks.add(track_num_id)
+        for tag in tags:
+            self._arch_votes[tag] = self._arch_votes.get(tag, 0) + 1
+
     def reset_match_memory(self) -> None:
-        """Clear accumulated match-seen prior identities without dropping active tracks."""
+        """Clear accumulated match-seen and archetype prior state without dropping active tracks."""
         self._match_seen.clear()
+        self._arch_votes.clear()
+        self._arch_seeded_tracks.clear()
 
     def reset(self) -> None:
         """Clear all live tracks, match memory, and recorded VOD history."""
@@ -580,6 +721,8 @@ class BoardGraph:
         self._last_t = None
         self._prev_luma = None
         self._match_seen.clear()
+        self._arch_votes.clear()
+        self._arch_seeded_tracks.clear()
         self._removed_order.clear()
         self._frame_all_boxes.clear()
         self._frame_times.clear()
@@ -607,18 +750,34 @@ class BoardGraph:
         self,
         ro: _ResolvedObs,
         frame_size: tuple[int, int] | None = None,
-    ) -> tuple[list[BoardCandidate], float, float, float]:
+    ) -> tuple[list[BoardCandidate], float, float, float, float, bool]:
         obs = ro.obs
         if not obs.top_candidates:
-            return [], 0.0, 0.0, 0.0
+            return [], 0.0, 0.0, 0.0, 0.0, False
         raw_by_ident: dict[str, float] = {}
         for c in obs.top_candidates:
             if c.identity not in raw_by_ident or c.similarity > raw_by_ident[c.identity]:
                 raw_by_ident[c.identity] = float(c.similarity)
+        raw_top1_ident = obs.top_candidates[0].identity
+        raw_top1_sim = raw_by_ident.get(raw_top1_ident, float(obs.top1_sim))
+        raw_rival = next(
+            (float(c.similarity) for c in obs.top_candidates[1:] if c.identity != raw_top1_ident),
+            raw_top1_sim - float(obs.margin),
+        )
+        raw_margin = float(raw_top1_sim - raw_rival)
+
+        # Ambiguity gate: never let a prior override an already cleanly-accepted observation
+        # (prevents in-deck lookalikes from hijacking off-list / tech cards).
+        raw_clean = bool(
+            obs.raw_accepted or (raw_top1_sim >= self.config.tau_single and raw_margin >= self.config.delta_single)
+        )
+        if self.config.prior_ambiguity_gated and raw_clean:
+            return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), raw_top1_sim, raw_margin, False
+
         ambiguous = (
             ro.overlap_frac >= 0.15
-            or obs.glare_frac >= 0.12
-            or obs.margin < 0.06
+            or ro.glare_frac >= 0.12
+            or raw_margin < 0.06
         )
         mem_boost = self.config.match_memory_boost if (ambiguous and self._match_seen) else 0.0
         has_deck = bool(self._decklist_identities) and (self._decklist_boost != 0.0 or self._decklist_offlist_penalty != 0.0)
@@ -630,13 +789,14 @@ class BoardGraph:
             for zp in self._zone_priors:
                 if zp.rect[0] <= nx <= zp.rect[2] and zp.rect[1] <= ny <= zp.rect[3]:
                     active_zones.append(zp)
+        arch_idents = self._active_archetype_identities()
 
-        if mem_boost <= 0.0 and not has_deck and not active_zones:
-            top1_raw = raw_by_ident.get(obs.top_candidates[0].identity, float(obs.top1_sim))
-            return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), top1_raw
+        if mem_boost <= 0.0 and not has_deck and not active_zones and not arch_idents:
+            return list(obs.top_candidates), float(obs.top1_sim), float(obs.margin), raw_top1_sim, raw_margin, False
 
         max_boost = max(0.0, float(self.config.max_total_prior_boost))
         adj: list[BoardCandidate] = []
+        applied_any = False
         for c in obs.top_candidates:
             delta = 0.0
             if mem_boost > 0.0 and c.identity in self._match_seen:
@@ -645,8 +805,12 @@ class BoardGraph:
                 delta += self._decklist_boost if c.identity in self._decklist_identities else -self._decklist_offlist_penalty
             for zp in active_zones:
                 delta += zp.boost if c.identity in zp.identities else -zp.offlist_penalty
+            if arch_idents and c.identity in arch_idents:
+                delta += self._arch_boost
             if delta > max_boost:
                 delta = max_boost
+            if delta != 0.0:
+                applied_any = True
             adj.append(
                 BoardCandidate(
                     identity=c.identity,
@@ -659,7 +823,7 @@ class BoardGraph:
         top1 = adj[0]
         rival = next((c.similarity for c in adj[1:] if c.identity != top1.identity), top1.similarity - obs.margin)
         top1_raw = raw_by_ident.get(top1.identity, float(obs.top1_sim))
-        return adj, float(top1.similarity), float(top1.similarity - rival), top1_raw
+        return adj, float(top1.similarity), float(top1.similarity - rival), top1_raw, raw_margin, applied_any
 
     def _update_belief(
         self,
@@ -672,7 +836,7 @@ class BoardGraph:
         obs = ro.obs
         if tr.cls != 0 or not obs.top_candidates:
             return
-        cands, top1_s, margin, top1_raw = self._apply_match_prior(ro, frame_size)
+        cands, top1_s, margin, top1_raw, raw_margin, used_prior = self._apply_match_prior(ro, frame_size)
         top1 = cands[0]
 
         if tr.locked_identity is not None and top1.identity != tr.locked_identity:
@@ -706,10 +870,11 @@ class BoardGraph:
                     )
                 )
                 if allow_break:
-                    tr.belief_weight.clear()
-                    tr.belief_max_sim.clear()
-                    tr.belief_raw_max_sim.clear()
-                    tr.belief_best_margin.clear()
+                    tr.pool_score_num.clear()
+                    tr.pool_raw_max_sim.clear()
+                    tr.pool_meta.clear()
+                    tr.pool_total_w = 0.0
+                    tr.pool_used_prior = False
                     tr.settled_obs_count = 0
                     tr.locked_identity = top1.identity
                     tr.locked_card_id = top1.card_id
@@ -736,28 +901,41 @@ class BoardGraph:
             tr.challenger_streak = 0
             tr.challenger_since_t = None
 
-        w = max(0.05, ro.quality_score) * (1.0 + 4.0 * max(0.0, margin))
-        tr.settled_obs_count += 1
-        tr.belief_weight[top1.identity] += w * max(0.1, top1_s)
-        tr.belief_max_sim[top1.identity] = max(tr.belief_max_sim.get(top1.identity, 0.0), top1_s)
-        tr.belief_raw_max_sim[top1.identity] = max(tr.belief_raw_max_sim.get(top1.identity, 0.0), top1_raw)
-        tr.belief_best_margin[top1.identity] = max(tr.belief_best_margin.get(top1.identity, 0.0), margin)
-        tr.belief_meta[top1.identity] = (top1.card_id, top1.name)
-
+        # Continuous quality-weighted top-K cosine pooling with conservative missing-frame floor
         raw_lookup: dict[str, float] = {}
         for c in obs.top_candidates:
             sim_c = float(c.similarity)
             if c.identity not in raw_lookup or sim_c > raw_lookup[c.identity]:
                 raw_lookup[c.identity] = sim_c
-        for cand in cands[1:4]:
-            if cand.identity != top1.identity and (top1_s - cand.similarity) < 0.04:
-                tr.belief_weight[cand.identity] += 0.35 * w * max(0.1, cand.similarity)
-                tr.belief_max_sim[cand.identity] = max(tr.belief_max_sim.get(cand.identity, 0.0), cand.similarity)
-                tr.belief_raw_max_sim[cand.identity] = max(
-                    tr.belief_raw_max_sim.get(cand.identity, 0.0),
-                    raw_lookup.get(cand.identity, cand.similarity),
-                )
-                tr.belief_meta.setdefault(cand.identity, (cand.card_id, cand.name))
+
+        deduped: list[BoardCandidate] = []
+        seen_ids: set[str] = set()
+        for c in cands:
+            if c.identity in seen_ids:
+                continue
+            seen_ids.add(c.identity)
+            deduped.append(c)
+            if len(deduped) >= self.config.pool_top_k:
+                break
+
+        w = max(0.01, ro.quality_score) ** self.config.pool_quality_power
+        floor_sim = min(deduped[-1].similarity - 0.02, self.config.pool_missing_floor)
+        for c in deduped:
+            if c.identity not in tr.pool_score_num:
+                tr.pool_score_num[c.identity] = tr.pool_total_w * 0.35
+            tr.pool_score_num[c.identity] += w * c.similarity
+            tr.pool_raw_max_sim[c.identity] = max(
+                tr.pool_raw_max_sim.get(c.identity, 0.0),
+                raw_lookup.get(c.identity, c.similarity),
+            )
+            tr.pool_meta[c.identity] = (c.card_id, c.name)
+        for ident in tr.pool_score_num:
+            if ident not in seen_ids:
+                tr.pool_score_num[ident] += w * floor_sim
+        tr.pool_total_w += w
+        tr.settled_obs_count += 1
+        if used_prior:
+            tr.pool_used_prior = True
 
         if obs.embedding is not None and ro.quality_score >= 0.45:
             if tr.appearance_ema is None:
@@ -766,36 +944,53 @@ class BoardGraph:
                 ema = 0.80 * tr.appearance_ema + 0.20 * obs.embedding
                 tr.appearance_ema = (ema / max(1e-8, float(np.linalg.norm(ema)))).astype(np.float32)
 
-        ranked = sorted(tr.belief_weight.items(), key=lambda kv: (-kv[1], kv[0]))
-        best_id, best_w = ranked[0]
-        second_w = ranked[1][1] if len(ranked) > 1 else 0.0
-        tot_w = sum(v for _, v in ranked)
-        share = best_w / max(1e-6, tot_w)
-        best_sim = tr.belief_max_sim.get(best_id, 0.0)
-        best_raw_sim = tr.belief_raw_max_sim.get(best_id, 0.0)
-        best_m = tr.belief_best_margin.get(best_id, 0.0)
+        inv_w = 1.0 / max(1e-8, tr.pool_total_w)
+        ranked = sorted(
+            ((ident, num * inv_w) for ident, num in tr.pool_score_num.items()),
+            key=lambda kv: (-kv[1], kv[0]),
+        )
+        best_id, best_pool_sim = ranked[0]
+        second_pool_sim = ranked[1][1] if len(ranked) > 1 else 0.0
+        pooled_margin = best_pool_sim - second_pool_sim
+        best_raw_sim = tr.pool_raw_max_sim.get(best_id, 0.0)
 
+        clean_frame = (
+            ro.quality_score >= 0.50
+            and ro.overlap_frac < 0.15
+            and ro.glare_frac <= self.config.fast_lock_max_glare
+            and ro.sharpness >= self.config.fast_lock_min_sharpness
+            and ro.haze_contrast >= self.config.fast_lock_min_haze
+        )
         single_lock = (
-            ro.quality_score >= 0.55
-            and top1.identity == best_id
+            clean_frame
             and top1_s >= self.config.tau_single
             and margin >= self.config.delta_single
             and top1_raw >= self.config.min_raw_sim_for_lock
         )
         consensus_lock = (
             tr.settled_obs_count >= self.config.min_consensus_obs
-            and share >= 0.62
-            and best_w >= 1.5 * max(1e-6, second_w)
-            and best_sim >= self.config.tau_consensus
+            and tr.pool_total_w >= self.config.min_pool_weight
+            and best_pool_sim >= self.config.tau_consensus
+            and pooled_margin >= self.config.delta_consensus
             and best_raw_sim >= self.config.min_raw_sim_for_lock
-            and best_m >= self.config.delta_consensus
         )
-        if single_lock or consensus_lock:
-            cid, name = tr.belief_meta[best_id]
+        if single_lock:
+            tr.locked_identity = top1.identity
+            tr.locked_card_id = top1.card_id
+            tr.locked_name = top1.name
+            tr.lock_confidence = max(tr.lock_confidence, top1_s)
+            self._record_archetype_seed(tr.num_id, top1.identity, top1_raw, raw_margin, used_prior)
+            if newly_seen is not None:
+                newly_seen.add(top1.identity)
+            else:
+                self._match_seen.add(top1.identity)
+        elif consensus_lock:
+            cid, name = tr.pool_meta[best_id]
             tr.locked_identity = best_id
             tr.locked_card_id = cid
             tr.locked_name = name
-            tr.lock_confidence = max(tr.lock_confidence, best_sim)
+            tr.lock_confidence = max(tr.lock_confidence, best_pool_sim)
+            self._record_archetype_seed(tr.num_id, best_id, best_raw_sim, pooled_margin, tr.pool_used_prior)
             if newly_seen is not None:
                 newly_seen.add(best_id)
             else:
@@ -807,6 +1002,7 @@ class BoardGraph:
         hand_regions: Sequence[tuple[tuple[float, float, float, float], Quad | None]],
         prev_luma: _LumaImage | None,
         cur_luma: _LumaImage | None,
+        frame_rgb: np.ndarray | None = None,
     ) -> list[_ResolvedObs]:
         resolved: list[_ResolvedObs] = []
         for i, obs in enumerate(observations):
@@ -836,20 +1032,33 @@ class BoardGraph:
                 if obs.motion_score is not None
                 else _box_motion_luma(obs.box, prev_luma, cur_luma)
             )
+            if obs.glare_frac is None or obs.sharpness is None or obs.haze_contrast is None:
+                auto_g, auto_s, auto_h = _box_image_quality(obs.box, frame_rgb) if obs.cls == 0 else (0.0, 1.0, 1.0)
+            else:
+                auto_g, auto_s, auto_h = 0.0, 1.0, 1.0
+            glare_frac = float(obs.glare_frac) if obs.glare_frac is not None else auto_g
+            sharpness = float(obs.sharpness) if obs.sharpness is not None else auto_s
+            haze_contrast = float(obs.haze_contrast) if obs.haze_contrast is not None else auto_h
+
             if obs.quality_score is not None:
                 qual = float(obs.quality_score)
             else:
                 vis_factor = max(0.0, 1.0 - 1.2 * max(ov_frac, hand_cov))
                 motion_factor = max(0.0, 1.0 - motion / max(1.0, self.config.motion_hand_thresh * 2.0))
-                glare_factor = max(0.0, 1.0 - 1.2 * obs.glare_frac)
+                glare_factor = max(0.0, 1.0 - 1.6 * glare_frac)
+                sharp_factor = 0.20 + 0.80 * sharpness
+                haze_factor = 0.40 + 0.60 * min(1.0, haze_contrast / 0.55)
                 det_factor = min(1.0, max(0.2, obs.det_score))
-                qual = float(vis_factor * motion_factor * glare_factor * det_factor)
+                qual = float(vis_factor * motion_factor * glare_factor * sharp_factor * haze_factor * det_factor)
             resolved.append(
                 _ResolvedObs(
                     obs=obs,
                     overlap_frac=ov_frac,
                     overlap_det_indices=ov_idxs,
                     hand_cover_frac=hand_cov,
+                    glare_frac=glare_frac,
+                    sharpness=sharpness,
+                    haze_contrast=haze_contrast,
                     motion_score=motion,
                     quality_score=qual,
                 )
@@ -882,6 +1091,8 @@ class BoardGraph:
             self._prev_luma = None
             if self.config.clear_match_seen_on_discontinuity:
                 self._match_seen.clear()
+                self._arch_votes.clear()
+                self._arch_seeded_tracks.clear()
             if self.config.record_history:
                 self._discontinuity_frames.add(frame_idx)
 
@@ -892,7 +1103,7 @@ class BoardGraph:
         ]
         if hand_boxes:
             all_hands.extend((tuple(float(v) for v in hb), None) for hb in hand_boxes)  # type: ignore[misc]
-        resolved = self._resolve_observations(card_obs, all_hands, prev_luma, cur_luma)
+        resolved = self._resolve_observations(card_obs, all_hands, prev_luma, cur_luma, frame_rgb)
         active_ids = sorted(tid for tid, tr in self._tracks.items() if tr.state != "REMOVED")
 
         matched_oids: set[int] = set()
@@ -1040,11 +1251,11 @@ class BoardGraph:
                 tr.locked_card_id = None
                 tr.locked_name = None
                 tr.lock_confidence = 0.0
-                tr.belief_weight.clear()
-                tr.belief_max_sim.clear()
-                tr.belief_raw_max_sim.clear()
-                tr.belief_best_margin.clear()
-                tr.belief_meta.clear()
+                tr.pool_score_num.clear()
+                tr.pool_raw_max_sim.clear()
+                tr.pool_meta.clear()
+                tr.pool_total_w = 0.0
+                tr.pool_used_prior = False
                 tr.settled_obs_count = 0
                 tr.appearance_ema = None
                 tr.challenger_identity = None

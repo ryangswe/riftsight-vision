@@ -16,6 +16,7 @@ export {
   solveAssignment,
   solveGatedAssignment,
   trackSnapshotToJson,
+  type ArchetypeCatalogOptions,
   type BoardCandidate,
   type BoardGraphConfig,
   type BoardObservation,

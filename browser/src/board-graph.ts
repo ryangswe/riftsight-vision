@@ -20,6 +20,7 @@ const ASSIGN_INF = 1e6;
 const MAX_ASSIGN_COST = 1.15;
 const LUMA_MAX_W = 160;
 const LUMA_MAX_H = 90;
+const QUAL_GRID = 32;
 const REF_STEP_DT_SEC = 0.2;
 
 /** Pixel-space `[x, y, width, height]` bounding box. */
@@ -47,10 +48,22 @@ export interface BoardObservation {
   readonly embedding?: Float32Array | readonly number[] | null;
   readonly overlapFrac?: number;
   readonly overlapDetIndices?: readonly number[];
-  readonly glareFrac?: number;
+  readonly glareFrac?: number | null;
+  readonly sharpness?: number | null;
+  readonly hazeContrast?: number | null;
   readonly motionScore?: number;
   readonly qualityScore?: number;
   readonly usedSpatialEscalation?: boolean;
+}
+
+export interface ArchetypeCatalogOptions {
+  readonly bankSize: number;
+  readonly boost?: number;
+  readonly maxTagFrac?: number;
+  readonly minCleanSeeds?: number;
+  readonly maxActiveTags?: number;
+  readonly cleanSeedTau?: number;
+  readonly cleanSeedDelta?: number;
 }
 
 export interface ZonePrior {
@@ -70,9 +83,16 @@ export interface BoardStepOptions {
 export interface BoardGraphConfig {
   tauSingle?: number;
   deltaSingle?: number;
+  fastLockMaxGlare?: number;
+  fastLockMinSharpness?: number;
+  fastLockMinHaze?: number;
   tauConsensus?: number;
   deltaConsensus?: number;
   minConsensusObs?: number;
+  poolQualityPower?: number;
+  poolTopK?: number;
+  poolMissingFloor?: number;
+  minPoolWeight?: number;
   moveVelFrac?: number;
   motionHandThresh?: number;
   handCoverThresh?: number;
@@ -90,6 +110,7 @@ export interface BoardGraphConfig {
   decklistBoost?: number;
   decklistOfflistPenalty?: number;
   zonePriors?: readonly ZonePrior[];
+  priorAmbiguityGated?: boolean;
   maxTotalPriorBoost?: number;
   minRawSimForLock?: number;
   includeBacks?: boolean;
@@ -105,11 +126,18 @@ export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<Omit<BoardGraphConfig
   readonly decklistIdentities: null;
   readonly zonePriors: readonly ZonePrior[];
 } = Object.freeze({
-  tauSingle: 0.56,
-  deltaSingle: 0.055,
-  tauConsensus: 0.46,
-  deltaConsensus: 0.035,
-  minConsensusObs: 2,
+  tauSingle: 0.62,
+  deltaSingle: 0.05,
+  fastLockMaxGlare: 0.03,
+  fastLockMinSharpness: 0.55,
+  fastLockMinHaze: 0.35,
+  tauConsensus: 0.56,
+  deltaConsensus: 0.055,
+  minConsensusObs: 3,
+  poolQualityPower: 3.0,
+  poolTopK: 20,
+  poolMissingFloor: 0.38,
+  minPoolWeight: 0.05,
   moveVelFrac: 0.14,
   motionHandThresh: 11.0,
   handCoverThresh: 0.15,
@@ -127,8 +155,9 @@ export const DEFAULT_BOARD_GRAPH_CONFIG: Readonly<Required<Omit<BoardGraphConfig
   decklistBoost: 0.05,
   decklistOfflistPenalty: 0.0,
   zonePriors: Object.freeze([]),
+  priorAmbiguityGated: true,
   maxTotalPriorBoost: 0.08,
-  minRawSimForLock: 0.48,
+  minRawSimForLock: 0.54,
   includeBacks: false,
   clearMatchSeenOnDiscontinuity: true,
   discontinuityForwardSec: DISCONTINUITY_FORWARD_SEC,
@@ -418,6 +447,75 @@ function boxThumb8x8(box: PixelBox, luma: LumaImage | null): Float32Array | null
   return out;
 }
 
+/** Pure array-math box quality `(glareFrac, sharpness, hazeContrast)` matching
+ *  Python `cardvision.infer.board_graph._box_image_quality`. */
+function boxImageQuality(box: PixelBox, frame: Frame | null | undefined): readonly [number, number, number] {
+  if (!frame || frame.width <= 0 || frame.height <= 0) return [0, 1, 1];
+  const srcW = frame.width;
+  const srcH = frame.height;
+  const x0 = Math.max(0, Math.min(srcW - 1, Math.floor(box[0])));
+  const y0 = Math.max(0, Math.min(srcH - 1, Math.floor(box[1])));
+  const x1 = Math.max(x0 + 1, Math.min(srcW, Math.ceil(box[0] + box[2])));
+  const y1 = Math.max(y0 + 1, Math.min(srcH, Math.ceil(box[1] + box[3])));
+  const rw = x1 - x0;
+  const rh = y1 - y0;
+  if (rw < 4 || rh < 4) return [0, 1, 1];
+
+  const n = QUAL_GRID * QUAL_GRID;
+  const luma = new Float64Array(n);
+  const { data } = frame;
+  let glareHits = 0;
+  for (let gy = 0; gy < QUAL_GRID; gy++) {
+    const sy = y0 + Math.floor((gy * rh) / QUAL_GRID);
+    const srcRow = sy * srcW;
+    const dstRow = gy * QUAL_GRID;
+    for (let gx = 0; gx < QUAL_GRID; gx++) {
+      const sx = x0 + Math.floor((gx * rw) / QUAL_GRID);
+      const p = (srcRow + sx) * 4;
+      const r = data[p]!;
+      const g = data[p + 1]!;
+      const b = data[p + 2]!;
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      luma[dstRow + gx] = l;
+      if (l >= 225 && sat <= 45) glareHits += 1;
+    }
+  }
+  const glareFrac = glareHits / n;
+
+  const innerCount = (QUAL_GRID - 2) * (QUAL_GRID - 2);
+  const lap = new Float64Array(innerCount);
+  let lapSum = 0;
+  let idx = 0;
+  for (let gy = 1; gy < QUAL_GRID - 1; gy++) {
+    const row = gy * QUAL_GRID;
+    for (let gx = 1; gx < QUAL_GRID - 1; gx++) {
+      const v =
+        luma[row - QUAL_GRID + gx]! +
+        luma[row + QUAL_GRID + gx]! +
+        luma[row + gx - 1]! +
+        luma[row + gx + 1]! -
+        4 * luma[row + gx]!;
+      lap[idx++] = v;
+      lapSum += v;
+    }
+  }
+  const lapMean = lapSum / innerCount;
+  let varSum = 0;
+  for (let i = 0; i < innerCount; i++) {
+    const d = lap[i]! - lapMean;
+    varSum += d * d;
+  }
+  const lapVar = varSum / innerCount;
+  const sharpness = 1 - Math.exp(-lapVar / 250);
+
+  const sorted = Float64Array.from(luma).sort();
+  const p10 = sorted[Math.floor(0.1 * (n - 1))]!;
+  const p90 = sorted[Math.floor(0.9 * (n - 1))]!;
+  const hazeContrast = Math.max(0, Math.min(1, (p90 - p10) / 255));
+  return [glareFrac, sharpness, hazeContrast];
+}
+
 function dotVec(a: Float32Array, b: Float32Array | readonly number[]): number {
   let s = 0;
   const n = Math.min(a.length, b.length);
@@ -438,6 +536,8 @@ interface ResolvedObs {
   margin: number;
   rawAccepted: boolean;
   glareFrac: number;
+  sharpness: number;
+  hazeContrast: number;
   usedSpatialEscalation: boolean;
   overlapFrac: number;
   overlapDetIndices: readonly number[];
@@ -493,11 +593,11 @@ interface InternalTrack {
   emptySinceT: number | null;
   appearanceEma: Float32Array | null;
   settledThumb: Float32Array | null;
-  beliefWeight: Map<string, number>;
-  beliefMaxSim: Map<string, number>;
-  beliefRawMaxSim: Map<string, number>;
-  beliefBestMargin: Map<string, number>;
-  beliefMeta: Map<string, { cardId: string; name: string | null }>;
+  poolScoreNum: Map<string, number>;
+  poolRawMaxSim: Map<string, number>;
+  poolMeta: Map<string, { cardId: string; name: string | null }>;
+  poolTotalW: number;
+  poolUsedPrior: boolean;
   settledObsCount: number;
   lockedIdentity: string | null;
   lockedCardId: string | null;
@@ -601,6 +701,15 @@ export class BoardGraph {
   private decklistBoost: number;
   private decklistOfflistPenalty: number;
   private zonePriors: NormalizedZonePrior[];
+  private archTagToIdents = new Map<string, ReadonlySet<string>>();
+  private archIdentToTags = new Map<string, readonly string[]>();
+  private archBoost = 0.04;
+  private archMinSeeds = 2;
+  private archMaxActive = 2;
+  private archCleanTau = 0.68;
+  private archCleanDelta = 0.08;
+  private readonly archVotes = new Map<string, number>();
+  private readonly archSeededTracks = new Set<number>();
   private readonly removedOrder: number[] = [];
   private readonly frameAllBoxes = new Map<number, Array<{ box: PixelBox; quad: Quad | null; label: string }>>();
   private readonly frameTimes = new Map<number, number>();
@@ -610,6 +719,12 @@ export class BoardGraph {
     const merged = { ...DEFAULT_BOARD_GRAPH_CONFIG, ...config };
     if (merged.maxRemovedTracks < 0) {
       throw new RangeError(`maxRemovedTracks must be >= 0, got ${merged.maxRemovedTracks}`);
+    }
+    if (merged.poolTopK < 1) {
+      throw new RangeError(`poolTopK must be >= 1, got ${merged.poolTopK}`);
+    }
+    if (merged.poolQualityPower < 0) {
+      throw new RangeError(`poolQualityPower must be >= 0, got ${merged.poolQualityPower}`);
     }
     this.config = Object.freeze(merged);
     this.decklistIdentities = this.config.decklistIdentities
@@ -637,9 +752,89 @@ export class BoardGraph {
     this.zonePriors = normalizeZonePriors(priors);
   }
 
-  /** Clear accumulated match-seen prior identities without dropping active tracks. */
+  /** Enable opt-in narrow-tag auto-inferred archetype priors (zero user decklist).
+   *  Tags covering more than `maxTagFrac * bankSize` identities are excluded automatically. */
+  setArchetypeCatalog(
+    tagToIdentities:
+      | ReadonlyMap<string, readonly string[] | ReadonlySet<string>>
+      | Record<string, readonly string[] | ReadonlySet<string>>
+      | null,
+    opts?: ArchetypeCatalogOptions,
+  ): void {
+    this.archTagToIdents.clear();
+    this.archIdentToTags.clear();
+    this.archVotes.clear();
+    this.archSeededTracks.clear();
+    if (!tagToIdentities || !opts || opts.bankSize <= 0) return;
+    const maxTagFrac = opts.maxTagFrac ?? 0.02;
+    const maxCards = Math.max(1, Math.floor(maxTagFrac * opts.bankSize));
+    const entries =
+      tagToIdentities instanceof Map ? [...tagToIdentities.entries()] : Object.entries(tagToIdentities);
+    const identTags = new Map<string, string[]>();
+    for (const [tag, idents] of entries) {
+      const fset: ReadonlySet<string> = idents instanceof Set ? new Set(idents) : new Set(idents);
+      if (fset.size > 0 && fset.size <= maxCards) {
+        this.archTagToIdents.set(tag, fset);
+        for (const ident of fset) {
+          let list = identTags.get(ident);
+          if (!list) {
+            list = [];
+            identTags.set(ident, list);
+          }
+          list.push(tag);
+        }
+      }
+    }
+    for (const [ident, list] of identTags.entries()) {
+      list.sort();
+      this.archIdentToTags.set(ident, list);
+    }
+    this.archBoost = opts.boost ?? 0.04;
+    this.archMinSeeds = Math.max(1, Math.floor(opts.minCleanSeeds ?? 2));
+    this.archMaxActive = Math.max(1, Math.floor(opts.maxActiveTags ?? 2));
+    this.archCleanTau = opts.cleanSeedTau ?? 0.68;
+    this.archCleanDelta = opts.cleanSeedDelta ?? 0.08;
+  }
+
+  private activeArchetypeIdentities(): Set<string> {
+    const out = new Set<string>();
+    if (this.archVotes.size === 0 || this.archBoost <= 0) return out;
+    const ranked: Array<[number, string]> = [];
+    for (const [tag, cnt] of this.archVotes.entries()) {
+      if (cnt >= this.archMinSeeds) ranked.push([cnt, tag]);
+    }
+    ranked.sort((a, b) => b[0] - a[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    for (let i = 0; i < Math.min(this.archMaxActive, ranked.length); i++) {
+      const idents = this.archTagToIdents.get(ranked[i]![1]);
+      if (idents) {
+        for (const id of idents) out.add(id);
+      }
+    }
+    return out;
+  }
+
+  private recordArchetypeSeed(
+    trackNumId: number,
+    identity: string,
+    rawSim: number,
+    rawMargin: number,
+    usedPrior: boolean,
+  ): void {
+    if (usedPrior || this.archIdentToTags.size === 0 || this.archSeededTracks.has(trackNumId)) return;
+    if (rawSim < this.archCleanTau || rawMargin < this.archCleanDelta) return;
+    const tags = this.archIdentToTags.get(identity);
+    if (!tags || tags.length === 0) return;
+    this.archSeededTracks.add(trackNumId);
+    for (const tag of tags) {
+      this.archVotes.set(tag, (this.archVotes.get(tag) ?? 0) + 1);
+    }
+  }
+
+  /** Clear accumulated match-seen and archetype prior state without dropping active tracks. */
   resetMatchMemory(): void {
     this.matchSeen.clear();
+    this.archVotes.clear();
+    this.archSeededTracks.clear();
   }
 
   reset(): void {
@@ -649,6 +844,8 @@ export class BoardGraph {
     this.lastT = null;
     this.prevLuma = null;
     this.matchSeen.clear();
+    this.archVotes.clear();
+    this.archSeededTracks.clear();
     this.removedOrder.length = 0;
     this.frameAllBoxes.clear();
     this.frameTimes.clear();
@@ -673,14 +870,48 @@ export class BoardGraph {
   private applyMatchPrior(
     ro: ResolvedObs,
     frameSize: readonly [number, number] | null,
-  ): { cands: BoardCandidate[]; top1Sim: number; margin: number; rawTop1Sim: number } {
-    if (ro.topCandidates.length === 0) return { cands: [], top1Sim: 0, margin: 0, rawTop1Sim: 0 };
+  ): {
+    cands: BoardCandidate[];
+    top1Sim: number;
+    margin: number;
+    rawTop1Sim: number;
+    rawMargin: number;
+    usedPrior: boolean;
+  } {
+    if (ro.topCandidates.length === 0) {
+      return { cands: [], top1Sim: 0, margin: 0, rawTop1Sim: 0, rawMargin: 0, usedPrior: false };
+    }
     const rawByIdent = new Map<string, number>();
     for (const c of ro.topCandidates) {
       const prev = rawByIdent.get(c.identity);
       if (prev === undefined || c.similarity > prev) rawByIdent.set(c.identity, c.similarity);
     }
-    const ambiguous = ro.overlapFrac >= 0.15 || ro.glareFrac >= 0.12 || ro.margin < 0.06;
+    const rawTop1Ident = ro.topCandidates[0]!.identity;
+    const rawTop1Sim0 = rawByIdent.get(rawTop1Ident) ?? ro.top1Sim;
+    let rawRival = rawTop1Sim0 - ro.margin;
+    for (let i = 1; i < ro.topCandidates.length; i++) {
+      if (ro.topCandidates[i]!.identity !== rawTop1Ident) {
+        rawRival = ro.topCandidates[i]!.similarity;
+        break;
+      }
+    }
+    const rawMargin = rawTop1Sim0 - rawRival;
+
+    // Ambiguity gate: never let a prior override an already cleanly-accepted observation.
+    const rawClean =
+      ro.rawAccepted || (rawTop1Sim0 >= this.config.tauSingle && rawMargin >= this.config.deltaSingle);
+    if (this.config.priorAmbiguityGated && rawClean) {
+      return {
+        cands: [...ro.topCandidates],
+        top1Sim: ro.top1Sim,
+        margin: ro.margin,
+        rawTop1Sim: rawTop1Sim0,
+        rawMargin,
+        usedPrior: false,
+      };
+    }
+
+    const ambiguous = ro.overlapFrac >= 0.15 || ro.glareFrac >= 0.12 || rawMargin < 0.06;
     const memBoost = ambiguous && this.matchSeen.size > 0 ? this.config.matchMemoryBoost : 0;
     const hasDeck =
       this.decklistIdentities.size > 0 && (this.decklistBoost !== 0 || this.decklistOfflistPenalty !== 0);
@@ -695,11 +926,19 @@ export class BoardGraph {
         }
       }
     }
-    if (memBoost <= 0 && !hasDeck && activeZones.length === 0) {
-      const rawTop1Sim = rawByIdent.get(ro.topCandidates[0]!.identity) ?? ro.top1Sim;
-      return { cands: [...ro.topCandidates], top1Sim: ro.top1Sim, margin: ro.margin, rawTop1Sim };
+    const archIdents = this.activeArchetypeIdentities();
+    if (memBoost <= 0 && !hasDeck && activeZones.length === 0 && archIdents.size === 0) {
+      return {
+        cands: [...ro.topCandidates],
+        top1Sim: ro.top1Sim,
+        margin: ro.margin,
+        rawTop1Sim: rawTop1Sim0,
+        rawMargin,
+        usedPrior: false,
+      };
     }
     const maxBoost = Math.max(0, this.config.maxTotalPriorBoost);
+    let appliedAny = false;
     const adj = ro.topCandidates
       .map((c) => {
         let delta = 0;
@@ -710,7 +949,9 @@ export class BoardGraph {
         for (const zp of activeZones) {
           delta += zp.identities.has(c.identity) ? zp.boost : -zp.offlistPenalty;
         }
+        if (archIdents.size > 0 && archIdents.has(c.identity)) delta += this.archBoost;
         if (delta > maxBoost) delta = maxBoost;
+        if (delta !== 0) appliedAny = true;
         return { ...c, similarity: c.similarity + delta };
       })
       .sort((a, b) => b.similarity - a.similarity || (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0));
@@ -723,7 +964,14 @@ export class BoardGraph {
       }
     }
     const rawTop1Sim = rawByIdent.get(top1.identity) ?? ro.top1Sim;
-    return { cands: adj, top1Sim: top1.similarity, margin: top1.similarity - rival, rawTop1Sim };
+    return {
+      cands: adj,
+      top1Sim: top1.similarity,
+      margin: top1.similarity - rival,
+      rawTop1Sim,
+      rawMargin,
+      usedPrior: appliedAny,
+    };
   }
 
   private updateBelief(
@@ -734,7 +982,7 @@ export class BoardGraph {
     newlySeen?: Set<string>,
   ): void {
     if (tr.cls !== 0 || ro.topCandidates.length === 0) return;
-    const { cands, top1Sim, margin, rawTop1Sim } = this.applyMatchPrior(ro, frameSize);
+    const { cands, top1Sim, margin, rawTop1Sim, rawMargin, usedPrior } = this.applyMatchPrior(ro, frameSize);
     const top1 = cands[0]!;
 
     if (tr.lockedIdentity !== null && top1.identity !== tr.lockedIdentity) {
@@ -761,10 +1009,11 @@ export class BoardGraph {
             tr.challengerSinceT !== null &&
             tSec - tr.challengerSinceT >= 0.4 - 1e-6);
         if (allowBreak) {
-          tr.beliefWeight.clear();
-          tr.beliefMaxSim.clear();
-          tr.beliefRawMaxSim.clear();
-          tr.beliefBestMargin.clear();
+          tr.poolScoreNum.clear();
+          tr.poolRawMaxSim.clear();
+          tr.poolMeta.clear();
+          tr.poolTotalW = 0;
+          tr.poolUsedPrior = false;
           tr.settledObsCount = 0;
           tr.lockedIdentity = top1.identity;
           tr.lockedCardId = top1.cardId;
@@ -791,31 +1040,43 @@ export class BoardGraph {
       tr.challengerSinceT = null;
     }
 
-    const w = Math.max(0.05, ro.qualityScore) * (1 + 4 * Math.max(0, margin));
-    tr.settledObsCount += 1;
-    tr.beliefWeight.set(top1.identity, (tr.beliefWeight.get(top1.identity) ?? 0) + w * Math.max(0.1, top1Sim));
-    tr.beliefMaxSim.set(top1.identity, Math.max(tr.beliefMaxSim.get(top1.identity) ?? 0, top1Sim));
-    tr.beliefRawMaxSim.set(top1.identity, Math.max(tr.beliefRawMaxSim.get(top1.identity) ?? 0, rawTop1Sim));
-    tr.beliefBestMargin.set(top1.identity, Math.max(tr.beliefBestMargin.get(top1.identity) ?? 0, margin));
-    tr.beliefMeta.set(top1.identity, { cardId: top1.cardId, name: top1.name });
-
+    // Continuous quality-weighted top-K cosine pooling with conservative missing-frame floor
     const rawLookup = new Map<string, number>();
     for (const c of ro.topCandidates) {
       const prev = rawLookup.get(c.identity);
       if (prev === undefined || c.similarity > prev) rawLookup.set(c.identity, c.similarity);
     }
-    for (let i = 1; i < Math.min(4, cands.length); i++) {
-      const c = cands[i]!;
-      if (c.identity !== top1.identity && top1Sim - c.similarity < 0.04) {
-        tr.beliefWeight.set(c.identity, (tr.beliefWeight.get(c.identity) ?? 0) + 0.35 * w * Math.max(0.1, c.similarity));
-        tr.beliefMaxSim.set(c.identity, Math.max(tr.beliefMaxSim.get(c.identity) ?? 0, c.similarity));
-        tr.beliefRawMaxSim.set(
-          c.identity,
-          Math.max(tr.beliefRawMaxSim.get(c.identity) ?? 0, rawLookup.get(c.identity) ?? c.similarity),
-        );
-        if (!tr.beliefMeta.has(c.identity)) tr.beliefMeta.set(c.identity, { cardId: c.cardId, name: c.name });
+
+    const deduped: BoardCandidate[] = [];
+    const seenIds = new Set<string>();
+    for (const c of cands) {
+      if (seenIds.has(c.identity)) continue;
+      seenIds.add(c.identity);
+      deduped.push(c);
+      if (deduped.length >= this.config.poolTopK) break;
+    }
+
+    const w = Math.pow(Math.max(0.01, ro.qualityScore), this.config.poolQualityPower);
+    const floorSim = Math.min(deduped[deduped.length - 1]!.similarity - 0.02, this.config.poolMissingFloor);
+    for (const c of deduped) {
+      if (!tr.poolScoreNum.has(c.identity)) {
+        tr.poolScoreNum.set(c.identity, tr.poolTotalW * 0.35);
+      }
+      tr.poolScoreNum.set(c.identity, tr.poolScoreNum.get(c.identity)! + w * c.similarity);
+      tr.poolRawMaxSim.set(
+        c.identity,
+        Math.max(tr.poolRawMaxSim.get(c.identity) ?? 0, rawLookup.get(c.identity) ?? c.similarity),
+      );
+      tr.poolMeta.set(c.identity, { cardId: c.cardId, name: c.name });
+    }
+    for (const ident of tr.poolScoreNum.keys()) {
+      if (!seenIds.has(ident)) {
+        tr.poolScoreNum.set(ident, tr.poolScoreNum.get(ident)! + w * floorSim);
       }
     }
+    tr.poolTotalW += w;
+    tr.settledObsCount += 1;
+    if (usedPrior) tr.poolUsedPrior = true;
 
     const emb = ro.obs.embedding;
     if (emb && ro.qualityScore >= 0.45) {
@@ -835,36 +1096,49 @@ export class BoardGraph {
       }
     }
 
-    const ranked = [...tr.beliefWeight.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-    const [bestId, bestW] = ranked[0]!;
-    const secondW = ranked.length > 1 ? ranked[1]![1] : 0;
-    let totW = 0;
-    for (const [, val] of ranked) totW += val;
-    const share = bestW / Math.max(1e-6, totW);
-    const bestSim = tr.beliefMaxSim.get(bestId) ?? 0;
-    const bestRawSim = tr.beliefRawMaxSim.get(bestId) ?? 0;
-    const bestM = tr.beliefBestMargin.get(bestId) ?? 0;
+    const invW = 1 / Math.max(1e-8, tr.poolTotalW);
+    const ranked: Array<[string, number]> = [];
+    for (const [ident, num] of tr.poolScoreNum.entries()) {
+      ranked.push([ident, num * invW]);
+    }
+    ranked.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const [bestId, bestPoolSim] = ranked[0]!;
+    const secondPoolSim = ranked.length > 1 ? ranked[1]![1] : 0;
+    const pooledMargin = bestPoolSim - secondPoolSim;
+    const bestRawSim = tr.poolRawMaxSim.get(bestId) ?? 0;
 
+    const cleanFrame =
+      ro.qualityScore >= 0.5 &&
+      ro.overlapFrac < 0.15 &&
+      ro.glareFrac <= this.config.fastLockMaxGlare &&
+      ro.sharpness >= this.config.fastLockMinSharpness &&
+      ro.hazeContrast >= this.config.fastLockMinHaze;
     const singleLock =
-      ro.qualityScore >= 0.55 &&
-      top1.identity === bestId &&
+      cleanFrame &&
       top1Sim >= this.config.tauSingle &&
       margin >= this.config.deltaSingle &&
       rawTop1Sim >= this.config.minRawSimForLock;
     const consensusLock =
       tr.settledObsCount >= this.config.minConsensusObs &&
-      share >= 0.62 &&
-      bestW >= 1.5 * Math.max(1e-6, secondW) &&
-      bestSim >= this.config.tauConsensus &&
-      bestRawSim >= this.config.minRawSimForLock &&
-      bestM >= this.config.deltaConsensus;
+      tr.poolTotalW >= this.config.minPoolWeight &&
+      bestPoolSim >= this.config.tauConsensus &&
+      pooledMargin >= this.config.deltaConsensus &&
+      bestRawSim >= this.config.minRawSimForLock;
 
-    if (singleLock || consensusLock) {
-      const meta = tr.beliefMeta.get(bestId)!;
+    if (singleLock) {
+      tr.lockedIdentity = top1.identity;
+      tr.lockedCardId = top1.cardId;
+      tr.lockedName = top1.name;
+      tr.lockConfidence = Math.max(tr.lockConfidence, top1Sim);
+      this.recordArchetypeSeed(tr.numId, top1.identity, rawTop1Sim, rawMargin, usedPrior);
+      (newlySeen ?? this.matchSeen).add(top1.identity);
+    } else if (consensusLock) {
+      const meta = tr.poolMeta.get(bestId)!;
       tr.lockedIdentity = bestId;
       tr.lockedCardId = meta.cardId;
       tr.lockedName = meta.name;
-      tr.lockConfidence = Math.max(tr.lockConfidence, bestSim);
+      tr.lockConfidence = Math.max(tr.lockConfidence, bestPoolSim);
+      this.recordArchetypeSeed(tr.numId, bestId, bestRawSim, pooledMargin, tr.poolUsedPrior);
       (newlySeen ?? this.matchSeen).add(bestId);
     }
   }
@@ -874,6 +1148,7 @@ export class BoardGraph {
     handRegions: readonly { box: PixelBox; quad: Quad | null }[],
     prevLuma: LumaImage | null,
     curLuma: LumaImage | null,
+    frame: Frame | null | undefined,
   ): ResolvedObs[] {
     return observations.map((obs, i) => {
       let ovFrac = obs.overlapFrac;
@@ -896,23 +1171,38 @@ export class BoardGraph {
         const c = coverFrac(obs.box, hr.box, obs.quad, hr.quad);
         if (c > handCov) handCov = c;
       }
-      const glareFrac = obs.glareFrac ?? 0;
+      const cls = obs.cls ?? 0;
+      let autoG = 0;
+      let autoS = 1;
+      let autoH = 1;
+      if (obs.glareFrac == null || obs.sharpness == null || obs.hazeContrast == null) {
+        if (cls === 0 && frame) {
+          [autoG, autoS, autoH] = boxImageQuality(obs.box, frame);
+        }
+      }
+      const glareFrac = obs.glareFrac ?? autoG;
+      const sharpness = obs.sharpness ?? autoS;
+      const hazeContrast = obs.hazeContrast ?? autoH;
       const motionScore = obs.motionScore !== undefined ? obs.motionScore : boxMotionLuma(obs.box, prevLuma, curLuma);
       const qualityScore =
         obs.qualityScore !== undefined
           ? obs.qualityScore
           : Math.max(0, 1 - 1.2 * Math.max(ovFrac, handCov)) *
             Math.max(0, 1 - motionScore / Math.max(1, this.config.motionHandThresh * 2)) *
-            Math.max(0, 1 - 1.2 * glareFrac) *
+            Math.max(0, 1 - 1.6 * glareFrac) *
+            (0.2 + 0.8 * sharpness) *
+            (0.4 + 0.6 * Math.min(1, hazeContrast / 0.55)) *
             Math.min(1, Math.max(0.2, obs.detScore));
       return {
         obs,
-        cls: obs.cls ?? 0,
+        cls,
         topCandidates: obs.topCandidates ?? [],
         top1Sim: obs.top1Sim ?? 0,
         margin: obs.margin ?? 0,
         rawAccepted: obs.rawAccepted ?? false,
         glareFrac,
+        sharpness,
+        hazeContrast,
         usedSpatialEscalation: obs.usedSpatialEscalation ?? false,
         overlapFrac: ovFrac,
         overlapDetIndices: ovIndices,
@@ -945,7 +1235,11 @@ export class BoardGraph {
         if (tr.state !== "REMOVED") this.markRemoved(tr);
       }
       this.prevLuma = null;
-      if (this.config.clearMatchSeenOnDiscontinuity) this.matchSeen.clear();
+      if (this.config.clearMatchSeenOnDiscontinuity) {
+        this.matchSeen.clear();
+        this.archVotes.clear();
+        this.archSeededTracks.clear();
+      }
       if (this.config.recordHistory) this.discontinuityFrames.add(fIdx);
     }
 
@@ -959,7 +1253,7 @@ export class BoardGraph {
     if (opts?.handBoxes) {
       for (const hb of opts.handBoxes) allHands.push({ box: hb, quad: null });
     }
-    const resolved = this.resolveObservations(cardObs, allHands, prevLuma, curLuma);
+    const resolved = this.resolveObservations(cardObs, allHands, prevLuma, curLuma, frame);
     const activeIds = [...this.tracks.values()]
       .filter((tr) => tr.state !== "REMOVED")
       .map((tr) => tr.numId)
@@ -1050,11 +1344,11 @@ export class BoardGraph {
         emptySinceT: null,
         appearanceEma: toFloat32Copy(obs.embedding),
         settledThumb: null,
-        beliefWeight: new Map(),
-        beliefMaxSim: new Map(),
-        beliefRawMaxSim: new Map(),
-        beliefBestMargin: new Map(),
-        beliefMeta: new Map(),
+        poolScoreNum: new Map(),
+        poolRawMaxSim: new Map(),
+        poolMeta: new Map(),
+        poolTotalW: 0,
+        poolUsedPrior: false,
         settledObsCount: 0,
         lockedIdentity: null,
         lockedCardId: null,
@@ -1136,11 +1430,11 @@ export class BoardGraph {
         tr.lockedCardId = null;
         tr.lockedName = null;
         tr.lockConfidence = 0;
-        tr.beliefWeight.clear();
-        tr.beliefMaxSim.clear();
-        tr.beliefRawMaxSim.clear();
-        tr.beliefBestMargin.clear();
-        tr.beliefMeta.clear();
+        tr.poolScoreNum.clear();
+        tr.poolRawMaxSim.clear();
+        tr.poolMeta.clear();
+        tr.poolTotalW = 0;
+        tr.poolUsedPrior = false;
         tr.settledObsCount = 0;
         tr.appearanceEma = null;
         tr.challengerIdentity = null;
