@@ -42,7 +42,7 @@ cards to your own copy is one command and needs no retraining:
 | A card named wrong | The "Wrong recognition" issue form: video id and timestamp, no images |
 | Rows about your channel's videos that you want removed | The "Footage removal request" issue form, or <riftsight.support@gmail.com> |
 | A security problem | Not an issue: [SECURITY.md](SECURITY.md) |
-| "How do I adapt this to my game?" | Discussions: <https://github.com/ryangswe/riftsight-vision/discussions> |
+| "How do I adapt this to my game?" | Discussions: <https://github.com/ryangswe/tabletopcv/discussions> |
 
 Please do not attach card art, video frames or screenshots of someone's video to an issue.
 A video id and a time are enough to find the frame.

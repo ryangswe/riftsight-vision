@@ -442,9 +442,9 @@ def test_the_quickstart_workflow_runs_the_documents_beginner_path_on_linux_and_i
     assert "--print windows-packages" in prepare and "--print windows-node" in prepare
     # The repository is cloned into the Linux home, not used from the Windows drive.
     clone = steps[QUICKSTART_WSL[3]]["run"]
-    assert 'git init --quiet "$HOME/riftsight-vision"' in clone and "git checkout --quiet --detach FETCH_HEAD" in clone
+    assert 'git init --quiet "$HOME/tabletopcv"' in clone and "git checkout --quiet --detach FETCH_HEAD" in clone
     run = steps[QUICKSTART_WSL[4]]["run"]
-    assert run.startswith('cd "$HOME/riftsight-vision"\n') and "python3 tests/beginner_path.py --while-serving '" in run
+    assert run.startswith('cd "$HOME/tabletopcv"\n') and "python3 tests/beginner_path.py --while-serving '" in run
     assert '"${DEMO_URL/127.0.0.1/localhost}"' in run and "/mnt/c/Windows/System32/curl.exe" in run
     # A push to main, a pull request, a weekly schedule, a run by hand; no secret and no variable.
     assert "on:\n  push:\n    branches: [main]\n  pull_request:\n  schedule:\n" in text and "  workflow_dispatch:\n" in text
@@ -520,7 +520,7 @@ def test_the_release_workflow_decides_before_it_creates_or_dispatches_and_holds_
     trigger = text.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
     assert "paths" not in trigger and "pull_request" not in trigger and "workflow_dispatch" not in trigger
     assert text.count("\njobs:\n  release:\n") == 1
-    assert "    if: github.repository == 'ryangswe/riftsight-vision'\n" in text
+    assert "    if: github.repository == 'ryangswe/tabletopcv'\n" in text
     assert "    concurrency: release\n" in text and "cancel-in-progress" not in text
     # Read-only at the top, contents and actions write on the job, nothing else anywhere.
     lines = text.splitlines()
@@ -567,8 +567,8 @@ def test_the_release_workflow_decides_before_it_creates_or_dispatches_and_holds_
     assert dispatch_npm["run"] == 'gh workflow run publish-npm.yml --ref "v${VERSION}" -f target=npm\n'
     # The facts it hands the decision.
     facts = steps["Gather the facts"]["run"]
-    for expected in ("git ls-remote --tags origin 'refs/tags/v*'", "https://pypi.org/pypi/cardvision/${version}/json",
-                     "https://registry.npmjs.org/@cardvision%2Fcore/${npm_version}",
+    for expected in ("git ls-remote --tags origin 'refs/tags/v*'", "https://pypi.org/pypi/tabletopcv/${version}/json",
+                     "https://registry.npmjs.org/@tabletopcv%2Fcore/${npm_version}",
                      'gh release view "v${version}"', "gh run list --workflow publish.yml --branch",
                      "gh run list --workflow publish-npm.yml --branch", "tomllib"):
         assert expected in facts
@@ -659,6 +659,7 @@ def test_publish_npm_runs_only_by_hand_uses_oidc_and_verifies_install():
     assert "    needs: [build, npm]\n" in installed
     assert "    permissions:\n      contents: read\n" in installed
     assert "--prefer-online --cache \"/tmp/fresh-npm-cache-${attempt}\"" in installed
+    assert 'import("@tabletopcv/core")' in installed and 'import("@tabletopcv/core/wasm")' in installed
     for forbidden in ("id-token", "environment:", "secrets.", "contents: write"):
         assert forbidden not in installed
 
@@ -723,7 +724,7 @@ def test_the_canary_workflow_is_read_only_and_names_no_product():
     checkouts = text.count("actions/checkout@")
     assert checkouts == 3 and text.count("persist-credentials: false") == checkouts
     assert "vars.CANARY_TARGETS" in text
-    assert not re.search(r"kenbunshoku|duelsight|riftsight-vision", text, re.I)
+    assert not re.search(r"kenbunshoku|duelsight|riftsight-vision|tabletopcv", text, re.I)
 
 
 def test_the_canary_workflow_builds_the_toolkit_then_the_product_then_vendors_and_checks():

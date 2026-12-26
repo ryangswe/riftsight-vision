@@ -27,7 +27,7 @@ permissions: {}
 jobs:
   auto-merge:
     name: Queue low-risk dependency updates
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'ryangswe/riftsight-vision'
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'ryangswe/tabletopcv'
     runs-on: ubuntu-latest
     permissions:
       contents: write

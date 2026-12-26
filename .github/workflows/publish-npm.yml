@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Builds the standalone `@cardvision/core` npm package and publishes it to npm via Trusted
+# Builds the standalone `@tabletopcv/core` npm package and publishes it to npm via Trusted
 # Publishing (OIDC). No password or static token is stored anywhere: npm trusts this workflow
 # file on this repository, and the `npm` job runs in the protected `npm` environment requiring
 # a maintainer's approval on `v*` tags.
@@ -8,10 +8,10 @@
 # It runs only by dispatch, by hand (Actions -> Publish npm -> Run workflow) or started by
 # release.yml; publishing a GitHub release uploads nothing automatically.
 #
-# - Target `dry-run` (the default) packs `@cardvision/core`, runs the isolated consumer
+# - Target `dry-run` (the default) packs `@tabletopcv/core`, runs the isolated consumer
 #   TypeScript and Node ESM smoke test, and uploads the staged package artifact. Nothing reaches
 #   the npm registry.
-# - Target `npm` publishes `@cardvision/core` to npm from the `npm` environment on a `v*` tag
+# - Target `npm` publishes `@tabletopcv/core` to npm from the `npm` environment on a `v*` tag
 #   matching `pyproject.toml`'s version, with automatic provenance attestations.
 #   Note: npm Trusted Publishing requires the package to exist on npm first (one initial manual
 #   `npm publish --access public`, then add GitHub Actions as the Trusted Publisher on npmjs.com).
@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Where to run: dry-run (pack and verify only) or npm (publish @cardvision/core)"
+        description: "Where to run: dry-run (pack and verify only) or npm (publish @tabletopcv/core)"
         type: choice
         options: [dry-run, npm]
         default: dry-run
@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   build:
-    name: Build and verify @cardvision/core
+    name: Build and verify @tabletopcv/core
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -50,7 +50,7 @@ jobs:
       - name: Install locked browser dependencies
         working-directory: browser
         run: npm ci
-      - name: Pack @cardvision/core
+      - name: Pack @tabletopcv/core
         working-directory: browser
         run: npm run pack:core
       - name: Read package metadata
@@ -71,7 +71,7 @@ jobs:
           expected_tag="v${{ steps.meta.outputs.version }}"
           raw_tag="v$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
           if [ "${GITHUB_REF_NAME}" != "$expected_tag" ] && [ "${GITHUB_REF_NAME}" != "$raw_tag" ]; then
-            echo "The tag is ${GITHUB_REF_NAME}, but @cardvision/core is version ${{ steps.meta.outputs.version }} (pyproject.toml: ${raw_tag})." >&2
+            echo "The tag is ${GITHUB_REF_NAME}, but @tabletopcv/core is version ${{ steps.meta.outputs.version }} (pyproject.toml: ${raw_tag})." >&2
             exit 1
           fi
       - name: Run the packed tarball smoke test
@@ -90,7 +90,7 @@ jobs:
           if-no-files-found: error
 
   npm:
-    name: Publish @cardvision/core to npm
+    name: Publish @tabletopcv/core to npm
     if: inputs.target == 'npm' && github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-latest
@@ -147,8 +147,8 @@ jobs:
             if npm install --no-audit --no-fund --prefer-online --cache "/tmp/fresh-npm-cache-${attempt}" "${PKG_NAME}@${PKG_VERSION}"; then
               installed="$(node -p "JSON.parse(require('fs').readFileSync('node_modules/${PKG_NAME}/package.json', 'utf8')).version")"
               node --input-type=module -e '
-                const core = await import("@cardvision/core");
-                const wasm = await import("@cardvision/core/wasm");
+                const core = await import("@tabletopcv/core");
+                const wasm = await import("@tabletopcv/core/wasm");
                 if (typeof core.CardAppearanceScanner !== "function" || typeof wasm.loadRelease !== "function") process.exit(1);
                 console.log("Verified ESM imports:", core.ortWebVersion(), wasm.ortWebVersion());
               '

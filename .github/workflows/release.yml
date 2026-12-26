@@ -22,7 +22,7 @@ permissions:
 jobs:
   release:
     name: Tag, release and start the uploads
-    if: github.repository == 'ryangswe/riftsight-vision'
+    if: github.repository == 'ryangswe/tabletopcv'
     runs-on: ubuntu-latest
     concurrency: release
     permissions:
@@ -39,8 +39,8 @@ jobs:
           version="$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")"
           npm_version="$(python3 -c "import re, sys; m = re.fullmatch(r'(\d+\.\d+\.\d+)rc(\d+)', sys.argv[1]); print(f'{m[1]}-rc.{m[2]}' if m else sys.argv[1])" "$version")"
           git ls-remote --tags origin 'refs/tags/v*' > "${RUNNER_TEMP}/tags.txt"
-          status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 "https://pypi.org/pypi/cardvision/${version}/json" || true)"
-          npm_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 "https://registry.npmjs.org/@cardvision%2Fcore/${npm_version}" || true)"
+          status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 "https://pypi.org/pypi/tabletopcv/${version}/json" || true)"
+          npm_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 30 "https://registry.npmjs.org/@tabletopcv%2Fcore/${npm_version}" || true)"
           if gh release view "v${version}" > /dev/null 2>&1; then exists=true; else exists=false; fi
           runs="$(gh run list --workflow publish.yml --branch "v${version}" --json databaseId --jq length)"
           npm_runs="$(gh run list --workflow publish-npm.yml --branch "v${version}" --json databaseId --jq length)"

@@ -35,7 +35,7 @@ def test_the_quickstart_says_how_to_get_the_code_and_the_path_does_not_run_it():
     """Step 0 clones the public repository and moves into it; the path starts in a checkout
     that exists already, so the block is checked, never run."""
     (block,) = ACQUIRE
-    assert read_block(block) == "git clone https://github.com/ryangswe/riftsight-vision.git\ncd riftsight-vision\n"
+    assert read_block(block) == "git clone https://github.com/ryangswe/tabletopcv.git\ncd tabletopcv\n"
     quickstart = (ROOT / "docs" / "quickstart.md").read_text(encoding="utf-8")
     assert quickstart.index("**0. Get the code.**") < quickstart.index("**1. Install.**")
     assert "Download ZIP" in quickstart
@@ -62,7 +62,7 @@ def test_the_readme_quickstart_is_the_full_quickstart_s_commands_in_order():
     two copies cannot drift apart; and the line it says to expect is shown there too."""
     full = [line for name in ("get-code", "install", "toy") for line in read_block(BLOCKS[name]).splitlines()]
     short = readme_quickstart()
-    assert short[:2] == ["git clone https://github.com/ryangswe/riftsight-vision.git", "cd riftsight-vision"]
+    assert short[:2] == ["git clone https://github.com/ryangswe/tabletopcv.git", "cd tabletopcv"]
     assert "python examples/toy_quickstart.py \"$WORK/toy\"" in short
     assert in_order(short, full), [line for line in short if line not in full]
     assert not in_order(list(reversed(short)), full)

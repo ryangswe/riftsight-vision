@@ -2,8 +2,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: How do I adapt this to my game?
-    url: https://github.com/ryangswe/riftsight-vision/discussions
+    url: https://github.com/ryangswe/tabletopcv/discussions
     about: Questions about adapting the tools to another card game go to Discussions, not to issues. Start with docs/adapt-your-game.md.
   - name: Security problem
-    url: https://github.com/ryangswe/riftsight-vision/blob/main/SECURITY.md
+    url: https://github.com/ryangswe/tabletopcv/blob/main/SECURITY.md
     about: Do not open an issue. SECURITY.md says how to report it privately.

@@ -13,7 +13,7 @@ are the models the RiftSight product ships for Riftbound.
 | Size as ONNX (32-bit weights) | 3.7 MB | 4.0 MB |
 | Starts from | YOLOX-Nano pretrained on COCO by Megvii | MobileNetV3-Small pretrained on ImageNet-1k by torchvision's authors |
 | Training seed | 1337 | 1337 |
-| Released files | [`detector.onnx`](https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/detector.onnx) of release v0.1.0, SHA-256 `dd9dc32b74756d83316bf8347784f09fad69d6f54c55384c1d093cb312727185` | [`recognizer.onnx`](https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/recognizer.onnx) of release v0.1.0, SHA-256 `a65ee03103893c39f8a0bbde9b3d18b8540130205df7883c4467b2673c47fd3b` |
+| Released files | [`detector.onnx`](https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/detector.onnx) of release v0.1.0, SHA-256 `dd9dc32b74756d83316bf8347784f09fad69d6f54c55384c1d093cb312727185` | [`recognizer.onnx`](https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/recognizer.onnx) of release v0.1.0, SHA-256 `a65ee03103893c39f8a0bbde9b3d18b8540130205df7883c4467b2673c47fd3b` |
 
 They run together with a **bank** (one vector per card, computed from card images) and an
 **accept rule** (when a match is trusted). [how-it-works.md](how-it-works.md) describes the

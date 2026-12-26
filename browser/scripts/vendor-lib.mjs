@@ -53,7 +53,7 @@ export const TYPE_SHIMS = ["cardvision.d.ts", "compute-session.d.ts", "page-capt
 /** The shared hover host's files: one per realm, self-contained (the LEGAL files exist only when the bundle had license comments). */
 export const HOST_FILES = ["host-content.js", "host-compute.js", "host-settings.js", "host-content.js.LEGAL.txt", "host-compute.js.LEGAL.txt", "host-settings.js.LEGAL.txt"];
 export const HOST_SHIMS = ["host-content.d.ts", "host-compute.d.ts", "host-settings.d.ts"];
-/** Standalone game-agnostic vision core (`@cardvision/core`, decoupled from extension host/store plumbing). */
+/** Standalone game-agnostic vision core (`@tabletopcv/core`, decoupled from extension host/store plumbing). */
 export const CORE_FILES = ["core.js", "core.js.LEGAL.txt"];
 export const CORE_SHIMS = ["core.d.ts"];
 export const CORE_REQUIRED = ["core.js", ...CORE_SHIMS];

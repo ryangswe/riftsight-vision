@@ -57,7 +57,7 @@ and what to do next, with the command to paste; it changes nothing.
 ## The three lines
 
 **1. Get the released weights.** One command downloads the eight files of this repository's
-[v0.1.0 release](https://github.com/ryangswe/riftsight-vision/releases/tag/v0.1.0) into
+[v0.1.0 release](https://github.com/ryangswe/tabletopcv/releases/tag/v0.1.0) into
 `$WEIGHTS`, checks each against the hashes this repository pins and runs `verify-release`
 ([Getting the released weights](release-files.md) has the same by hand). **Checked, not run
 here:** it needs the network. Paste this into the terminal, from the repository's root:
@@ -69,7 +69,7 @@ cardvision fetch-weights "$WEIGHTS"
 You should see the notice, then one line per file, then the release check:
 
 ```
-downloading 8 files (about 8.5 MB) from https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/ into ...
+downloading 8 files (about 8.5 MB) from https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/ into ...
   SHA256SUMS: ok (561 bytes)
   release.json: ok (2601 bytes)
   ...

@@ -85,7 +85,7 @@ WINDOWS = (
 # exists already, so the block is only found and checked, never run (it needs the network).
 ACQUIRE = (
     Block("get-code", QUICKSTART, "# Quickstart on a toy game", "**0. Get the code.**",
-          "git clone https://github.com/ryangswe/riftsight-vision.git"),
+          "git clone https://github.com/ryangswe/tabletopcv.git"),
 )
 BLOCKS = {block.name: block for block in (*PATH, *WINDOWS, *ACQUIRE)}
 
