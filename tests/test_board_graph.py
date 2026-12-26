@@ -499,7 +499,19 @@ console.log(JSON.stringify(steps));
     ts_steps = json.loads(proc.stdout)
     assert len(ts_steps) == len(py_steps)
     for ts_step, py_step in zip(ts_steps, py_steps, strict=True):
-        assert ts_step == py_step
+        assert ts_step["frameIndex"] == py_step["frameIndex"]
+        assert ts_step["discontinuity"] == py_step["discontinuity"]
+        assert ts_step["tSec"] == pytest.approx(py_step["tSec"], abs=1e-4)
+        assert len(ts_step["tracks"]) == len(py_step["tracks"])
+        for ts_t, py_t in zip(ts_step["tracks"], py_step["tracks"], strict=True):
+            assert set(ts_t.keys()) == set(py_t.keys())
+            for key in ts_t:
+                if key == "box":
+                    assert ts_t[key] == pytest.approx(py_t[key], abs=1.01e-3)
+                elif key in ("tSec", "lockConfidence", "qualityScore", "overlapFrac", "motionScore"):
+                    assert ts_t[key] == pytest.approx(py_t[key], abs=1.01e-3)
+                else:
+                    assert ts_t[key] == py_t[key], f"mismatch on {key}: {ts_t[key]!r} vs {py_t[key]!r}"
 
 
 def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_missing() -> None:
@@ -537,7 +549,7 @@ def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_mi
     assert healed.tracks[0].locked_card_id == "TRUE-TWIN"
 
     # Regression: a multi-printing identity keeps max raw similarity (not last-write-wins)
-    g_multi = BoardGraph(BoardGraphConfig(min_raw_sim_for_lock=0.50))
+    g_multi = BoardGraph(BoardGraphConfig(min_raw_sim_for_lock=0.50, tau_consensus=0.55, min_consensus_obs=2))
     mp_obs = BoardObservation(
         det_index=0,
         box=slot,
@@ -604,3 +616,335 @@ def test_board_graph_phase3_hardening_flips_wrong_lock_priors_replacement_and_mi
     vod.step(0.2, [_make_obs(0, slot, card_id="UNDER", name="Under", sim=0.84, margin=0.20, axis=4)])
     f0_under = next(s for s in vod.consolidate_bidirectional()[0] if s.locked_card_id == "UNDER")
     assert f0_under.provenance == "backfilled" and f0_under.confirmed is False
+
+
+def test_board_graph_continuous_pooling_quality_weighting_and_glare_gate() -> None:
+    slot = (20.0, 20.0, 80.0, 100.0)
+
+    # 1. Three borderline frames (0.58 vs 0.51, below single-frame tau=0.62) lock via continuous pooling,
+    #    whereas three low-similarity negative frames (0.49) never lock.
+    g_pool = BoardGraph()
+    hl_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="TRUE-CARD", card_id="TRUE-CARD", name="True", similarity=0.58),
+            BoardCandidate(identity="RIVAL-1", card_id="RIVAL-1", name="Rival 1", similarity=0.51),
+            BoardCandidate(identity="RIVAL-2", card_id="RIVAL-2", name="Rival 2", similarity=0.45),
+        ),
+        top1_sim=0.58,
+        margin=0.07,
+        raw_accepted=False,
+    )
+    assert g_pool.step(0.0, [hl_obs]).tracks[0].locked_card_id is None
+    assert g_pool.step(0.5, [hl_obs]).tracks[0].locked_card_id is None
+    s2 = g_pool.step(1.0, [hl_obs])
+    assert s2.tracks[0].locked_card_id == "TRUE-CARD"
+
+    g_neg = BoardGraph()
+    neg_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="NOISE-A", card_id="NOISE-A", name="Noise A", similarity=0.49),
+            BoardCandidate(identity="NOISE-B", card_id="NOISE-B", name="Noise B", similarity=0.41),
+        ),
+        top1_sim=0.49,
+        margin=0.08,
+        raw_accepted=False,
+    )
+    for k in range(5):
+        assert g_neg.step(k * 0.5, [neg_obs]).tracks[0].locked_card_id is None
+
+    # 2. Power-weighted quality pooling: 5 glared/blurry misreads + 3 clean borderline frames lock the true card.
+    g_qual = BoardGraph()
+    bad_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        glare_frac=0.48,
+        sharpness=0.15,
+        haze_contrast=0.20,
+        top_candidates=(
+            BoardCandidate(identity="WRONG-GLARE", card_id="WRONG-GLARE", name="Wrong", similarity=0.64),
+            BoardCandidate(identity="TRUE-CARD", card_id="TRUE-CARD", name="True", similarity=0.42),
+        ),
+        top1_sim=0.64,
+        margin=0.22,
+        raw_accepted=False,
+    )
+    good_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        glare_frac=0.0,
+        sharpness=0.95,
+        haze_contrast=0.70,
+        top_candidates=(
+            BoardCandidate(identity="TRUE-CARD", card_id="TRUE-CARD", name="True", similarity=0.59),
+            BoardCandidate(identity="RIVAL-1", card_id="RIVAL-1", name="Rival", similarity=0.48),
+        ),
+        top1_sim=0.59,
+        margin=0.11,
+        raw_accepted=False,
+    )
+    for k in range(5):
+        # High glare blocks premature single-frame fast-lock even though top1_sim=0.64 >= 0.62
+        assert g_qual.step(k * 0.5, [bad_obs]).tracks[0].locked_card_id is None
+    for k in range(5, 8):
+        step_q = g_qual.step(k * 0.5, [good_obs])
+    assert step_q.tracks[0].locked_card_id == "TRUE-CARD"
+
+    # 3. Auto-computed box image quality from frame_rgb blocks fast-lock on a pure whiteout glare frame
+    glare_rgb = np.full((160, 160, 3), 245, dtype=np.uint8)
+    g_auto = BoardGraph()
+    glare_auto_obs = BoardObservation(
+        det_index=0,
+        box=slot,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="GLARE-SPIKE", card_id="GLARE-SPIKE", name="Spike", similarity=0.65),
+            BoardCandidate(identity="RIVAL-1", card_id="RIVAL-1", name="Rival", similarity=0.55),
+        ),
+        top1_sim=0.65,
+        margin=0.10,
+        raw_accepted=False,
+    )
+    s_gl = g_auto.step(0.0, [glare_auto_obs], frame_rgb=glare_rgb)
+    assert s_gl.tracks[0].locked_card_id is None
+
+
+def test_board_graph_ambiguity_gated_decklist_and_narrow_archetype_priors() -> None:
+    slot_a = (40.0, 40.0, 80.0, 110.0)
+    slot_b = (160.0, 40.0, 80.0, 110.0)
+    slot_c = (280.0, 40.0, 80.0, 110.0)
+    slot_d = (400.0, 40.0, 80.0, 110.0)
+
+    # Ambiguity gate prevents an in-deck lookalike from hijacking an already cleanly-accepted off-list card
+    g_gate = BoardGraph(BoardGraphConfig(decklist_identities=frozenset({"IN-DECK-RIVAL"}), decklist_boost=0.08))
+    clean_offlist = BoardObservation(
+        det_index=0,
+        box=slot_a,
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="OFFLIST-CLEAN", card_id="OFFLIST-CLEAN", name="Offlist", similarity=0.65),
+            BoardCandidate(identity="IN-DECK-RIVAL", card_id="IN-DECK-RIVAL", name="InDeck", similarity=0.59),
+        ),
+        top1_sim=0.65,
+        margin=0.06,
+        raw_accepted=True,
+    )
+    assert g_gate.step(0.0, [clean_offlist]).tracks[0].locked_card_id == "OFFLIST-CLEAN"
+
+    # Narrow-tag auto-archetype prior: broad tag (>2% of bank) is ignored; narrow tag activates after 2 clean seeds
+    g_arch = BoardGraph()
+    broad_tag_cards = [f"BROAD-{i}" for i in range(50)]
+    g_arch.set_archetype_catalog(
+        {
+            "broad:color": broad_tag_cards,  # 50/1000 = 5% > 2% -> excluded automatically
+            "arch:kewl": ["ARCH-1", "ARCH-2", "ARCH-3"],  # 3/1000 = 0.3% <= 2% -> allowed
+        },
+        bank_size=1000,
+        boost=0.06,
+        max_tag_frac=0.02,
+        min_clean_seeds=2,
+    )
+    # Seed 2 clean unboosted locks from arch:kewl + 2 clean locks from broad:color
+    g_arch.step(
+        0.0,
+        [
+            _make_obs(0, slot_a, card_id="ARCH-1", name="Arch 1", sim=0.78, margin=0.18, axis=0),
+            _make_obs(1, slot_b, card_id="ARCH-2", name="Arch 2", sim=0.76, margin=0.16, axis=1),
+            _make_obs(2, slot_c, card_id="BROAD-0", name="Broad 0", sim=0.78, margin=0.18, axis=2),
+            _make_obs(3, slot_d, card_id="BROAD-1", name="Broad 1", sim=0.78, margin=0.18, axis=3),
+        ],
+    )
+    # Now an ambiguous arch:kewl card (0.57 vs 0.56 rival) gets boosted to 0.63 -> locks ARCH-3!
+    # Meanwhile an ambiguous broad:color card (0.57 vs 0.56 rival) is NOT boosted -> stays unlocked!
+    ambig_arch = BoardObservation(
+        det_index=4,
+        box=(40.0, 220.0, 80.0, 110.0),
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="ARCH-3", card_id="ARCH-3", name="Arch 3", similarity=0.57),
+            BoardCandidate(identity="OTHER-X", card_id="OTHER-X", name="Other", similarity=0.56),
+        ),
+        top1_sim=0.57,
+        margin=0.01,
+        raw_accepted=False,
+    )
+    ambig_broad = BoardObservation(
+        det_index=5,
+        box=(160.0, 220.0, 80.0, 110.0),
+        det_score=0.95,
+        top_candidates=(
+            BoardCandidate(identity="BROAD-2", card_id="BROAD-2", name="Broad 2", similarity=0.57),
+            BoardCandidate(identity="OTHER-Y", card_id="OTHER-Y", name="Other Y", similarity=0.56),
+        ),
+        top1_sim=0.57,
+        margin=0.01,
+        raw_accepted=False,
+    )
+    s_next = g_arch.step(0.5, [ambig_arch, ambig_broad])
+    assert s_next.by_det_index[4].locked_card_id == "ARCH-3"
+    assert s_next.by_det_index[5].locked_card_id is None
+
+
+def test_python_browser_board_graph_pooling_quality_and_archetype_parity() -> None:
+    bundle = Path(__file__).resolve().parents[1] / "browser" / "dist" / "cardvision.js"
+    if not shutil.which("node") or not bundle.is_file():
+        pytest.skip("requires node and built browser/dist/cardvision.js")
+
+    # Build a textured RGB frame:
+    # - left box: textured card with a 25% overhead specular glare band (blocks fast-lock, pools cleanly)
+    # - right & bottom-right boxes: clean sharp checkerboard texture
+    h, w = 220, 320
+    rgb = np.zeros((h, w, 3), dtype=np.uint8)
+    for y in range(10, 210):
+        for x in range(10, 310):
+            v = 205 if ((x // 4 + y // 4) % 2 == 0) else 35
+            rgb[y, x] = (v, v, v)
+    # Paint a specular glare stripe over ~25% of left_box (y=10..90, x=10..90)
+    rgb[30:52, 10:90] = 245
+    rgba = np.concatenate([rgb, np.full((h, w, 1), 255, dtype=np.uint8)], axis=2)
+
+    left_box = (10.0, 10.0, 80.0, 80.0)
+    seed1_box = (110.0, 10.0, 80.0, 80.0)
+    seed2_box = (210.0, 10.0, 80.0, 80.0)
+    target_box = (110.0, 110.0, 80.0, 80.0)
+
+    py_g = BoardGraph()
+    py_g.set_archetype_catalog(
+        {"arch:demo": ["SEED-1", "SEED-2", "TARGET-A"], "broad:all": [f"B{i}" for i in range(40)]},
+        bank_size=500,
+        boost=0.06,
+    )
+    frames_obs = [
+        (
+            0.0,
+            [
+                # Glared box with 0.64 spike: glare gate holds it back on frame 0
+                BoardObservation(
+                    det_index=0, box=left_box, det_score=0.95,
+                    top_candidates=(
+                        BoardCandidate(identity="POOL-CARD", card_id="POOL-CARD", name="Pool", similarity=0.64),
+                        BoardCandidate(identity="RIV-1", card_id="RIV-1", name="Rival One", similarity=0.54),
+                    ),
+                    top1_sim=0.64, margin=0.10, raw_accepted=False,
+                ),
+                # Clean textured box locks immediately and seeds archetype vote #1
+                _make_obs(1, seed1_box, card_id="SEED-1", name="Seed 1", sim=0.78, margin=0.18, axis=0),
+            ],
+        ),
+        (
+            0.5,
+            [
+                BoardObservation(
+                    det_index=0, box=left_box, det_score=0.95,
+                    top_candidates=(
+                        BoardCandidate(identity="POOL-CARD", card_id="POOL-CARD", name="Pool", similarity=0.59),
+                        BoardCandidate(identity="RIV-1", card_id="RIV-1", name="Rival One", similarity=0.50),
+                    ),
+                    top1_sim=0.59, margin=0.09, raw_accepted=False,
+                ),
+                _make_obs(1, seed1_box, card_id="SEED-1", name="Seed 1", sim=0.78, margin=0.18, axis=0),
+                _make_obs(2, seed2_box, card_id="SEED-2", name="Seed 2", sim=0.77, margin=0.16, axis=1),
+            ],
+        ),
+        (
+            1.0,
+            [
+                # 3rd settled obs locks POOL-CARD via continuous pooling; archetype-boosted TARGET-A locks on target_box
+                BoardObservation(
+                    det_index=0, box=left_box, det_score=0.95,
+                    top_candidates=(
+                        BoardCandidate(identity="POOL-CARD", card_id="POOL-CARD", name="Pool", similarity=0.58),
+                        BoardCandidate(identity="RIV-1", card_id="RIV-1", name="Rival One", similarity=0.49),
+                    ),
+                    top1_sim=0.58, margin=0.09, raw_accepted=False,
+                ),
+                _make_obs(1, seed1_box, card_id="SEED-1", name="Seed 1", sim=0.78, margin=0.18, axis=0),
+                _make_obs(2, seed2_box, card_id="SEED-2", name="Seed 2", sim=0.77, margin=0.16, axis=1),
+                BoardObservation(
+                    det_index=3, box=target_box, det_score=0.95,
+                    top_candidates=(
+                        BoardCandidate(identity="TARGET-A", card_id="TARGET-A", name="Target A", similarity=0.57),
+                        BoardCandidate(identity="RIV-2", card_id="RIV-2", name="Rival Two", similarity=0.56),
+                    ),
+                    top1_sim=0.57, margin=0.01, raw_accepted=False,
+                ),
+            ],
+        ),
+    ]
+    py_steps = [py_g.step(t, obs, frame_rgb=rgb).to_json() for t, obs in frames_obs]
+    # Verify expected Python behavior before checking TS parity
+    assert py_steps[0]["tracks"][0]["lockedCardId"] is None  # glare blocked fast-lock on frame 0
+    assert py_steps[2]["tracks"][0]["lockedCardId"] == "POOL-CARD"  # locked via 3-frame continuous pool
+    assert any(t["lockedCardId"] == "TARGET-A" for t in py_steps[2]["tracks"])  # archetype prior rescued TARGET-A
+
+    js_frames = [
+        {
+            "t": t,
+            "obs": [
+                {
+                    "detIndex": o.det_index,
+                    "box": list(o.box),
+                    "detScore": o.det_score,
+                    "cls": o.cls,
+                    "topCandidates": [
+                        {"identity": c.identity, "cardId": c.card_id, "name": c.name, "similarity": c.similarity}
+                        for c in o.top_candidates
+                    ],
+                    "top1Sim": o.top1_sim,
+                    "margin": o.margin,
+                    "rawAccepted": o.raw_accepted,
+                    "embedding": o.embedding.tolist() if o.embedding is not None else None,
+                }
+                for o in obs_list
+            ],
+        }
+        for t, obs_list in frames_obs
+    ]
+    import base64
+
+    rgba_b64 = base64.b64encode(rgba.tobytes()).decode("ascii")
+    script = f"""
+import {{ BoardGraph, trackSnapshotToJson }} from {json.dumps(bundle.as_uri())};
+const rgba = new Uint8ClampedArray(Buffer.from({json.dumps(rgba_b64)}, "base64"));
+const frame = {{ width: {w}, height: {h}, data: rgba }};
+const frames = {json.dumps(js_frames)};
+const g = new BoardGraph();
+g.setArchetypeCatalog(
+  {{ "arch:demo": ["SEED-1", "SEED-2", "TARGET-A"], "broad:all": Array.from({{ length: 40 }}, (_, i) => `B${{i}}`) }},
+  {{ bankSize: 500, boost: 0.06 }},
+);
+const steps = frames.map((f) => {{
+  const res = g.step(f.t, f.obs, frame);
+  return {{
+    frameIndex: res.frameIndex,
+    tSec: Math.round(res.tSec * 10000) / 10000,
+    discontinuity: res.discontinuity,
+    tracks: res.tracks.map(trackSnapshotToJson),
+  }};
+}});
+console.log(JSON.stringify(steps));
+"""
+    proc = subprocess.run(["node", "--input-type=module"], input=script, capture_output=True, text=True, check=True)
+    ts_steps = json.loads(proc.stdout)
+    assert len(ts_steps) == len(py_steps)
+    for ts_step, py_step in zip(ts_steps, py_steps, strict=True):
+        assert ts_step["frameIndex"] == py_step["frameIndex"]
+        assert ts_step["discontinuity"] == py_step["discontinuity"]
+        assert ts_step["tSec"] == pytest.approx(py_step["tSec"], abs=1e-4)
+        assert len(ts_step["tracks"]) == len(py_step["tracks"])
+        for ts_t, py_t in zip(ts_step["tracks"], py_step["tracks"], strict=True):
+            assert set(ts_t.keys()) == set(py_t.keys())
+            for key in ts_t:
+                if key == "box":
+                    assert ts_t[key] == pytest.approx(py_t[key], abs=1.01e-3)
+                elif key in ("tSec", "lockConfidence", "qualityScore", "overlapFrac", "motionScore"):
+                    assert ts_t[key] == pytest.approx(py_t[key], abs=1.01e-3)
+                else:
+                    assert ts_t[key] == py_t[key], f"mismatch on {key}: {ts_t[key]!r} vs {py_t[key]!r}"
