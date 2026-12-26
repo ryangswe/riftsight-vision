@@ -124,7 +124,7 @@ def test_spatial_settings_must_match_the_index_file_they_ship_with(setup, monkey
     settings = setup.tmp / "spatial.json"
     args = SimpleNamespace(**{**vars(setup.args), "dry_run": False, "set_pointer": True, "spatial": str(settings)})
 
-    for stale, said in (({"sha256": "0" * 64}, "index.sha256 is 0000"), ({"sha256": sha, "bytes": len(body) + 1}, "index.bytes is")):
+    for stale, said in (({"sha256": "0" * 64}, "index.sha256 is '0000"), ({"sha256": sha, "bytes": len(body) + 1}, "index.bytes is")):
         settings.write_text(json.dumps({"index": {"path": "spatial.bin", **stale}}))
         s3 = FakeS3()
         with pytest.raises(Refused, match=said):
