@@ -26,11 +26,15 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
                              "the repository")
     weights = parser.add_mutually_exclusive_group()
     weights.add_argument("--weights", type=Path, metavar="DIR",
-                         help="a folder holding detector.onnx, recognizer.onnx and accept.json, such as the one "
+                         help="a folder holding universal v0.20.0 weights (universal_dinov2_s_spatial.onnx + quad "
+                              "YOLOX) or legacy detector.onnx, recognizer.onnx and accept.json, such as the one "
                               "fetch-weights fills or a release folder (default: OUT/weights)")
     weights.add_argument("--download", action="store_true",
                          help="when OUT/weights does not hold the released weights, download them there with "
                               "fetch-weights first (needs the network)")
+    parser.add_argument("--detector-tier", choices=("quad-s", "quad-nano"), default="quad-s",
+                        help="with universal v0.20.0 weights: pick yolox_s_quad_v3_960x544-int8w.onnx (default "
+                             "quad-s) or yolox_nano_quad_v3_640x384-fp16w.onnx (quad-nano)")
     parser.add_argument("--game", default="my-game", help="a short name for the game, the catalog's \"game\" "
                                                           "(default my-game)")
     parser.add_argument("--map", action="append", metavar="FIELD=HEADER",

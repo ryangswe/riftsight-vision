@@ -228,6 +228,20 @@ describe("@tabletopcv/core npm package", () => {
 
     writeFileSync(join(consumer, "package.json"), JSON.stringify({ name: "core-consumer-smoke", private: true, type: "module" }));
     writeFileSync(join(consumer, "smoke.ts"), consumerSource);
+
+    // Also typecheck all three copy-pasteable starter recipes under examples/ against the real
+    // packed `@tabletopcv/core` tarball so docs and starter code can never drift from the SDK.
+    const starterFiles = [
+      ["examples/web-hover/main.ts", "starter-web-hover.ts"],
+      ["examples/broadcast-scanner/scanner.ts", "starter-broadcast-scanner.ts"],
+      ["examples/vod-timeline/timeline.ts", "starter-vod-timeline.ts"],
+    ] as const;
+    for (const [relSrc, destName] of starterFiles) {
+      const fullSrc = join(repoRoot, relSrc);
+      expect(existsSync(fullSrc), relSrc).toBe(true);
+      writeFileSync(join(consumer, destName), readFileSync(fullSrc, "utf-8"));
+    }
+
     writeFileSync(
       join(consumer, "tsconfig.json"),
       JSON.stringify({
@@ -242,7 +256,7 @@ describe("@tabletopcv/core npm package", () => {
           skipLibCheck: true,
           noEmit: true,
         },
-        include: ["smoke.ts"],
+        include: ["smoke.ts", ...starterFiles.map(([, destName]) => destName)],
       }),
     );
 

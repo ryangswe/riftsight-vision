@@ -19,7 +19,7 @@ the same list; each command has its own `--help`.
 | `cardvision build-release` | Pin models (2-class AABB or 4-corner `13 + C` quad detectors), bank, identity groups, catalog and settings in one release document. |
 | `cardvision verify-release` | Check a release document and every file it pins. |
 | `cardvision convert-release` | Write a release with smaller files and the same values: the bank as `bank.bin`, the catalog as compact JSON, and optional weight compression (`--weights fp16w` or `--weights int8w`, WebGPU/WASM-safe per-channel int8 weight compression). The new release has a new id. [Below](#cardvision-convert-release). |
-| `cardvision fetch-weights` | Download this repository's released weights (the eight files of v0.1.0) into a folder, check each against its pinned SHA-256, then run `verify-release`. `--list` shows the files and addresses without a request; `--overwrite` replaces a file that differs. An empty DIR, or one inside the repository, is refused. See [release-files.md](release-files.md). |
+| `cardvision fetch-weights` | Download this repository's released weights (default: the four universal zero-shot files of `v0.20.0`, ~33.4 MB; pass `--release v0.1.0` for the legacy eight-file Riftbound bundle) into a folder and check each against its pinned SHA-256 and `SHA256SUMS`. `--list` shows the files and addresses without a request; `--overwrite` replaces a file that differs. An empty DIR, or one inside the repository, is refused. See [release-files.md](release-files.md). |
 
 ### Train
 

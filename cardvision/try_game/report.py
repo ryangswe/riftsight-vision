@@ -264,11 +264,17 @@ def _import_notes(facts: Facts) -> str:
 
 
 def _accept_rule(out: Path, final: Path) -> str:
-    try:
-        rule = json.loads((out / "release" / "accept.json").read_text(encoding="utf-8"))
-        tau, delta = float(rule["tau"]), float(rule["delta"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return "<p>The accept rule could not be read from <code>release/accept.json</code>.</p>"
+    tau = delta = None
+    for filename, key in (("accept.json", None), ("release.json", "accept")):
+        try:
+            doc = json.loads((out / "release" / filename).read_text(encoding="utf-8"))
+            rule = doc[key] if key else doc
+            tau, delta = float(rule["tau"]), float(rule["delta"])
+            break
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    if tau is None or delta is None:
+        return "<p>The accept rule could not be read from <code>release/release.json</code>.</p>"
     return (f"<p>A match is named when its similarity is at least <code>tau</code> {tau:g} and at least "
             f"<code>delta</code> {delta:g} ahead of the runner-up. These values were calibrated for the released "
             f"game, not for yours: treat the names as provisional until you measure ({_doc_link('measure.md', final)}).</p>")
