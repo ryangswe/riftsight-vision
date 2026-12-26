@@ -322,6 +322,9 @@ export async function loadSpatial(
   let indexUrl = url;
   let expectedIndexSha256 = options.indexSha256;
   const looksBinary = /\.bin(?:[?#]|$)/i.test(url);
+  if (looksBinary && options.settingsSha256 !== undefined) {
+    throw new Error("spatial settings SHA-256 requires a settings document, not a binary index");
+  }
 
   if (!looksBinary) {
     const res = await fetchFn(url, { credentials: "omit", referrerPolicy: "no-referrer" });
@@ -329,6 +332,9 @@ export async function loadSpatial(
     const buf = await readResponseBytes(res);
     const bytes = new Uint8Array(buf);
     if (isSpatialIndex(bytes)) {
+      if (options.settingsSha256 !== undefined) {
+        throw new Error("spatial settings SHA-256 mismatch: expected JSON settings document, got binary index");
+      }
       if (expectedIndexSha256 !== undefined) {
         const actual = await sha256Hex(buf);
         if (actual !== expectedIndexSha256) throw new Error("spatial index SHA-256 mismatch");

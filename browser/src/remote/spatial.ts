@@ -118,7 +118,7 @@ export function spatialFallbackRequest(bundled: LoadRequest, field: SpatialField
   if (bundled.spatialIndexSha256 !== undefined && (pointerIndex === null || pointerIndex === bundled.spatialIndexSha256)) {
     return bundled;
   }
-  const { spatialUrl: _url, spatialIndexSha256: _sha, spatialLazy: _lazy, ...plain } = bundled;
+  const { spatialUrl: _url, spatialSettingsSha256: _settingsSha, spatialIndexSha256: _sha, spatialLazy: _lazy, spatialWatchdog: _wd, ...plain } = bundled;
   return plain;
 }
 

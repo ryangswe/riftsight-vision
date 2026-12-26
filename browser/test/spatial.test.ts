@@ -376,6 +376,32 @@ describe("LazyRangeSpatialIndex, loadSpatial, worker-host, and SessionCore/host-
     ).rejects.toThrow(/shape/);
 
     await expect(
+      loadSpatial(
+        { stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [16, 8, 8] } },
+        settingsUrl,
+        { fetchFn, sha256Hex: async (b) => sha256Hex(b), settingsSha256: "f".repeat(64) },
+      ),
+    ).rejects.toThrow(/spatial settings SHA-256 mismatch/);
+
+    // Pinning settingsSha256 must fail closed if a .bin URL is passed OR if a .json URL returns CVSPAT binary bytes.
+    await expect(
+      loadSpatial(
+        { stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [16, 8, 8] } },
+        url,
+        { fetchFn, sha256Hex: async (b) => sha256Hex(b), settingsSha256: sha256Hex(settingsBytes) },
+      ),
+    ).rejects.toThrow(/settings document, not a binary index/);
+
+    const spoofFetch = makeRangeFetch({ [settingsUrl]: bin }, false).fetchFn;
+    await expect(
+      loadSpatial(
+        { stageInputs: { bankSha256: "b".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [16, 8, 8] } },
+        settingsUrl,
+        { fetchFn: spoofFetch, sha256Hex: async (b) => sha256Hex(b), settingsSha256: sha256Hex(settingsBytes), indexSha256: sha256Hex(bin) },
+      ),
+    ).rejects.toThrow(/expected JSON settings document, got binary index/);
+
+    await expect(
       LazyRangeSpatialIndex.open(url, {
         fetchFn,
         sha256Hex: async (b) => sha256Hex(b),
@@ -413,6 +439,7 @@ describe("LazyRangeSpatialIndex, loadSpatial, worker-host, and SessionCore/host-
         timings: { detectorMs: 1, recognizeMs: 1, analyzeMs: 2 },
       }),
     };
+    const openSpatialCalls: Array<{ url: string; opts: { settingsSha256?: string; indexSha256?: string; lazy?: boolean } }> = [];
     const host = createWorkerHost({
       post: (r) => replies.push(r),
       loadRelease: async () => ({
@@ -439,23 +466,89 @@ describe("LazyRangeSpatialIndex, loadSpatial, worker-host, and SessionCore/host-
       wasmPaths: "/",
       voteDevice: async () => null,
       openStage: async () => { throw new Error("unused"); },
-      openSpatial: async () => ({ stage, bytes: bin.byteLength, mode: "range" as const }),
+      openSpatial: async (_loaded, url, opts) => {
+        openSpatialCalls.push({ url, opts });
+        return { stage, bytes: bin.byteLength, mode: "range" as const };
+      },
       releaseDevice: () => {},
       readBitmap: () => null,
     });
 
     await host.handle({ kind: "load", releaseUrl: "release.json" });
-    await host.handle({ kind: "load-spatial", spatialUrl: "https://cdn.example/spatial.json", spatialLazy: true });
+    await host.handle({
+      kind: "load-spatial",
+      spatialUrl: "https://cdn.example/spatial.json",
+      spatialSettingsSha256: "e".repeat(64),
+      spatialIndexSha256: "d".repeat(64),
+      spatialLazy: true,
+    });
     expect(attached).toBe(stage);
+    expect(openSpatialCalls).toEqual([
+      {
+        url: "https://cdn.example/spatial.json",
+        opts: { settingsSha256: "e".repeat(64), indexSha256: "d".repeat(64), lazy: true },
+      },
+    ]);
     expect(replies.filter((r) => r.kind === "spatial-status")).toEqual([
       { kind: "spatial-status", state: "loading", reason: null, bytes: null },
       { kind: "spatial-status", state: "ready", reason: null, bytes: bin.byteLength, mode: "range" },
+    ]);
+
+    // Eager load also forwards spatialSettingsSha256 to openSpatial.
+    const eagerCalls: Array<{ url: string; opts: { settingsSha256?: string; indexSha256?: string; lazy?: boolean } }> = [];
+    const eagerHost = createWorkerHost({
+      post: () => {},
+      loadRelease: async () => ({
+        release: {
+          id: "0123456789abcdef",
+          game: "toy",
+          locale: "en",
+          detector: { version: "d1", settings: { decode: { threshold: 0.3, nmsIou: 0.45, maxProposals: 80 }, minCropPx: 24 } },
+          recognizer: { version: "r1" },
+          bank: { cardCount: 3 },
+          catalog: { cardCount: 3 },
+          identity: { level: "name" },
+          accept: { tau: 0.62, delta: 0.05, rotationRetry: false },
+          hover: { selection: "accepted-nms", maxAgeMs: 2000 },
+          runtime: { analysisWidth: { min: 720, max: 1920 }, ortWeb: "1.29.0" },
+        } as unknown as LoadedRelease["release"],
+        pipeline: fakePipeline as unknown as Pipeline,
+        backend: { detector: "wasm", recognizer: "wasm" },
+        cards: [],
+        names: new Map(),
+        stageInputs: { bankSha256: "c".repeat(64), bankIds: ids, identities: new Map(), spatialShape: [16, 8, 8] },
+        dispose: async () => {},
+      }),
+      wasmPaths: "/",
+      voteDevice: async () => null,
+      openStage: async () => { throw new Error("unused"); },
+      openSpatial: async (_loaded, url, opts) => {
+        eagerCalls.push({ url, opts });
+        return { stage, bytes: bin.byteLength, mode: "range" as const };
+      },
+      releaseDevice: () => {},
+      readBitmap: () => null,
+    });
+    await eagerHost.handle({
+      kind: "load",
+      releaseUrl: "release.json",
+      spatialUrl: "https://cdn.example/spatial.json",
+      spatialSettingsSha256: "f".repeat(64),
+      spatialIndexSha256: "d".repeat(64),
+      spatialLazy: false,
+    });
+    expect(eagerCalls).toEqual([
+      {
+        url: "https://cdn.example/spatial.json",
+        opts: { settingsSha256: "f".repeat(64), indexSha256: "d".repeat(64), lazy: false },
+      },
     ]);
 
     const fullLoad = {
       kind: "load" as const,
       releaseUrl: "release.json",
       spatialUrl: "https://cdn.example/spatial.json",
+      spatialSettingsSha256: "e".repeat(64),
       spatialIndexSha256: "d".repeat(64),
       spatialLazy: true,
     };
@@ -510,6 +603,7 @@ describe("LazyRangeSpatialIndex, loadSpatial, worker-host, and SessionCore/host-
     expect(sent[1]).toEqual({
       kind: "load-spatial",
       spatialUrl: "https://cdn.example/spatial.json",
+      spatialSettingsSha256: "e".repeat(64),
       spatialIndexSha256: "d".repeat(64),
       spatialLazy: true,
     });

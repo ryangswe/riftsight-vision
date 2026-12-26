@@ -9,6 +9,13 @@ break the public surface; this file names each break and how to migrate.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Remote spatial settings SHA-256 pinning & WebGPU fallback routing (`browser/src/`):**
+  - Wired optional `spatialSettingsSha256` end-to-end through `SessionOptions`, `WorkerRequest` (`load` / `load-spatial`), `worker-host` (`openSpatial` -> `loadSpatial`), `worker-session` (`plainLoad`, `splitSpatial`, `suspend`), `host/push-compute` (`splitSpatial`), and `spatialFallbackRequest` (preserving `checkRemoteSpatial`'s `{ ok, url, indexSha256 }` return shape for downstream callers, which already hold `field.spatial.sha256` from `parseSpatialPointer`). Hardened `loadSpatial` to fail closed if `settingsSha256` is pinned on a `.bin` URL or if a settings URL responds with raw `CVSPAT` binary bytes.
+  - Treated `"webgpu-required"` as a pre-fetch fallback in `chosenBeforeFetch` so non-WebGPU browsers falling back to the bundled release keep their bundled verification stage.
+  - Forwarded `{ requiresWebGpu: t.pointer.requiresWebGpu === true }` into `refusalRecorded` in `worker-session` and `host/push-compute` (aligning callers with `RefusalRecordedOptions` ahead of future consecutive-failure tracking).
+
 ## [0.20.0] - 2026-12-25
 
 Consolidated universal-TCG vision milestone preparing the pre-1.0 API freeze: native 4-corner quad

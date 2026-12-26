@@ -777,7 +777,9 @@ describe("Push Host v2 end-to-end (content <-> MessageChannel <-> compute <-> wo
         kind: "load",
         releaseUrl: `${EXT_ORIGIN}/release/release.json`,
         wasmPaths: `${EXT_ORIGIN}/`,
-        spatialUrl: `${EXT_ORIGIN}/release/spatial.bin`,
+        spatialUrl: `${EXT_ORIGIN}/release/spatial.json`,
+        spatialSettingsSha256: "a".repeat(64),
+        spatialIndexSha256: "b".repeat(64),
       }),
       idleUnloadMs: 400,
     });
@@ -788,12 +790,18 @@ describe("Push Host v2 end-to-end (content <-> MessageChannel <-> compute <-> wo
     await h.flushMicrotasks();
     expect(h.workers).toHaveLength(1);
     expect((h.workers[0]!.posted[0] as Extract<WorkerRequest, { kind: "load" }>).spatialUrl).toBeUndefined();
+    expect((h.workers[0]!.posted[0] as Extract<WorkerRequest, { kind: "load" }>).spatialSettingsSha256).toBeUndefined();
 
     h.workerReady(h.workers[0]!);
     await h.flushMicrotasks();
-    // First identify dispatches `frame` AND then `load-spatial`!
+    // First identify dispatches `frame` AND then `load-spatial` with both SHA-256 pins intact!
     expect(h.workers[0]!.posted[1]?.kind).toBe("frame");
-    expect(h.workers[0]!.posted[2]).toEqual({ kind: "load-spatial", spatialUrl: `${EXT_ORIGIN}/release/spatial.bin` });
+    expect(h.workers[0]!.posted[2]).toEqual({
+      kind: "load-spatial",
+      spatialUrl: `${EXT_ORIGIN}/release/spatial.json`,
+      spatialSettingsSha256: "a".repeat(64),
+      spatialIndexSha256: "b".repeat(64),
+    });
 
     // Answer with nothing shown, then let idleUnloadMs pass -> frames removed, state === "idle".
     const f1 = h.workers[0]!.posted[1] as Extract<WorkerRequest, { kind: "frame" }>;

@@ -60,7 +60,7 @@ export interface WorkerHostDeps<D extends VoteDevice = GPUDevice> {
   openSpatial?(
     loaded: LoadedRelease,
     spatialUrl: string,
-    opts: { indexSha256?: string; lazy?: boolean; files?: Record<string, Blob> },
+    opts: { settingsSha256?: string; indexSha256?: string; lazy?: boolean; files?: Record<string, Blob> },
   ): Promise<{ stage: SpatialStage; bytes: number; mode: "range" | "eager" }>;
   /** Free a device the stage never took (its load failed). */
   releaseDevice(device: D): void;
@@ -164,7 +164,13 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
     spatialStatus("off", reason);
   }
 
-  async function loadSpatialStage(result: LoadedRelease, url: string, indexSha256: string | undefined, lazy: boolean | undefined): Promise<void> {
+  async function loadSpatialStage(
+    result: LoadedRelease,
+    url: string,
+    settingsSha256: string | undefined,
+    indexSha256: string | undefined,
+    lazy: boolean | undefined,
+  ): Promise<void> {
     spatialStatus("loading");
     if (!deps.openSpatial) {
       spatialOff = true;
@@ -173,6 +179,7 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
     }
     try {
       const { stage, bytes, mode } = await deps.openSpatial(result, url, {
+        ...(settingsSha256 !== undefined ? { settingsSha256 } : {}),
         ...(indexSha256 !== undefined ? { indexSha256 } : {}),
         ...(lazy !== undefined ? { lazy } : {}),
         ...(loadedFiles !== undefined ? { files: loadedFiles } : {}),
@@ -326,7 +333,7 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
         }
         if (request.spatialUrl !== undefined) {
           spatialAsked = true;
-          await loadSpatialStage(result, request.spatialUrl, request.spatialIndexSha256, request.spatialLazy);
+          await loadSpatialStage(result, request.spatialUrl, request.spatialSettingsSha256, request.spatialIndexSha256, request.spatialLazy);
         }
       })
       .catch((error: unknown) => {
@@ -346,7 +353,7 @@ export function createWorkerHost<D extends VoteDevice>(deps: WorkerHostDeps<D>):
   async function laterSpatial(request: Extract<WorkerRequest, { kind: "load-spatial" }>): Promise<void> {
     if (!loaded || spatialAsked || spatialOff) return;
     spatialAsked = true;
-    await loadSpatialStage(loaded, request.spatialUrl, request.spatialIndexSha256, request.spatialLazy);
+    await loadSpatialStage(loaded, request.spatialUrl, request.spatialSettingsSha256, request.spatialIndexSha256, request.spatialLazy);
   }
 
   function frameResult(
