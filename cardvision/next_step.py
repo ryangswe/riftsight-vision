@@ -319,30 +319,41 @@ def _name(path: Path, game: Path) -> str:
 
 # ------------------------------------------------------------------------------ the look
 def release_kind(folder: Path) -> str:
-    """What a weights folder is, by its ``release.json``: ``released`` when that file is the pinned
-    one (a download of the release, in which every pinned file is meant to be the released one),
-    ``own`` when it is another JSON document with a ``schemaVersion`` (a release folder the person
-    built, whose models are theirs), and ``unknown`` when there is none or it is anything else."""
+    """What a weights folder is: ``released`` when its ``release.json`` or ``SHA256SUMS`` matches
+    a pinned release (a download of the release, in which every pinned file is meant to be the
+    released one), ``own`` when ``release.json`` is another JSON document with a ``schemaVersion``
+    (a release folder the person built, whose models are theirs), and ``unknown`` otherwise."""
     from cardvision.fetch_weights import _sha256_of
 
-    name = "release.json"
-    pin = next((asset for asset in release_assets.ASSETS if asset.name == name), None)
-    path = folder / name
-    if pin is None or not _safe(Path.is_file, path):
-        return "unknown"
-    try:
-        if path.stat().st_size == pin.bytes and _sha256_of(path) == pin.sha256:
-            return "released"
-        document = json.loads(path.read_text(encoding="utf-8-sig"))     # a saved web page is no release
-    except (OSError, ValueError):
-        return "unknown"
-    return "own" if isinstance(document, dict) and "schemaVersion" in document else "unknown"
+    all_pins = (*release_assets.ASSETS, *release_assets.LEGACY_ASSETS)
+    rel_path = folder / "release.json"
+    if _safe(Path.is_file, rel_path):
+        rel_pins = [asset for asset in all_pins if asset.name == "release.json"]
+        try:
+            size = rel_path.stat().st_size
+            for pin in rel_pins:
+                if size == pin.bytes and _sha256_of(rel_path) == pin.sha256:
+                    return "released"
+            document = json.loads(rel_path.read_text(encoding="utf-8-sig"))     # a saved web page is no release
+        except (OSError, ValueError):
+            return "unknown"
+        return "own" if isinstance(document, dict) and "schemaVersion" in document else "unknown"
+    sums_path = folder / release_assets.SUMS_NAME
+    if _safe(Path.is_file, sums_path):
+        sums_pins = [asset for asset in release_assets.ASSETS if asset.name == release_assets.SUMS_NAME]
+        try:
+            size = sums_path.stat().st_size
+            for pin in sums_pins:
+                if size == pin.bytes and _sha256_of(sums_path) == pin.sha256:
+                    return "released"
+        except OSError:
+            return "unknown"
+    return "unknown"
 
 
 def differing_pins(folder: Path) -> list[str]:
     """The files in ``folder`` that bear the name of a file of the release but are not it (by
-    size, then SHA-256): what ``fetch-weights`` would refuse to replace without ``--overwrite``.
-    At most about 8.5 MB are read."""
+    size, then SHA-256): what ``fetch-weights`` would refuse to replace without ``--overwrite``."""
     from cardvision.fetch_weights import _sha256_of
 
     found = []
@@ -362,21 +373,31 @@ def weight_problems(folder: Path) -> tuple[list[str], list[tuple[str, str, str]]
     ``sha256`` and ``unreadable``; and the folder's ``release_kind``. Each file is checked against
     the table ``fetch-weights`` checks its downloads against (``cardvision.release_assets``); the
     size first, so that a file of the wrong size is not read. A person's own release folder is
-    not checked: its models are not meant to be the released ones. Local only: about 7.7 MB are
-    read at most."""
+    not checked: its models are not meant to be the released ones."""
     from cardvision.fetch_weights import _sha256_of
-    from cardvision.try_game.run import WEIGHT_FILES
+    from cardvision.try_game.run import UNIVERSAL_WEIGHT_FILES, WEIGHT_FILES
 
     kind = release_kind(folder)
     pins = {asset.name: asset for asset in release_assets.ASSETS}
+    legacy_pins = {asset.name: asset for asset in release_assets.LEGACY_ASSETS}
+    # When release_assets.ASSETS pins legacy detector.onnx (or in tests that monkeypatch ASSETS),
+    # or when the folder is a user's own / legacy release folder, check the 3-file legacy layout.
+    has_universal = any(_safe(Path.is_file, folder / name) for name in UNIVERSAL_WEIGHT_FILES)
+    has_legacy = kind == "own" or any(_safe(Path.is_file, folder / name) for name in WEIGHT_FILES)
+    if "detector.onnx" in pins or (has_legacy and not has_universal):
+        wanted = WEIGHT_FILES
+        active_pins = pins if "detector.onnx" in pins else legacy_pins
+    else:
+        wanted = UNIVERSAL_WEIGHT_FILES
+        active_pins = pins
     missing: list[str] = []
     wrong: list[tuple[str, str, str]] = []
-    for name in WEIGHT_FILES:
+    for name in wanted:
         path = folder / name
         if not _safe(Path.is_file, path):
             missing.append(name)
             continue
-        pin = pins.get(name)
+        pin = active_pins.get(name)
         if pin is None or kind == "own":
             continue
         try:

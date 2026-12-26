@@ -1,0 +1,29 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TabletopCV — Web Hover Overlay Starter</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 1.5rem; background: #111318; color: #f3f4f6; }
+    .stage { position: relative; display: inline-block; max-width: 100%; }
+    video { display: block; max-width: 960px; width: 100%; border-radius: 8px; background: #000; }
+    #tooltip {
+      position: absolute; pointer-events: none; display: none;
+      padding: 0.45rem 0.65rem; border-radius: 6px;
+      background: rgba(17, 19, 24, 0.92); border: 1px solid #7c3aed; color: #fff;
+      font-size: 0.9rem; white-space: nowrap;
+    }
+    #status { margin-top: 0.75rem; font-size: 0.9rem; color: #a1a1aa; }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <video id="video" controls playsinline crossorigin="anonymous" src="/video.mp4"></video>
+    <div id="tooltip" role="status" aria-live="polite"></div>
+  </div>
+  <p id="status">Loading TabletopCV release…</p>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

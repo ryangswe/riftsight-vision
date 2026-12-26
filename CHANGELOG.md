@@ -11,6 +11,15 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **Three copy-pasteable `@tabletopcv/core` starter recipes (`examples/`):**
+  - `examples/web-hover/` — interactive hover overlay on `<video>` using `loadRelease`, `loadSpatial`, `captureFrame`, `analyzeFrame`, `hoverAt`, and split `{ mjs, wasm }` `wasmPaths`.
+  - `examples/broadcast-scanner/` — live OBS / co-stream card feed using `CardAppearanceScanner`, `allowlistMode: "boost"`, `excludeRects`, and suppression callbacks.
+  - `examples/vod-timeline/` — match VOD timeline JSON export using `toFrameEvidence` (`FrameEvidenceV1`) and `@tabletopcv/core/experimental` `BoardGraph` with `recordHistory: true` bidirectional backfill.
+  - Strict consumer `tsc --noEmit` verification of all three starter recipes wired into `browser/test/pack-core.test.ts`.
+- **Universal `v0.20.0` front-door defaults (`cardvision fetch-weights`, `cardvision try`, `cardvision next`):**
+  - Upgraded `cardvision/release_assets.py` and `cardvision fetch-weights` defaults from the legacy `v0.1.0` Riftbound bundle to the universal zero-shot `v0.20.0` weights (`universal_dinov2_s_spatial.onnx`, `yolox_s_quad_v3_960x544-int8w.onnx`, `yolox_nano_quad_v3_640x384-fp16w.onnx`, `SHA256SUMS`; ~33.4 MB), preserving `--release v0.1.0` for legacy compatibility.
+  - Updated `cardvision try` (with `--detector-tier quad-s|quad-nano`) to auto-detect universal `v0.20.0` weights and build a `dinov2_224` binary bank (`bank.bin`), multi-scale `spatial.bin` v2 (`--preset dinov2`) + `spatial.json`, and a 4-corner quad `release.json`, then run `infer --spatial` automatically.
+  - Updated `cardvision next` to recognize pinned `v0.20.0` `SHA256SUMS` downloads alongside legacy `release.json` folders, and updated `cardvision/try_game/report.py` to read `accept` from `release/release.json` when `release/accept.json` is absent.
 - **Persistent consecutive post-`preparing` refusal tracking (`browser/src/remote/`, `worker-session`, `host/compute`, `host/push-compute`):**
   - Added `FAILURE_KEY`, `readFailures`, `recordPostPreparingFailure`, `clearFailure` (and `choose.ts` wrappers `recordRuntimeFailure`, `clearRuntimeFailure`) to persist bounded, 24 h-expiring consecutive post-`preparing` refusal counters per `(id, sha256)` pointer and automatically promote repeat failures into `SKIP_KEY` (`>= 2` for `requiresWebGpu: true`, `>= 3` otherwise, ignoring `unexpected:` and frame-level errors).
   - Added optional `recordFailure` and `onRemoteReady` hooks on `WorkerSessionEnv`, `ComputeFrameEnv`, `HostComputeEnv["release"]`, and `PushHostComputeEnv["release"]` so extensions can persist consecutive non-deterministic post-`preparing` refusals and clear counters once a remote release loads cleanly.

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 <p align="center">
-  <img src=".github/banner.svg" width="100%" alt="RiftSight vision: open card recognition for gameplay video">
+  <img src=".github/banner.svg" width="100%" alt="TabletopCV: open universal card recognition for tabletop gameplay video">
 </p>
 
 <p align="center">
@@ -15,41 +15,87 @@
   <a href="https://tabletop.cv"><img alt="Demo: try it in your browser" src="https://img.shields.io/badge/demo-try%20it%20in%20your%20browser-c026d3?labelColor=2b2540"></a>
 </p>
 
-# TabletopCV (formerly `riftsight-vision`)
+# TabletopCV
 
-Open weights, labels and tools for recognizing trading cards in gameplay video: built for
-Riftbound, laid out so you can point it at your own game.
+**Universal zero-shot trading-card vision for browsers, OBS overlays, VOD indexers, and Python.**
+Bring only your game's card images — no GPU, no game-specific training, and no server required to
+try a new TCG. Runs locally in browsers (WebGPU + CPU WebAssembly via `@tabletopcv/core`) and in
+Python (`tabletopcv` / `cardvision`). Apache-2.0 code and weights.
 
-This is the card recognition that the RiftSight browser extension ships. Two small models
-find the cards in a video frame and name them, so that a viewer can rest the pointer on a
-card and read it.
+*(Formerly `riftsight-vision` / `cardvision`. The `cardvision` Python module and CLI command remain
+fully supported aliases.)*
 
-**A fan project. Not endorsed by Riot Games.** Riftbound, the card names and the card art
-belong to Riot Games.
+**What's inside (`v0.20.0` universal weights, ~33.4 MB total):**
+
+- **`yolox_s_quad_v3_960x544-int8w.onnx`** (9.1 MB) & **`yolox_nano_quad_v3_640x384-fp16w.onnx`** (1.9 MB) — 4-corner quad card & hand detectors with Polygon NMS and projective homography rectification.
+- **`universal_dinov2_s_spatial.onnx`** (22.3 MB) — DINOv2-Small dual-output recognizer (`int8w`) producing a global embedding plus `16×16` spatial patch tokens for single-pass occlusion & glare verification (`spatial.bin` v2, zero OpenCV).
+- **`@tabletopcv/core`** — standalone browser / Web Worker / Node.js SDK (`loadRelease`, `loadSpatial`, `hoverAt`, `CardAppearanceScanner`, `scanVideo`, `FrameEvidenceV1`, plus `@tabletopcv/core/experimental` `BoardGraph` persistent tabletop tracker).
 
 **It reads cards. It cannot draw them.** This is recognition, not image generation.
 
-**Try it with nothing to install:** <https://tabletop.cv>. Pick the toy
-game and move the pointer over its example table, pick the One Piece Card Game and drop a
-screenshot or a video of your own match, or pick "Your game (files on this computer)" and choose a
-release folder you made with this toolkit. The models run in your browser.
+**Try it with nothing to install:** <https://tabletop.cv>. Hover the toy game's example table,
+drop a screenshot or video of a match, or pick **Your game (files on this computer)** to load a
+release folder you built with `tabletopcv try`. Everything runs locally in your browser.
 
-- **New here?** [docs/start-here.md](docs/start-here.md) picks the page for you.
-- **Have a spreadsheet of your cards?** [docs/your-game.md](docs/your-game.md): three lines to card names on your video.
-- **Building on it?** [docs/stability.md](docs/stability.md) says what is kept stable.
+- **New here?** [docs/start-here.md](docs/start-here.md) picks the right page for you.
+- **Have a card list and images?** [docs/your-game.md](docs/your-game.md): three lines to card names on your video.
+- **Building a web app, OBS overlay, or VOD tool?** See [Starter recipes](#starter-recipes) and [docs/stability.md](docs/stability.md).
 - **Prefer to watch?** [Six walkthrough videos](https://www.youtube.com/playlist?list=PLMxsDo8Cxri0) follow the steps on the toy game.
 
-## How well it works
+## Measured zero-shot accuracy (`v0.20.0` universal weights)
 
-On a small public evaluation set used during development, which flatters them somewhat, the
-released models named 92.5 % of readable card faces right, and 1.6 % of the names shown were
-wrong. The [model card](docs/model-card.md#evaluation) has the figures by source and the limits.
+All figures below use **1-view clean card art banks** with **zero real gameplay video labels**
+during training:
+
+| Game | Bank size | Training data for this game | Real footage Top-1 | Rec@≤1 % WL | Notes |
+| --- | ---: | --- | ---: | ---: | --- |
+| **Pokémon** *(unseen 4th TCG)* | 21,413 cards | **0 %** (zero-shot) | **68.1 %** | **61.8 %** | 335 pos frames across 27 clips; **21/27 (77.8 %)** clip locks, **0** wrong, **0** cross-game FP; `51.0 %` Top-1 / `37.0 %` Rec@≤1 % WL at 50 % occlusion (`1.85×` vs an in-domain oracle) |
+| **Riftbound** | 1,534 cards | Digital art only (0 video labels) | **96.4 %** AABB / **89.2 %** OBB | **94.1 %** AABB / **85.3 %** OBB | `n=307`; `93.2 %` @ 0 % WL; 50 % physical occlusion: `52.5 %` (`59.4 %` w/ soft deck prior) |
+| **One Piece** | 5,324 cards | Digital art only (0 video labels) | **97.8 %** AABB / **93.3 %** OBB | **97.2 %** AABB / **92.2 %** OBB | `n=179`; `96.1 %` @ 0 % WL; 50 % physical occlusion: `67.0 %` (`77.6 %` w/ soft prior) |
+| **Yu-Gi-Oh!** | 14,639 cards | Digital art only (0 video labels) | **78.4 %** OBB | **70.7 %** OBB | `n=222`; 50 % physical occlusion: `28.0 %` (`41.4 %` w/ soft prior) |
+
+Across all five real-world Pokémon stress conditions (`raw_sleeved` 74.5 %, `toploader` 33.8 %,
+`slab` 100.0 %, `glare_tilted` 50.0 %, `fingers` 75.3 %), the single universal `v0.20.0` model
+matched or outperformed a Pokémon-only in-domain oracle (`pokemon-g05`, 12-view bank). For the
+legacy `v0.1.0` Riftbound-specific release (`201478a00d6ef6ba`), see
+[docs/model-card.md](docs/model-card.md#evaluation).
 
 ## Install
 
-The command-line tools are on PyPI as `tabletopcv` (formerly `cardvision`, installing both `tabletopcv` and `cardvision` commands): `python -m pip install tabletopcv`, in a
-virtual environment with Python 3.11, 3.12, 3.13 or 3.14. The toy walkthrough, the examples and `browser/`
-are not in the package, so the Quickstart below uses a checkout of this repository.
+**Python CLI & tooling** (Python 3.11, 3.12, 3.13 or 3.14):
+
+```bash
+python -m pip install tabletopcv
+```
+
+This installs both `tabletopcv` and `cardvision` commands (`import cardvision` stays unchanged).
+Pass `"tabletopcv[video]"` to include OpenCV for video decoding. The toy walkthrough, starter
+recipes, and `browser/` live in this repository checkout rather than the wheel.
+
+**Browser / Web Worker / Node.js SDK (`@tabletopcv/core`):**
+
+```bash
+npm install @tabletopcv/core
+```
+
+Three-tier stability surface ([browser/CORE_README.md](browser/CORE_README.md),
+[docs/stability.md](docs/stability.md)):
+- `@tabletopcv/core` & `@tabletopcv/core/wasm` — stable public API (`loadRelease`, `loadSpatial`,
+  `analyzeFrame`, `hoverAt`, `CardAppearanceScanner`, `scanVideo`, `toFrameEvidence` / `FrameEvidenceV1`).
+- `@tabletopcv/core/experimental` — opt-in Layer-2 persistent tabletop `BoardGraph`, multi-scale
+  `SpatialStage` / `LazyRangeSpatialIndex`, hand occlusion masking, and 4-corner quad geometry.
+- `@tabletopcv/core/internal` — low-level ONNX runners and binary codecs (no semver promise).
+
+## Starter recipes
+
+Copy-pasteable TypeScript starters verified by strict `tsc` against the packed `@tabletopcv/core`
+tarball:
+
+| Recipe | What it builds | Core APIs |
+| --- | --- | --- |
+| [examples/web-hover/](examples/web-hover/) | Interactive hover card tooltip on `<video>` | `loadRelease`, `loadSpatial`, `captureFrame`, `analyzeFrame`, `hoverAt`, split `wasmPaths` |
+| [examples/broadcast-scanner/](examples/broadcast-scanner/) | Live OBS / co-stream "Newly Seen Cards" feed | `loadRelease`, `CardAppearanceScanner`, `allowlistMode: "boost"`, `excludeRects`, `suppress` |
+| [examples/vod-timeline/](examples/vod-timeline/) | Match VOD timeline JSON with occlusion backfill | `loadRelease`, `analyzeFrame`, `toFrameEvidence` (`FrameEvidenceV1`), `BoardGraph` (`recordHistory: true`) |
 
 ## Quickstart
 
@@ -81,6 +127,7 @@ means, building a bank, naming the cards, and the demo page in a browser.
 | Start here: pick the page for me | [docs/start-here.md](docs/start-here.md) |
 | Run the toy quickstart, step by step | [docs/quickstart.md](docs/quickstart.md) |
 | Get names on my own game's video, from my card list and images | [docs/your-game.md](docs/your-game.md) |
+| Download and verify the universal `v0.20.0` weights | [docs/release-files.md](docs/release-files.md) |
 | Make a browser extension for my game | [docs/extension.md](docs/extension.md) |
 | Train the models for my game | [docs/train.md](docs/train.md) |
 | Measure, with numbers I can state | [docs/measure.md](docs/measure.md) |
@@ -89,20 +136,21 @@ Everything else: [docs/reference.md](docs/reference.md). A coding agent starts w
 
 ## Built with this
 
-Catalogs, banks and weights for other games live in their authors' own repositories, not
-here. If you have built something with this, open an issue and it is listed.
+Catalogs, banks and weights for specific games live in their authors' own repositories, not
+here. If you have built something with TabletopCV, open an issue and it will be listed.
 
-- **[Kenbunshoku](https://github.com/ryangswe/kenbunshoku)**, a browser extension for One Piece
+- **[RiftSight](https://riftsight.gg)** — browser extension, deck tracker, and broadcast overlay tools
+  for Riftbound gameplay video, powered by TabletopCV's browser runtime.
+- **[Kenbunshoku](https://github.com/ryangswe/kenbunshoku)** — browser extension for One Piece
   Card Game videos, built on the browser runtime. Its catalog, bank, weights and labels are on
-  Hugging Face ([models](https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece),
-  [labels](https://huggingface.co/datasets/JuicyKaraageNo1/kenbunshoku-onepiece-labels)); its measurements are in the
-  [adapt guide](docs/adapt-your-game.md#measured-on-another-game-the-one-piece-card-game).
+  Hugging Face ([models](https://huggingface.co/ryangdev/kenbunshoku-onepiece),
+  [labels](https://huggingface.co/datasets/ryangdev/kenbunshoku-onepiece-labels)).
 
 ## How this was built
 
 I'm a solo software engineer with some machine learning experience; computer vision isn't my
 core competency. I built this with heavy use of AI coding tools. It was checked with tests, with
-comparisons against the code that trained the released models, with a private held-out test
+comparisons against the code that trained the released models, with private held-out tests
 scored once, and with outside reviews by other AI models and fresh AI sessions, not by people.
 [docs/how-this-was-built.md](docs/how-this-was-built.md) says what each check does and does not show.
 
@@ -122,12 +170,14 @@ thank-you that does not buy support beyond what is promised above.
 - **Code and weights:** Apache-2.0 ([LICENSE](LICENSE)), for this project's own work.
 - **Bank, identity groups and catalog:** Apache-2.0 for this project's own work in the bank and
   identity groups, and for the catalog's selection and arrangement; the card names, ids and
-  other card data in the catalog are not licensed here ([NOTICE](NOTICE)).
+  other card data in a catalog are not licensed here ([NOTICE](NOTICE)).
 - **Label manifests:** CC BY 4.0, for the annotations only ([LICENSE-DATA](LICENSE-DATA)).
-- **Starting points and attributions:** [NOTICE](NOTICE). The detector starts from YOLOX-Nano
-  weights by Megvii; the recognizer from torchvision's MobileNetV3-Small weights.
-- **What the grant covers:** this project's own work. The bank and the weights derive from
-  card images that this repository does not contain and does not license ([NOTICE](NOTICE),
+- **Starting points and attributions:** [NOTICE](NOTICE). Detectors start from Megvii's YOLOX
+  weights (Apache-2.0); the universal recognizer starts from Meta's DINOv2-Small weights
+  (Apache-2.0); the legacy `v0.1.0` recognizer starts from torchvision's MobileNetV3-Small
+  weights.
+- **What the grant covers:** this project's own work. Released weights derive from card images
+  that this repository does not contain and does not license ([NOTICE](NOTICE),
   [docs/faq.md](docs/faq.md), the [license table](PROVENANCE.md#licenses-by-artifact)).
 
 ## Forking
@@ -152,9 +202,9 @@ another name, rename the project in `pyproject.toml`; the workflow reads the nam
 ## Trademark
 
 The Apache license does not cover the RiftSight name or logo. A fork or a product built on this
-must use its own, and may say "based on RiftSight's open vision model" ([TRADEMARK.md](TRADEMARK.md)).
+must use its own, and may say "based on TabletopCV" ([TRADEMARK.md](TRADEMARK.md)).
 
 ## Not endorsed
 
-RiftSight is a fan project and is not endorsed by Riot Games. Riftbound, the card names and
-the card art belong to Riot Games.
+TabletopCV and RiftSight are fan projects and are not endorsed by Riot Games, The Pokémon
+Company, Bandai, or Konami. Card names and card artwork belong to their respective owners.

@@ -353,7 +353,7 @@ def test_download_without_the_network_fails_before_writing_anything(demo, tmp_pa
     cards = write_sheet(tmp_path / "cards.csv", demo, ["id", "name", "kind", "image"])
     code, lines, err = try_it(capsys, cards, "--images", demo / "art", "--video", demo / "table.png", "--download")
     assert code == 1
-    assert any(line.startswith("downloading 8 files") for line in lines)   # the notice, before the request
+    assert any(line.startswith("downloading 4 files") for line in lines)   # the notice, before the request
     assert "could not fetch" in err and "could not be downloaded" in err
     assert not (tmp_path / "cardvision-try").exists()
 
@@ -810,3 +810,128 @@ def test_a_path_at_the_top_of_the_file_system_hints_at_an_empty_variable(tmp_pat
     code, _lines, err = try_it(capsys, paths["cards"], "--images", paths["images"], "--video", paths["video"],
                                "--weights", tmp_path)
     assert code == 1 and "starts at the top of the file system" in err and "shell variable is empty" in err
+
+
+def _build_synthetic_universal_recognizer(path: Path) -> Path:
+    """Tiny valid 224x224 dual-output (embedding, patch_tokens) ONNX model matching dinov2_224."""
+    import numpy as np
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    rng = np.random.default_rng(19)
+    # 224x224 -> Conv 14x14 stride 14 -> (N, 16, 16, 16) -> patch_tokens (N, 256, 16) & embedding (N, 16)
+    w_conv = rng.normal(0.0, 0.2, (16, 3, 14, 14)).astype(np.float32)
+    b_conv = np.zeros((16,), dtype=np.float32)
+    shape_tokens = np.array([0, 256, 16], dtype=np.int64)
+    graph = helper.make_graph(
+        [
+            helper.make_node("Conv", ["image", "w_conv", "b_conv"], ["feat"], strides=[14, 14]),
+            helper.make_node("Transpose", ["feat"], ["feat_nhwc"], perm=[0, 2, 3, 1]),
+            helper.make_node("Reshape", ["feat_nhwc", "shape_tokens"], ["patch_tokens"]),
+            helper.make_node("GlobalAveragePool", ["feat"], ["gap"]),
+            helper.make_node("Flatten", ["gap"], ["flat"], axis=1),
+            helper.make_node("LpNormalization", ["flat"], ["embedding"], axis=1, p=2),
+        ],
+        "synthetic_dinov2_spatial",
+        [helper.make_tensor_value_info("image", TensorProto.FLOAT, ["batch", 3, 224, 224])],
+        [
+            helper.make_tensor_value_info("embedding", TensorProto.FLOAT, ["batch", 16]),
+            helper.make_tensor_value_info("patch_tokens", TensorProto.FLOAT, ["batch", 256, 16]),
+        ],
+        initializer=[
+            numpy_helper.from_array(w_conv, "w_conv"),
+            numpy_helper.from_array(b_conv, "b_conv"),
+            numpy_helper.from_array(shape_tokens, "shape_tokens"),
+        ],
+    )
+    model = helper.make_model(graph, ir_version=8, opset_imports=[helper.make_opsetid("", 13)])
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+    return path
+
+
+def _build_synthetic_quad_detector(path: Path, width: int, height: int, frame_size: tuple[int, int] = (1280, 768)) -> Path:
+    """Tiny valid 3-class (face, back, hand) 4-corner quad YOLOX ONNX model (16 columns)."""
+    import numpy as np
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    from cardvision.bank import release as R
+
+    ratio = min(height / frame_size[1], width / frame_size[0])
+    anchors = R.yolox_anchor_count(width, height)
+    rows = np.zeros((1, anchors, 16), dtype=np.float32)
+    # One face quad box in letterbox pixels: x0..y3 clockwise from top-left
+    x0, y0, x1, y1 = 100 * ratio, 100 * ratio, 260 * ratio, 320 * ratio
+    rows[0, 0, :4] = ((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0)
+    rows[0, 0, 4:12] = (x0, y0, x1, y0, x1, y1, x0, y1)
+    rows[0, 0, 12] = 0.95  # obj
+    rows[0, 0, 13] = 1.0   # cls_face
+    graph = helper.make_graph(
+        [
+            helper.make_node("ReduceMean", ["images"], ["mean"], keepdims=0),
+            helper.make_node("Mul", ["mean", "zero"], ["nothing"]),
+            helper.make_node("Add", ["rows", "nothing"], ["output"]),
+        ],
+        "synthetic_quad_detector",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, height, width])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, anchors, 16])],
+        initializer=[
+            numpy_helper.from_array(np.array(0.0, dtype=np.float32), "zero"),
+            numpy_helper.from_array(rows, "rows"),
+        ],
+    )
+    model = helper.make_model(graph, ir_version=8, opset_imports=[helper.make_opsetid("", 13)])
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+    return path
+
+
+def test_universal_v0_20_weights_build_quad_release_bank_bin_and_spatial_v2(demo, tmp_path, capsys):
+    from cardvision import release_assets
+    from cardvision.spatial.index import MAGIC_V2, decode_spatial
+
+    weights = tmp_path / "universal-weights"
+    weights.mkdir()
+    _build_synthetic_universal_recognizer(weights / release_assets.UNIVERSAL_RECOGNIZER_NAME)
+    _build_synthetic_quad_detector(weights / release_assets.UNIVERSAL_DETECTOR_NAME, 960, 544)
+    _build_synthetic_quad_detector(weights / release_assets.UNIVERSAL_DETECTOR_NANO_NAME, 640, 384)
+
+    cards = write_sheet(tmp_path / "cards.csv", demo, ["id", "name", "kind", "image"])
+    out = tmp_path / "out-quad-s"
+    code, _lines, err = try_it(capsys, cards, "--images", demo / "art", "--video", demo / "table.png",
+                               "--weights", weights, "--out", out)
+    assert code == 0, err
+    rel_doc = json.loads((out / "release" / "release.json").read_text(encoding="utf-8"))
+    assert rel_doc["detector"]["path"] == release_assets.UNIVERSAL_DETECTOR_NAME
+    assert rel_doc["detector"]["weights"] == "int8w"
+    assert rel_doc["detector"]["decode"]["nms"]["polygon"] is True
+    assert rel_doc["detector"]["decode"]["classes"] == ["face", "back", "hand"]
+    assert rel_doc["recognizer"]["path"] == release_assets.UNIVERSAL_RECOGNIZER_NAME
+    assert rel_doc["recognizer"]["weights"] == "int8w"
+    assert rel_doc["recognizer"]["preprocessing"]["id"] == "dinov2_224"
+    assert rel_doc["bank"]["path"] == "bank.bin"
+    assert (out / "release" / "bank.bin").is_file()
+    assert (out / "release" / "spatial.json").is_file()
+    spatial_bytes = (out / "release" / "spatial.bin").read_bytes()
+    assert spatial_bytes[:8] == MAGIC_V2
+    sp_idx = decode_spatial(spatial_bytes)
+    assert sp_idx.format_version == 2
+    assert [(s.grid_h, s.grid_w, s.bits) for s in sp_idx.active_scales] == [(4, 4, 2), (8, 8, 1)]
+    log = (out / "try.log").read_text(encoding="utf-8")
+    assert "$ cardvision build-bank " in log and "--contract dinov2_224" in log
+    assert "$ cardvision convert-release " in log
+    assert "$ cardvision build-spatial " in log and "--preset dinov2" in log
+    assert "--spatial " in log
+    report_html = (out / "report.html").read_text(encoding="utf-8")
+    assert "could not be read" not in report_html and "<code>tau</code> 0.56" in report_html
+
+    # --detector-tier quad-nano picks the smaller fp16w 640x384 quad detector.
+    out_nano = tmp_path / "out-quad-nano"
+    code, _lines, err = try_it(capsys, cards, "--images", demo / "art", "--video", demo / "table.png",
+                               "--weights", weights, "--detector-tier", "quad-nano", "--out", out_nano)
+    assert code == 0, err
+    nano_doc = json.loads((out_nano / "release" / "release.json").read_text(encoding="utf-8"))
+    assert nano_doc["detector"]["path"] == release_assets.UNIVERSAL_DETECTOR_NANO_NAME
+    assert nano_doc["detector"]["weights"] == "fp16w"
+    assert nano_doc["detector"]["input"] == {"width": 640, "height": 384}

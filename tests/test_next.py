@@ -241,8 +241,8 @@ def test_missing_weights_give_the_fetch_line_and_a_download_stop(tmp_path, capsy
     assert code == 0
     lines = out.splitlines()
     assert f"  cardvision fetch-weights '{weights}'" in lines
-    assert lines[lines.index("Next: download the released models (v0.1.0) into the weights folder:") + 1].startswith(
-        "STOP (coding agents: ask the person first): this downloads files from the internet (eight files")
+    assert lines[lines.index("Next: download the released models (v0.20.0) into the weights folder:") + 1].startswith(
+        "STOP (coding agents: ask the person first): this downloads files from the internet (four files")
     found = ask_json(capsys, game, "--weights", weights)
     assert found["next"]["id"] == "weights" and found["next"]["stop"]["reason"] == "download"
     assert found["next"]["doc"] == "docs/your-game.md#the-three-lines"
@@ -429,7 +429,7 @@ def test_every_step_has_a_playbook_and_the_stops_are_the_agreed_ones():
         "clearer-view": "playbooks/train.md", "train": "playbooks/train.md", "folder-access": "playbooks/try-my-game.md"}
     assert set(next_step.STOPS) == {"download", "persons-file", "persons-choice", "persons-permission", "spend-or-time"}
     assert not any("ask the person" in sentence for sentence in next_step.STOPS.values())
-    assert "eight files" in next_step.STOPS["download"]
+    assert "four files" in next_step.STOPS["download"]
 
 
 def test_the_docs_it_names_and_their_sections_exist():
@@ -1037,3 +1037,40 @@ def test_images_that_is_empty_or_too_wide_is_refused(tmp_path, capsys):
     for given in ("", "  ", tmp_path, "/"):
         code, out, err = ask(capsys, game, "--images", given)
         assert code == 2 and out == "" and "card images" in err
+
+
+def test_universal_v0_20_weights_folder_is_done_and_corrupted_file_gets_overwrite(tmp_path, capsys, monkeypatch):
+    import hashlib
+
+    from cardvision import release_assets
+
+    files = {
+        release_assets.UNIVERSAL_RECOGNIZER_NAME: b"rec-universal",
+        release_assets.UNIVERSAL_DETECTOR_NAME: b"det-s-universal",
+        release_assets.UNIVERSAL_DETECTOR_NANO_NAME: b"det-n-universal",
+    }
+    files[release_assets.SUMS_NAME] = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()
+    ).encode()
+    pinned = tuple(
+        release_assets.Asset(name, len(data), hashlib.sha256(data).hexdigest()) for name, data in files.items()
+    )
+    monkeypatch.setattr(release_assets, "ASSETS", pinned)
+
+    folder = tmp_path / "uni-weights"
+    folder.mkdir()
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+
+    game = game_folder(tmp_path)
+    assert next_step.release_kind(folder) == "released"
+    found = ask_json(capsys, game, "--weights", folder)
+    assert weights_check(found)["state"] == "done"
+    assert found["next"]["id"] == "try"
+
+    # Corrupting one universal file inside a downloaded folder advises --overwrite.
+    (folder / release_assets.UNIVERSAL_DETECTOR_NAME).write_bytes(b"cut")
+    bad = ask_json(capsys, game, "--weights", folder)
+    assert weights_check(bad)["state"] == "missing"
+    assert release_assets.UNIVERSAL_DETECTOR_NAME in weights_check(bad)["detail"]
+    assert bad["next"]["commands"] == [f"cardvision fetch-weights {folder} --overwrite"]

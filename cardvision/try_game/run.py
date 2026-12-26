@@ -32,7 +32,10 @@ from typing import Any
 
 import cardvision
 
+from cardvision import release_assets
+
 WEIGHT_FILES = ("detector.onnx", "recognizer.onnx", "accept.json")
+UNIVERSAL_WEIGHT_FILES = (release_assets.UNIVERSAL_DETECTOR_NAME, release_assets.UNIVERSAL_RECOGNIZER_NAME)
 # What a run writes in OUT, and so what --overwrite replaces. OUT/weights is not among them:
 # the released weights fetched there are kept.
 OUTPUTS = ("catalog.json", "bank.json", "bank.identity-groups.json", "import-report.txt", "import-report.json",
@@ -447,17 +450,84 @@ def leftover_staging(out: Path, own: Path) -> list[Path]:
     return found
 
 
-def _weights(args: argparse.Namespace, out: Path) -> Path:
+@dataclass(frozen=True)
+class ResolvedWeights:
+    """The model files picked from a weights folder (universal v0.20.0 or legacy/custom)."""
+    folder: Path
+    detector: Path
+    recognizer: Path
+    accept: Path | None
+    is_universal: bool
+    detector_weights_format: str | None = None
+    recognizer_weights_format: str | None = None
+
+
+def resolve_weights_folder(folder: Path, detector_tier: str = "quad-s") -> ResolvedWeights | None:
+    """Resolve universal v0.20.0 or legacy/custom model files in ``folder``, or ``None``."""
+    uni_rec = folder / release_assets.UNIVERSAL_RECOGNIZER_NAME
+    uni_s = folder / release_assets.UNIVERSAL_DETECTOR_NAME
+    uni_nano = folder / release_assets.UNIVERSAL_DETECTOR_NANO_NAME
+    if uni_rec.is_file() and (uni_s.is_file() or uni_nano.is_file()):
+        if detector_tier == "quad-nano" and uni_nano.is_file():
+            det, det_fmt = uni_nano, "fp16w"
+        elif uni_s.is_file():
+            det, det_fmt = uni_s, "int8w"
+        else:
+            det, det_fmt = uni_nano, "fp16w"
+        acc = folder / "accept.json"
+        return ResolvedWeights(
+            folder=folder,
+            detector=det,
+            recognizer=uni_rec,
+            accept=acc if acc.is_file() else None,
+            is_universal=True,
+            detector_weights_format=det_fmt,
+            recognizer_weights_format="int8w",
+        )
+    if all((folder / name).is_file() for name in WEIGHT_FILES):
+        return ResolvedWeights(
+            folder=folder,
+            detector=folder / "detector.onnx",
+            recognizer=folder / "recognizer.onnx",
+            accept=folder / "accept.json",
+            is_universal=False,
+        )
+    return None
+
+
+def _inspect_recognizer_model(path: Path) -> tuple[str, bool]:
+    """Return ``(contract_id, has_spatial_output)`` for a recognizer ONNX model."""
+    from cardvision.core.onnx import create_session
+    from cardvision.core.preprocess import DINOV2_224, FULL128
+
+    try:
+        session = create_session(path)
+    except Exception:
+        return FULL128, False
+    inputs = session.get_inputs()
+    shape = getattr(inputs[0], "shape", None) if inputs else None
+    is_224 = isinstance(shape, (list, tuple)) and len(shape) == 4 and shape[-2:] in ([224, 224], (224, 224))
+    outputs = session.get_outputs()
+    has_spatial = any(getattr(o, "name", None) in ("patch_tokens", "spatial") for o in outputs[1:])
+    return (DINOV2_224 if is_224 else FULL128), has_spatial
+
+
+def _weights(args: argparse.Namespace, out: Path) -> ResolvedWeights:
+    tier = getattr(args, "detector_tier", "quad-s")
     if args.weights is not None:
         folder = args.weights.resolve()
-        missing = [name for name in WEIGHT_FILES if not (folder / name).is_file()]
-        if missing:
-            raise TryError([f"--weights {args.weights} holds no {', '.join(missing)}",
+        resolved = resolve_weights_folder(folder, detector_tier=tier)
+        if resolved is None:
+            missing = [name for name in WEIGHT_FILES if not (folder / name).is_file()]
+            raise TryError([f"--weights {args.weights} holds no universal weights "
+                            f"({release_assets.UNIVERSAL_DETECTOR_NAME} + {release_assets.UNIVERSAL_RECOGNIZER_NAME}) "
+                            f"and holds no {', '.join(missing)}",
                             "give the folder fetch-weights filled, or a release folder"])
-        return folder
+        return resolved
     folder = out / "weights"
-    if all((folder / name).is_file() for name in WEIGHT_FILES):
-        return folder
+    resolved = resolve_weights_folder(folder, detector_tier=tier)
+    if resolved is not None:
+        return resolved
     fetch = f"cardvision fetch-weights {shell_arg(str(folder))}"
     if not args.download:
         from cardvision.release_assets import ASSETS
@@ -468,14 +538,18 @@ def _weights(args: argparse.Namespace, out: Path) -> Path:
     from cardvision import fetch_weights
 
     made = [path for path in (out, folder) if not path.exists()]
-    code = fetch_weights.run(argparse.Namespace(dir=folder, list=False, overwrite=False))
+    code = fetch_weights.run(argparse.Namespace(dir=folder, list=False, overwrite=False, release="universal"))
     if code != 0:
         for path in reversed(made):
             if path.is_dir() and not any(path.iterdir()):
                 path.rmdir()
         raise TryError(["the released weights could not be downloaded (the reason is above); nothing was written",
                         f"run again when the network is there, or download them with: {fetch}"])
-    return folder
+    resolved = resolve_weights_folder(folder, detector_tier=tier)
+    if resolved is None:
+        raise TryError([f"downloaded weights in {folder} did not contain expected model files",
+                        f"download them with: {fetch}"])
+    return resolved
 
 
 def demo_line(release: Path, images: Path, file: Path, install: bool = False) -> str:
@@ -533,7 +607,7 @@ def run_try(args: argparse.Namespace) -> int:
             if path.is_file():
                 path.write_text(path.read_text(encoding="utf-8").replace(str(stage), str(out)), encoding="utf-8")
         write_report(stage / "report.html", Facts(
-            out=stage, final=out, cards=cards, images=images, video=video, weights=weights,
+            out=stage, final=out, cards=cards, images=images, video=video, weights=weights.folder,
             sampling_note=sampling.note, verdict=found, infer_lines=result["infer"], import_report=result["import"],
             from_catalog=result["from_catalog"], demo_line=demo, codec_hint=hint, no_image=no_images))
         built = True
@@ -578,9 +652,11 @@ def _put_in_place(stage: Path, out: Path, overwrite: bool) -> None:
     _remove([stage])
 
 
-def _steps(args: argparse.Namespace, cards: Path, images: Path, out: Path, final: Path, weights: Path,
+def _steps(args: argparse.Namespace, cards: Path, images: Path, out: Path, final: Path, weights: ResolvedWeights,
            sampling: Sampling, log: Log) -> dict[str, Any]:
     """The steps, writing into ``out`` (the staging folder); the progress lines name ``final``."""
+    from cardvision.core.preprocess import DINOV2_224
+
     catalog = out / "catalog.json"
     from_catalog = is_catalog(cards)
     if from_catalog:
@@ -613,36 +689,85 @@ def _steps(args: argparse.Namespace, cards: Path, images: Path, out: Path, final
         raise _failed("check-catalog", outcome, "fix the catalog or the images, then run cardvision try again")
     (out / "import-report.txt").write_text(report_text + "\n$ cardvision check-catalog\n" + outcome.out, encoding="utf-8")
 
+    contract, has_spatial = _inspect_recognizer_model(weights.recognizer)
+    if weights.is_universal:
+        contract = DINOV2_224
+
     _say(3, f"build-bank: one row per card image -> {final / 'bank.json'}")
     bank = out / "bank.json"
-    outcome = command(["build-bank", "--catalog", catalog, "--art", images, "--recognizer", weights / "recognizer.onnx",
-                       "--out", bank, "--skip-missing-art"], log, echo=BANK_PROGRESS)
+    bank_argv: list[Any] = ["build-bank", "--catalog", catalog, "--art", images, "--recognizer", weights.recognizer,
+                            "--out", bank, "--skip-missing-art"]
+    if contract != "full128":
+        bank_argv += ["--contract", contract]
+    outcome = command(bank_argv, log, echo=BANK_PROGRESS)
     if outcome.code != 0:
         raise _failed("build-bank", outcome, "fix the images or the list, then run cardvision try again")
 
     release = out / "release"
     _say(4, f"build-release and verify-release: the release folder {final / 'release'}")
-    release.mkdir()
-    for name in WEIGHT_FILES:
-        shutil.copyfile(weights / name, release / name)
+    raw_release = out / ".release-raw" if weights.is_universal else release
+    raw_release.mkdir()
+    det_dst = raw_release / weights.detector.name
+    rec_dst = raw_release / weights.recognizer.name
+    acc_dst = raw_release / "accept.json"
+    shutil.copyfile(weights.detector, det_dst)
+    shutil.copyfile(weights.recognizer, rec_dst)
+    if weights.accept is not None:
+        shutil.copyfile(weights.accept, acc_dst)
+    else:
+        acc_dst.write_text(json.dumps(release_assets.UNIVERSAL_ACCEPT, indent=2) + "\n", encoding="utf-8")
     for path in (catalog, bank, out / "bank.identity-groups.json"):
-        shutil.copyfile(path, release / path.name)
-    outcome = command(["build-release", "--detector", release / "detector.onnx", "--recognizer",
-                       release / "recognizer.onnx", "--bank", release / "bank.json", "--catalog",
-                       release / "catalog.json", "--accept", release / "accept.json", "--out",
-                       release / "release.json"], log)
+        shutil.copyfile(path, raw_release / path.name)
+    build_argv: list[Any] = ["build-release", "--detector", det_dst, "--recognizer", rec_dst, "--bank",
+                             raw_release / "bank.json", "--catalog", raw_release / "catalog.json", "--accept",
+                             acc_dst, "--out", raw_release / "release.json"]
+    settings_path: Path | None = None
+    if weights.detector_weights_format or weights.recognizer_weights_format:
+        settings_doc: dict[str, Any] = {}
+        if weights.detector_weights_format:
+            settings_doc["detector"] = {"weights": weights.detector_weights_format}
+        if weights.recognizer_weights_format:
+            settings_doc["recognizer"] = {"weights": weights.recognizer_weights_format}
+        settings_path = out / ".release-settings.json"
+        settings_path.write_text(json.dumps(settings_doc) + "\n", encoding="utf-8")
+        build_argv += ["--settings", settings_path]
+    outcome = command(build_argv, log)
+    if settings_path is not None:
+        settings_path.unlink(missing_ok=True)
     if outcome.code != 0:
-        raise _failed("build-release", outcome, "check the --weights folder's three files, then run cardvision try again")
+        raise _failed("build-release", outcome, "check the --weights folder's model files, then run cardvision try again")
+    if weights.is_universal:
+        outcome = command(["convert-release", raw_release / "release.json", "--out", release], log)
+        _remove([raw_release])
+        if outcome.code != 0:
+            raise _failed("convert-release", outcome, "run cardvision try again with --overwrite")
     outcome = command(["verify-release", release / "release.json"], log)
     if outcome.code != 0:
         raise _failed("verify-release", outcome, "run cardvision try again with --overwrite")
 
+    spatial_settings: Path | None = None
+    if has_spatial:
+        bank_for_spatial = release / "bank.bin" if (release / "bank.bin").is_file() else release / "bank.json"
+        spatial_out = release / "spatial.bin"
+        spatial_json = release / "spatial.json"
+        spatial_argv: list[Any] = ["build-spatial", "--recognizer", release / weights.recognizer.name, "--catalog",
+                                   release / "catalog.json", "--art", images, "--bank", bank_for_spatial, "--out",
+                                   spatial_out, "--write-settings", spatial_json]
+        if contract == DINOV2_224:
+            spatial_argv += ["--preset", "dinov2"]
+        outcome = command(spatial_argv, log)
+        if outcome.code == 0 and spatial_json.is_file():
+            spatial_settings = spatial_json
+
     found = out / "out"
     _say(5, f"infer: {sampling.note}")
     found.mkdir()
-    outcome = command(["infer", *sampling.inputs, "--release", release / "release.json", "--every", f"{sampling.every:g}",
-                       "--annotate", found / "annotated", "--crops", found / "crops", "--contact-sheet",
-                       found / "sheet.png", "--art", images], log, stdout_file=found / "results.jsonl")
+    infer_argv: list[Any] = ["infer", *sampling.inputs, "--release", release / "release.json", "--every",
+                             f"{sampling.every:g}", "--annotate", found / "annotated", "--crops", found / "crops",
+                             "--contact-sheet", found / "sheet.png", "--art", images]
+    if spatial_settings is not None:
+        infer_argv += ["--spatial", spatial_settings]
+    outcome = command(infer_argv, log, stdout_file=found / "results.jsonl")
     if outcome.code != 0:
         raise _failed("infer", outcome, "check the video (a photo or a folder of images works too), then run "
                                         "cardvision try again")

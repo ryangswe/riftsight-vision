@@ -141,8 +141,8 @@ target-sampling protocol. These figures are for that game and that protocol. The
 caveats and the comparisons written down before scoring are in
 [adapt-your-game.md](adapt-your-game.md#measured-on-another-game-the-one-piece-card-game);
 the example's models and labels are in their own repositories: the
-[models](https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece) and the
-[labels](https://huggingface.co/datasets/JuicyKaraageNo1/kenbunshoku-onepiece-labels) on
+[models](https://huggingface.co/ryangdev/kenbunshoku-onepiece) and the
+[labels](https://huggingface.co/datasets/ryangdev/kenbunshoku-onepiece-labels) on
 Hugging Face.
 
 What can be said from how it is built:

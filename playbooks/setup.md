@@ -47,7 +47,7 @@ echo "$WORK"
 
 ## S3. The released weights, or the toy stand-ins
 
-**The released weights** are release assets of v0.1.0: [`docs/release-files.md`](../docs/release-files.md), "Getting the
+**The released weights** are the universal zero-shot release assets of v0.20.0 (~33.4 MB, 4 files): [`docs/release-files.md`](../docs/release-files.md), "Getting the
 released weights", lists each file with its address and SHA-256. For the person's game you need
 them. If the person has given you the files, put them in `$WEIGHTS`; otherwise tell the person
 what you are about to fetch (see "Stop and ask the person" in [AGENTS.md](../AGENTS.md#stop-and-ask-the-person)) and run:
@@ -58,26 +58,27 @@ mkdir -p "$WEIGHTS"
 cardvision fetch-weights "$WEIGHTS"
 ```
 
-`--list` shows the files and addresses without a request. By hand, the block of
+`--list` shows the files and addresses without a request (`--release v0.1.0` fetches the legacy
+Riftbound bundle). By hand, the block of
 [`docs/release-files.md`](../docs/release-files.md), "Download and check them by hand", does the same, in the same
 `$WEIGHTS`:
 
 ```
-for name in release.json detector.onnx recognizer.onnx bank.json identity-groups.json catalog.json accept.json SHA256SUMS; do
-    curl -fL --proto '=https' -o "$WEIGHTS/$name" "https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/$name"
+for name in universal_dinov2_s_spatial.onnx yolox_s_quad_v3_960x544-int8w.onnx yolox_nano_quad_v3_640x384-fp16w.onnx SHA256SUMS; do
+    curl -fL --proto '=https' -o "$WEIGHTS/$name" "https://github.com/ryangswe/tabletopcv/releases/download/v0.20.0/$name"
 done
-(cd "$WEIGHTS" && echo "5054fc41bc3d85a66d934e494ef9f114a7b27ac08eca0a6328c95750428e0a73  release.json" | shasum -a 256 -c - && shasum -a 256 -c SHA256SUMS)
-cardvision verify-release "$WEIGHTS/release.json"
+(cd "$WEIGHTS" && echo "f0f937afb7d295690b57ae21661a232715373b8a2e11c46fd956e90cbefc461f  SHA256SUMS" | shasum -a 256 -c - && shasum -a 256 -c SHA256SUMS)
 ```
 
-- **Expect:** every file reported `OK`, then `release 201478a00d6ef6ba: ok` and what the
-  release holds. (Not run when this file was checked: it needs the network.)
-- **If it fails:** a checksum that is not `OK`, or a refused release: delete `$WEIGHTS` and
+- **Expect:** every file reported `OK`, and from `fetch-weights`, `weights v0.20.0: ok (3 model
+  file(s) verified against SHA256SUMS)`. (Not run when this file was checked: it needs the network.)
+- **If it fails:** a checksum that is not `OK`: delete `$WEIGHTS` and
   run the block once more. If it fails again, stop and show the person the output. Never skip
   or edit a check. On Linux, use `sha256sum` in place of `shasum -a 256` if `shasum` is missing.
-- **Use** `$WEIGHTS/detector.onnx`, `$WEIGHTS/recognizer.onnx` and `$WEIGHTS/accept.json`
-  wherever a command takes `--detector`, `--recognizer` and `--accept`. The released bank,
-  catalog, identity groups and release document belong to the released game, Riftbound.
+- **Use:** point `cardvision try --weights "$WEIGHTS"` at this folder. `try` selects
+  `yolox_s_quad_v3_960x544-int8w.onnx` (or `yolox_nano_quad_v3_640x384-fp16w.onnx` with
+  `--detector-tier quad-nano`) and `universal_dinov2_s_spatial.onnx`, builds a `dinov2_224`
+  `bank.bin` and multi-scale `spatial.bin` v2 index, and pins a 4-corner quad `release.json`.
 - **Note:** a new shell loses `WEIGHTS`. Set it again to the same path.
 
 **The toy game and two stand-in models** let you check every command without the released

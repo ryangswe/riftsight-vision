@@ -199,7 +199,10 @@ def _write(final: Path, data: bytes) -> None:
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("dir", metavar="DIR",
-                        help="the folder to put the eight files in (created if missing); not inside the repository")
+                        help="the folder to put the released weights in (created if missing); not inside the repository")
+    parser.add_argument("--release", choices=("universal", "v0.1.0"), default="universal",
+                        help="which release bundle to fetch: universal (default, v0.20.0 universal DINOv2-S + quad YOLOX) "
+                             "or v0.1.0 (legacy Riftbound-specific bundle)")
     parser.add_argument("--list", action="store_true",
                         help="print the files, their sizes and addresses, and stop: no request is made")
     parser.add_argument("--overwrite", action="store_true",
@@ -227,9 +230,17 @@ def dir_problem(raw: str | Path) -> list[str] | None:
     return None
 
 
+def _bundle_for(release: str) -> tuple[tuple[release_assets.Asset, ...], str, str]:
+    if release == "v0.1.0":
+        return release_assets.LEGACY_ASSETS, release_assets.LEGACY_BASE_URL, release_assets.LEGACY_RELEASE_TAG
+    return release_assets.ASSETS, release_assets.BASE_URL, release_assets.RELEASE_TAG
+
+
 def run(args: argparse.Namespace) -> int:
+    release = getattr(args, "release", "universal")
+    assets, base_url, tag = _bundle_for(release)
     if args.list:
-        for line in list_lines(release_assets.ASSETS, release_assets.BASE_URL):
+        for line in list_lines(assets, base_url):
             print(line)
         return 0
     problem = dir_problem(args.dir)
@@ -240,11 +251,15 @@ def run(args: argparse.Namespace) -> int:
         return 1
     args.dir = Path(args.dir)
     try:
-        fetch_weights(args.dir, overwrite=args.overwrite)
+        fetch_weights(args.dir, assets=assets, base_url=base_url, overwrite=args.overwrite)
     except FetchWeightsError as error:
         print("cardvision fetch-weights: failed", file=sys.stderr)
         print(f"  - {error}", file=sys.stderr)
         return 1
-    from cardvision.bank.commands import _verify_release
+    if any(asset.name == "release.json" for asset in assets) and (args.dir / "release.json").is_file():
+        from cardvision.bank.commands import _verify_release
 
-    return _verify_release(argparse.Namespace(release=args.dir / "release.json"))
+        return _verify_release(argparse.Namespace(release=args.dir / "release.json"))
+    models = sum(1 for asset in assets if asset.name.endswith(".onnx"))
+    print(f"weights {tag}: ok ({models} model file(s) verified against {release_assets.SUMS_NAME})")
+    return 0

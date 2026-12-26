@@ -367,7 +367,7 @@ release is a folder on your computer.
 | Choice | Release | Card images | Example files |
 | --- | --- | --- | --- |
 | **Toy game (practice)** | Bundled with the site (`games/toy/release/`) | The toy game's 20 cards, colored shapes drawn by the test suite (`games/toy/images/`) | **Load the example table** opens `table.png`, **Load the example video** opens `table.webm`, with no file chooser |
-| **One Piece Card Game (Kenbunshoku models)** | Fetched from Hugging Face when the game is chosen, pinned to one commit: `https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json` | None. Names only: no One Piece card image is shown, fetched or bundled. | None: the visitor drops a screenshot or a video of their own |
+| **One Piece Card Game (Kenbunshoku models)** | Fetched from Hugging Face when the game is chosen, pinned to one commit: `https://huggingface.co/ryangdev/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json` | None. Names only: no One Piece card image is shown, fetched or bundled. | None: the visitor drops a screenshot or a video of their own |
 | **Your game (files on this computer)** | A release folder the visitor chooses with **Choose the release folder…**, read by the page: nothing is fetched or uploaded. See "Your game" below. | An `images/` or `art/` folder beside the release, or a folder chosen with **Choose the card images folder…**; none otherwise | None: the visitor drops a screenshot or a video of their own |
 
 The toy game is chosen when the page opens. Under the choices the page says what the chosen
@@ -376,7 +376,7 @@ with no skill, there to learn how hovering works. For the One Piece Card Game: `
 downloaded from huggingface.co when this game is chosen.`, `Names only`, `Unofficial fan
 project, not affiliated with Bandai.`, and the credit line `Models: Kenbunshoku One Piece
 release B2.1 (Apache-2.0)`, which links to
-<https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece>.
+<https://huggingface.co/ryangdev/kenbunshoku-onepiece>.
 
 While a game's models load, the line under the choices says where the load is, with a pulsing
 mark: `Downloading the One Piece models…`, then `Downloading the One Piece models (about 12
@@ -461,7 +461,7 @@ After npm's own lines, you should see something like:
 ```
 dist/pages: 37 files (THIRD-PARTY-NOTICES.txt, demo.css, demo.js, index.html, lib/ort-wasm-simd-threaded.jsep.mjs, lib/ort-wasm-simd-threaded.jsep.wasm, lib/worker.js, lib/worker.js.LEGAL.txt, theme.css, and 28 in games/)
 game toy: Toy game (practice), its model from games/toy/release/release.json
-game one-piece: One Piece Card Game (Kenbunshoku models), its model from https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json
+game one-piece: One Piece Card Game (Kenbunshoku models), its model from https://huggingface.co/ryangdev/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json
 game local: Your game (files on this computer), its model from a folder the visitor chooses
 ```
 
@@ -505,7 +505,7 @@ sends no headers of a page's choosing. Built with `--games toy,one-piece` it rea
 
 ```
 default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:;
-connect-src 'self' https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/ https://*.hf.co;
+connect-src 'self' https://huggingface.co/ryangdev/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/ https://*.hf.co;
 img-src 'self' blob: data:; media-src blob:; style-src 'self'; base-uri 'none'; form-action 'none'
 ```
 
@@ -562,7 +562,7 @@ You should see something like:
 ```
 hosted demo: http://127.0.0.1:8765/ (dist/pages, 37 files, as npm run build:pages -- --games toy,one-piece,local --toy "$WORK/demo" writes them)
 game toy: Toy game (practice), its model from games/toy/release/release.json
-game one-piece: One Piece Card Game (Kenbunshoku models), its model from https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json
+game one-piece: One Piece Card Game (Kenbunshoku models), its model from https://huggingface.co/ryangdev/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json
 game local: Your game (files on this computer), its model from a folder the visitor chooses
 ```
 

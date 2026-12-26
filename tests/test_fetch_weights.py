@@ -177,11 +177,40 @@ def test_list_makes_no_request(served, tmp_path, capsys):
     assert all(f"{served.base}{asset.name}" in out for asset in R.ASSETS)
 
 
-def test_the_shipped_list_names_eight_files_and_the_real_addresses(capsys):
+def test_the_shipped_list_names_the_universal_and_legacy_files(capsys):
     assert main(["fetch-weights", "unused", "--list"]) == 0
     out = capsys.readouterr().out
-    assert len(R.ASSETS) == 8
-    assert f"{R.BASE_URL}detector.onnx" in out and "about 8.5 MB" in out
+    assert len(R.ASSETS) == 4
+    assert f"{R.BASE_URL}{R.UNIVERSAL_RECOGNIZER_NAME}" in out and "about 33.4 MB" in out
+    assert f"{R.BASE_URL}{R.UNIVERSAL_DETECTOR_NAME}" in out
+    assert f"{R.BASE_URL}{R.UNIVERSAL_DETECTOR_NANO_NAME}" in out
+
+    assert main(["fetch-weights", "unused", "--release", "v0.1.0", "--list"]) == 0
+    legacy_out = capsys.readouterr().out
+    assert len(R.LEGACY_ASSETS) == 8
+    assert f"{R.LEGACY_BASE_URL}detector.onnx" in legacy_out and "about 8.5 MB" in legacy_out
+
+
+def test_universal_bundle_without_release_json_verifies_against_sums(tmp_path, capsys, monkeypatch):
+    files = {
+        R.UNIVERSAL_RECOGNIZER_NAME: b"rec-bytes",
+        R.UNIVERSAL_DETECTOR_NAME: b"det-s-bytes",
+        R.UNIVERSAL_DETECTOR_NANO_NAME: b"det-n-bytes",
+    }
+    files[R.SUMS_NAME] = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in files.items()
+    ).encode()
+    monkeypatch.setattr(R, "ASSETS", table(files))
+    monkeypatch.setattr(R, "BASE_URL", "https://weights.example/v0.20.0/")
+    monkeypatch.setattr(F, "_get", lambda url, _limit: files[url.rsplit("/", 1)[-1]])
+
+    dest = tmp_path / "uni"
+    assert main(["fetch-weights", str(dest)]) == 0
+    out = capsys.readouterr().out
+    assert "downloading 4 files" in out
+    assert f"weights {R.RELEASE_TAG}: ok (3 model file(s) verified against {R.SUMS_NAME})" in out
+    for name, data in files.items():
+        assert (dest / name).read_bytes() == data
 
 
 def test_an_unreachable_host_names_the_address(tmp_path, capsys, monkeypatch):

@@ -402,44 +402,60 @@ def test_shared_theme_reads_the_first_block_only():
 
 
 def test_the_release_files_table_equals_the_pins_in_code():
-    """``fetch-weights`` checks downloads against ``cardvision/release_assets.py``; the table in
-    ``docs/release-files.md`` must give the same files and hashes, and the download block the
-    same address and file list."""
+    """``fetch-weights`` checks downloads against ``cardvision/release_assets.py``; the tables in
+    ``docs/release-files.md`` must give the same files and hashes (for both universal v0.20.0 and
+    legacy v0.1.0), and the download block the same address and file list."""
     from cardvision import release_assets
 
     text = (ROOT / "docs" / "release-files.md").read_text(encoding="utf-8")
-    table = dict(re.findall(r"^\| `([^`]+)` \|[^|]*\| `([0-9a-f]{64})` \|$", text, re.MULTILINE))
-    assert table == {asset.name: asset.sha256 for asset in release_assets.ASSETS}
-    assert f"releases/download/{release_assets.RELEASE_TAG}/" in text
+    sections = text.split("## Legacy v0.1.0", 1)
+    assert len(sections) == 2, "docs/release-files.md must separate universal weights and Legacy v0.1.0"
+    universal_section, legacy_section = sections
+
+    uni_table = dict(re.findall(r"^\| `([^`]+)` \|[^|]*\| `([0-9a-f]{64})` \|$", universal_section, re.MULTILINE))
+    assert uni_table == {asset.name: asset.sha256 for asset in release_assets.ASSETS}
+    assert f"releases/download/{release_assets.RELEASE_TAG}/" in universal_section
     assert release_assets.BASE_URL.endswith(f"/releases/download/{release_assets.RELEASE_TAG}/")
-    assert f"`{release_assets.MODEL_RELEASE_ID}`" in text
-    block = re.search(r"for name in ([^;\n]+); do", text)
-    assert block and set(block.group(1).split()) == set(table)
+    assert f"`{release_assets.MODEL_RELEASE_ID}`" in universal_section
+    uni_block = re.search(r"for name in ([^;\n]+); do", universal_section)
+    assert uni_block and set(uni_block.group(1).split()) == set(uni_table)
+
+    legacy_table = dict(re.findall(r"^\| `([^`]+)` \|[^|]*\| `([0-9a-f]{64})` \|$", legacy_section, re.MULTILINE))
+    assert legacy_table == {asset.name: asset.sha256 for asset in release_assets.LEGACY_ASSETS}
+    assert f"releases/download/{release_assets.LEGACY_RELEASE_TAG}/" in legacy_section
+    assert f"`{release_assets.LEGACY_MODEL_RELEASE_ID}`" in legacy_section
+    legacy_block = re.search(r"for name in ([^;\n]+); do", legacy_section)
+    assert legacy_block and set(legacy_block.group(1).split()) == set(legacy_table)
 
 
 def test_the_hand_block_s_release_document_hash_is_the_pinned_one():
-    """The block that checks ``release.json`` by hand, ``echo "<sha>  release.json"``, is in
-    docs/release-files.md; wherever a page of the repository holds one, it must be the hash
-    pinned in code. Every Markdown file git tracks is read (or, outside a git checkout, every
-    one under the root)."""
+    """Every Markdown file that checks ``SHA256SUMS`` (universal v0.20.0) or ``release.json``
+    (legacy v0.1.0) by hand must use the exact hash pinned in ``cardvision/release_assets.py``."""
     import subprocess
 
     from cardvision import release_assets
 
-    pinned = next(a.sha256 for a in release_assets.ASSETS if a.name == "release.json")
-    pattern = re.compile(r'echo "([0-9a-f]{64})  release\.json"')
+    pinned_sums = next(a.sha256 for a in release_assets.ASSETS if a.name == release_assets.SUMS_NAME)
+    pinned_legacy_rel = next(a.sha256 for a in release_assets.LEGACY_ASSETS if a.name == "release.json")
+    sums_pattern = re.compile(r'echo "([0-9a-f]{64})  SHA256SUMS"')
+    rel_pattern = re.compile(r'echo "([0-9a-f]{64})  release\.json"')
     text = (ROOT / "docs" / "release-files.md").read_text(encoding="utf-8")
-    assert pattern.findall(text) == [pinned]
+    assert sums_pattern.findall(text) == [pinned_sums]
+    assert rel_pattern.findall(text) == [pinned_legacy_rel]
     try:
         listed = subprocess.run(["git", "ls-files", "*.md"], cwd=ROOT, capture_output=True, text=True, check=True)
         pages = [ROOT / name for name in listed.stdout.splitlines()]
     except (OSError, subprocess.CalledProcessError):
         pages = [path for path in text_files() if path.suffix == ".md"]
     assert len(pages) > 10
-    found = {str(page.relative_to(ROOT)): pattern.findall(page.read_text(encoding="utf-8")) for page in pages
-             if page.is_file()}
-    assert {page: hashes for page, hashes in found.items() if set(hashes) - {pinned}} == {}
-    assert found.get("docs/release-files.md") == [pinned]
+    sums_found = {str(page.relative_to(ROOT)): sums_pattern.findall(page.read_text(encoding="utf-8")) for page in pages
+                  if page.is_file()}
+    rel_found = {str(page.relative_to(ROOT)): rel_pattern.findall(page.read_text(encoding="utf-8")) for page in pages
+                 if page.is_file()}
+    assert {page: hashes for page, hashes in sums_found.items() if set(hashes) - {pinned_sums}} == {}
+    assert {page: hashes for page, hashes in rel_found.items() if set(hashes) - {pinned_legacy_rel}} == {}
+    assert sums_found.get("docs/release-files.md") == [pinned_sums]
+    assert rel_found.get("docs/release-files.md") == [pinned_legacy_rel]
 
 
 def test_a_fork_can_leave_out_the_maintainer_checks_as_the_readme_says():

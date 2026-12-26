@@ -18,8 +18,8 @@ import { aboutSize, demoView, gameSource, modelOf } from "../demo/view.js";
 const { buildPages, copyToy, gameNames, gamesPolicy, hostedPage, HOSTED_GAMES, ONE_PIECE_PAGE, pickerGames, REPOSITORY_URL, siteFiles, TOY_SITE } = pages;
 const read = (name: string): string => readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), "utf-8");
 
-const ONE_PIECE_RELEASE = "https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json";
-const ONE_PIECE_FOLDER = "https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/";
+const ONE_PIECE_RELEASE = "https://huggingface.co/ryangdev/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/release.json";
+const ONE_PIECE_FOLDER = "https://huggingface.co/ryangdev/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/";
 const PAGE = "https://example.github.io/project/";
 
 /** The content of a meta element as a browser reads it: the build's escapes undone. */
@@ -77,7 +77,7 @@ describe("the games a hosted build can offer", () => {
       notes: [expect.stringContaining("Names only"), "Unofficial fan project, not affiliated with Bandai."],
       credit: { text: "Models: Kenbunshoku One Piece release B2.1 (Apache-2.0)", href: ONE_PIECE_PAGE },
     });
-    expect(ONE_PIECE_PAGE).toBe("https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece");
+    expect(ONE_PIECE_PAGE).toBe("https://huggingface.co/ryangdev/kenbunshoku-onepiece");
   });
 
   it("give the visitor's own game no release address, no images and no examples: its files are chosen on this computer", () => {

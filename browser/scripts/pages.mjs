@@ -167,7 +167,7 @@ export const GAMES_META = "cardvision-games";
 export const TOY_SITE = "games/toy/";
 
 /** The Hugging Face page of the One Piece release, linked from its credit line. */
-export const ONE_PIECE_PAGE = "https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece";
+export const ONE_PIECE_PAGE = "https://huggingface.co/ryangdev/kenbunshoku-onepiece";
 
 /** The commit of that repository the page loads (release f80d5b56cd907f03, B2.1): a later commit
  *  to the repository does not change what the published page loads. */
