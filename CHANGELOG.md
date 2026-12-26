@@ -11,6 +11,11 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **TabletopCV brand system (Holo Violet + Rose), `og-image.png`, self-hosted variable fonts, and `--media` deploy pipeline (`site/`, `.github/banner.svg`, `browser/demo/`, `labeler/`):**
+  - Replaced legacy `.github/banner.svg` with TabletopCV's Apache-2.0 vector banner in the brand palette (`#F7F4FA` Warm Paper, `#0E0D14` dark stage, `#C4B5FD` Lock Violet, `#FF6B9D` Hold Rose, `#5CE1E6` Rotated Cyan) and documented shared tokens in `site/tokens.json` and `site/public/brand.css`.
+  - Bundled self-hosted Latin variable `.woff2` fonts (`Bricolage Grotesque`, `Inter`, `Martian Mono`) at build time into `site/dist/fonts/` with SIL OFL 1.1 notices in `site/dist/notices.txt`, plus build-time `site/dist/favicon.svg` and `1200×630` `site/dist/og-image.png` rendered via `@resvg/resvg-wasm` (zero binary assets committed to git).
+  - Redesigned `/` with the centered Lock-on hero, right-rail paper pop-out card, visible `Built on TabletopCV` strip, plain-English proof ledger, and optional `--media <dir>` deploy-time injection for real match stills, card art thumbnails, and the `0:54` Hero Reel.
+  - Unified `/demo/`, `/inspect/`, and `labeler/theme.css` on the brand palette's dark camera stage tokens (retiring legacy `#7c3aed` purple glow), added `2.2×` dark casing + heavy top edge + white outer selection ring in `browser/demo/inspect.ts`, and ordered real `One Piece` models first on `tabletop.cv/demo/`.
 - **TabletopCV showcase site & hosted Cloudflare Workers demo (`site/`):**
   - Added Cloudflare Workers Static Assets project (`site/wrangler.jsonc`, `site/worker/index.ts`, `site/build.mjs`, `site/README.md`) serving the showcase landing page (`site/public/`), hosted `/demo/` (via `browser/scripts/pages.mjs`), and hosted `/inspect/`.
   - Streams `onnxruntime-web`'s `26.51 MiB` `ort-wasm-simd-threaded.jsep.wasm` sequentially from `<14 MiB` static chunks (`/_chunks/manifest.json`) via `TransformStream` to stay strictly under Cloudflare Workers Static Assets' 25 MiB per-asset limit without an external CDN or extra bucket, enforces `301` redirects from secondary domains (`www.tabletop.cv`, `tabletopcv.com`, `www.tabletopcv.com`) to `https://tabletop.cv`, and sets route-scoped CSP and security headers.

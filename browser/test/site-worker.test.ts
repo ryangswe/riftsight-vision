@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// Tests for the https://tabletop.cv Cloudflare Worker (`site/worker/index.ts`) and build
-// (`site/build.mjs`): canonical 301 apex redirects, private /_chunks/* blocking, byte-identical
-// streaming reassembly of >25 MiB ONNX Runtime WebGPU/WASM binaries, route-scoped CSP & security
-// headers, Cloudflare 25 MiB per-asset cap, and landing page structural/copy guardrails.
+// Tests for the https://tabletop.cv Cloudflare Worker (`site/worker/handler.ts`, `site/worker/index.ts`)
+// and build (`site/build.mjs`): workerd default-only export guard, canonical 301 redirects,
+// private /_chunks/* blocking, byte-identical streaming reassembly of >25 MiB ORT JSEP WASM,
+// route-scoped CSP & security headers, brand palette & OG/font generation, --media injection,
+// and landing page structural/copy guardrails.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -49,6 +50,29 @@ function makeCtx(): { ctx: WorkerExecutionContext; flush: () => Promise<void> } 
   };
 }
 
+function writeSyntheticToy(toy: string): void {
+  mkdirSync(join(toy, "release"), { recursive: true });
+  mkdirSync(join(toy, "art"), { recursive: true });
+  writeFileSync(join(toy, "art", "c1.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  writeFileSync(join(toy, "table.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  writeFileSync(join(toy, "table.webm"), Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+  writeFileSync(join(toy, "release", "catalog.json"), JSON.stringify({ game: "toy", cards: [{ id: "T1", name: "One", art: "c1.png" }] }));
+  writeFileSync(join(toy, "release", "detector.onnx"), "det");
+  writeFileSync(join(toy, "release", "recognizer.onnx"), "rec");
+  writeFileSync(join(toy, "release", "bank.json"), "{}");
+  writeFileSync(join(toy, "release", "groups.json"), "{}");
+  writeFileSync(
+    join(toy, "release", "release.json"),
+    JSON.stringify({
+      detector: { path: "detector.onnx" },
+      recognizer: { path: "recognizer.onnx" },
+      bank: { path: "bank.json" },
+      identity: { groups: { path: "groups.json" } },
+      catalog: { path: "catalog.json" },
+    }),
+  );
+}
+
 describe("tabletop.cv Cloudflare Worker", () => {
   it("exports only the default ExportedHandler from site/worker/index.ts (workerd requirement)", () => {
     expect(Object.keys(workerEntrypoint)).toEqual(["default"]);
@@ -65,7 +89,6 @@ describe("tabletop.cv Cloudflare Worker", () => {
       expect(res.status).toBe(301);
       expect(res.headers.get("Location")).toBe(`https://${CANONICAL_HOST}/demo/?game=toy`);
     }
-    // Canonical apex and localhost preview must NOT redirect.
     for (const host of ["tabletop.cv", "localhost", "127.0.0.1"]) {
       expect(redirectTarget(new URL(`http://${host}/demo/`))).toBeNull();
     }
@@ -126,11 +149,12 @@ describe("tabletop.cv Cloudflare Worker", () => {
     }
   });
 
-  it("applies strict route-scoped CSP and security headers on /, /demo/, and /inspect/", async () => {
+  it("applies strict route-scoped CSP (including font-src 'self') and security headers on /, /demo/, and /inspect/", async () => {
     const assets = makeMemoryAssets({
       "/index.html": { body: "<!doctype html><html></html>", contentType: "text/html; charset=utf-8" },
       "/demo/index.html": { body: "<!doctype html><html></html>", contentType: "text/html; charset=utf-8" },
       "/inspect/index.html": { body: "<!doctype html><html></html>", contentType: "text/html; charset=utf-8" },
+      "/fonts/inter-latin-wght-normal.woff2": { body: "woff", contentType: "font/woff2" },
     });
     const { ctx } = makeCtx();
 
@@ -140,6 +164,7 @@ describe("tabletop.cv Cloudflare Worker", () => {
     expect(rootCsp).not.toContain("'wasm-unsafe-eval'");
     expect(rootCsp).not.toContain("'unsafe-inline'");
     expect(rootCsp).not.toContain("'unsafe-eval'");
+    expect(rootCsp).toContain("font-src 'self'");
     expect(rootCsp).toContain("frame-ancestors 'none'");
     expect(rootRes.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(rootRes.headers.get("Referrer-Policy")).toBe("no-referrer");
@@ -148,41 +173,48 @@ describe("tabletop.cv Cloudflare Worker", () => {
     const demoCsp = (await handleRequest(new Request("https://tabletop.cv/demo/"), { ASSETS: assets }, ctx)).headers.get("Content-Security-Policy") ?? "";
     expect(demoCsp).toContain("script-src 'self' 'wasm-unsafe-eval'");
     expect(demoCsp).toContain("worker-src 'self' blob:");
+    expect(demoCsp).toContain("font-src 'self'");
     expect(demoCsp).toContain("https://huggingface.co/ryangdev/kenbunshoku-onepiece/");
 
     const inspectCsp = (await handleRequest(new Request("https://tabletop.cv/inspect/"), { ASSETS: assets }, ctx)).headers.get("Content-Security-Policy") ?? "";
     expect(inspectCsp).toContain("script-src 'self' 'wasm-unsafe-eval'");
     expect(inspectCsp).toContain("worker-src 'self' blob:");
+    expect(inspectCsp).toContain("font-src 'self'");
     expect(inspectCsp).toContain("https://huggingface.co/");
+
+    const fontRes = await handleRequest(new Request("https://tabletop.cv/fonts/inter-latin-wght-normal.woff2"), { ASSETS: assets }, ctx);
+    expect(fontRes.headers.get("Cache-Control")).toContain("immutable");
   });
 });
 
-describe("tabletop.cv landing page & build guardrails", () => {
+describe("tabletop.cv brand system, landing page & build guardrails", () => {
   const work = mkdtempSync(join(tmpdir(), "tabletopcv-site-test-"));
   afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-  it("enforces taste.md copy restraint, accessible tabs/copy-buttons, and zero inline styles/scripts", () => {
+  it("enforces brand palette tokens, concise jargon-free copy, OG metadata, accessible tabs/copy-buttons, and zero inline styles/scripts", () => {
     const html = readFileSync(join(publicDir, "index.html"), "utf-8");
-    const h1 = html.match(/<h1[^>]*>([^<]+)<\/h1>/)?.[1]?.trim() ?? "";
-    expect(h1).toBe("Open card vision for any TCG.");
-    expect(h1.split(/\s+/).length).toBeLessThanOrEqual(8);
+    expect(html).toContain(
+      '<h1 id="hero-title">Open card vision for <span class="lockon">any TCG.<b aria-hidden="true"><i></i><i></i><i></i><i></i></b></span></h1>',
+    );
 
     // Zero inline style/script attributes (keeps strict CSP clean) and no spaced percent signs.
     expect(html).not.toMatch(/\sstyle="/i);
     expect(html).not.toMatch(/\sonclick="/i);
     expect(html).not.toMatch(/\d\s+%/);
 
-    // Zero banned AI-slop hype words or hero ML jargon.
+    // Zero banned AI-slop hype words, ML jargon, or retired lime green.
     const lower = html.toLowerCase();
-    for (const banned of ["supercharge", "revolutionize", "seamless", "game-changer", "cvspat", "sutherland"]) {
+    for (const banned of ["supercharge", "revolutionize", "seamless", "game-changer", "cvspat", "sutherland", "#c4f042", "#7c3aed"]) {
       expect(lower, `banned term ${banned}`).not.toContain(banned);
     }
 
-    // Modern Web Guidance accessible tabs & copy buttons + required navigation/footer links.
+    // Modern Web Guidance accessible tabs & copy buttons + OG/Twitter metadata + required links.
     expect(html).toContain('role="tablist"');
     expect(html).toContain('focusgroup="tablist nomemory"');
     expect(html).toContain('hidden="until-found"');
     expect(html).toContain('command="--copy"');
+    expect(html).toContain('property="og:image" content="https://tabletop.cv/og-image.png"');
+    expect(html).toContain('name="twitter:card" content="summary_large_image"');
     expect(html).toContain('href="/demo/"');
     expect(html).toContain('href="/inspect/"');
     expect(html).toContain('href="/notices.txt"');
@@ -211,31 +243,11 @@ describe("tabletop.cv landing page & build guardrails", () => {
     expect(cfg.assets).toEqual({ directory: "./dist", binding: "ASSETS", run_worker_first: true });
   });
 
-  it("builds site/dist under 25 MiB/file and reassembles the real ORT JSEP WASM byte-for-byte", async () => {
-    // Minimal synthetic toy folder satisfying pages.mjs copyToy() (no images committed to git).
+  it("builds site/dist with fonts, 1200x630 og-image.png, One Piece first on /demo/, and byte-identical chunked JSEP WASM", async () => {
     const toy = join(work, "toy");
-    mkdirSync(join(toy, "release"), { recursive: true });
-    mkdirSync(join(toy, "art"), { recursive: true });
-    writeFileSync(join(toy, "art", "c1.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-    writeFileSync(join(toy, "table.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-    writeFileSync(join(toy, "table.webm"), Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
-    writeFileSync(join(toy, "release", "catalog.json"), JSON.stringify({ game: "toy", cards: [{ id: "T1", name: "One", art: "c1.png" }] }));
-    writeFileSync(join(toy, "release", "detector.onnx"), "det");
-    writeFileSync(join(toy, "release", "recognizer.onnx"), "rec");
-    writeFileSync(join(toy, "release", "bank.json"), "{}");
-    writeFileSync(join(toy, "release", "groups.json"), "{}");
-    writeFileSync(
-      join(toy, "release", "release.json"),
-      JSON.stringify({
-        detector: { path: "detector.onnx" },
-        recognizer: { path: "recognizer.onnx" },
-        bank: { path: "bank.json" },
-        identity: { groups: { path: "groups.json" } },
-        catalog: { path: "catalog.json" },
-      }),
-    );
-
+    writeSyntheticToy(toy);
     const out = join(work, "dist");
+
     // @ts-expect-error: plain .mjs build script without declarations
     const { buildSite, CLOUDFLARE_MAX_ASSET_BYTES } = await import("../../site/build.mjs");
     const built = (await buildSite({ toy, out })) as {
@@ -245,10 +257,39 @@ describe("tabletop.cv landing page & build guardrails", () => {
 
     expect(built.files.every((f) => f.bytes < CLOUDFLARE_MAX_ASSET_BYTES)).toBe(true);
     expect(existsSync(join(out, "index.html"))).toBe(true);
+    expect(existsSync(join(out, "brand.css"))).toBe(true);
     expect(existsSync(join(out, "demo", "index.html"))).toBe(true);
     expect(existsSync(join(out, "inspect", "index.html"))).toBe(true);
     expect(existsSync(join(out, "notices.txt"))).toBe(true);
     expect(existsSync(join(out, "favicon.svg"))).toBe(true);
+    expect(existsSync(join(out, "og-image.png"))).toBe(true);
+    expect(existsSync(join(out, "fonts", "bricolage-grotesque-latin-opsz-normal.woff2"))).toBe(true);
+    expect(existsSync(join(out, "fonts", "inter-latin-wght-normal.woff2"))).toBe(true);
+    expect(existsSync(join(out, "fonts", "martian-mono-latin-wght-normal.woff2"))).toBe(true);
+
+    // Verify generated og-image.png is a valid 1200x630 PNG (IHDR header check).
+    const ogBytes = readFileSync(join(out, "og-image.png"));
+    expect(ogBytes.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    expect(ogBytes.readUInt32BE(16)).toBe(1200);
+    expect(ogBytes.readUInt32BE(20)).toBe(630);
+
+    // Verify SIL OFL font licenses are appended into notices.txt.
+    const noticesText = readFileSync(join(out, "notices.txt"), "utf-8");
+    expect(noticesText).toContain("Bricolage Grotesque");
+    expect(noticesText).toContain("Inter");
+    expect(noticesText).toContain("Martian Mono");
+    expect(noticesText).toContain("SIL OPEN FONT LICENSE");
+
+    // Verify /demo/ puts real One Piece models FIRST (not Toy practice) and shares the brand header.
+    const demoHtml = readFileSync(join(out, "demo", "index.html"), "utf-8");
+    const gamesMatch = demoHtml.match(/<meta name="cardvision-games" content="([^"]+)">/);
+    expect(gamesMatch).toBeTruthy();
+    const gamesList = JSON.parse(
+      gamesMatch![1]!.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&"),
+    ) as Array<{ id: string }>;
+    expect(gamesList.map((g) => g.id)).toEqual(["one-piece", "local", "toy"]);
+    expect(demoHtml).toContain("tcv-header--dark");
+    expect(demoHtml).toContain("font-src 'self'");
 
     // Verify chunked JSEP WASM reassembles byte-for-byte identically to onnxruntime-web's real file.
     const ortDist = dirname(createRequire(join(browserRoot, "package.json")).resolve("onnxruntime-web"));
@@ -262,5 +303,74 @@ describe("tabletop.cv landing page & build guardrails", () => {
     const reassembled = Buffer.concat(entry!.parts.map((p) => readFileSync(join(out, p.slice(1)))));
     expect(reassembled.length).toBe(realJsep.length);
     expect(createHash("sha256").update(reassembled).digest("hex")).toBe(realSha);
+  }, 30_000);
+
+  it("injects deploy-time real match stills, card thumbs, and reel via --media without committing binaries", async () => {
+    const toy = join(work, "toy-media");
+    const mediaDir = join(work, "media-in");
+    const out = join(work, "dist-media");
+    writeSyntheticToy(toy);
+
+    mkdirSync(join(mediaDir, "games", "riftbound", "thumbs"), { recursive: true });
+    writeFileSync(join(mediaDir, "reel-web.mp4"), Buffer.from("mp4-demo"));
+    writeFileSync(join(mediaDir, "reel-poster.webp"), Buffer.from("webp-poster"));
+    writeFileSync(join(mediaDir, "games", "riftbound", "still.webp"), Buffer.from("webp-still"));
+    writeFileSync(join(mediaDir, "games", "riftbound", "thumbs", "OGN-251.webp"), Buffer.from("webp-thumb"));
+    writeFileSync(
+      join(mediaDir, "manifest.json"),
+      JSON.stringify({
+        reel: "reel-web.mp4",
+        reelPoster: "reel-poster.webp",
+        defaultGame: "riftbound",
+        games: [
+          {
+            id: "riftbound",
+            label: "Riftbound",
+            still: "games/riftbound/still.webp",
+            width: 1920,
+            height: 1080,
+            defaultCard: 0,
+            hands: [{ quad: [[0.4, 0.5], [0.5, 0.5], [0.55, 0.9], [0.42, 0.9]] }],
+            cards: [
+              {
+                index: 1,
+                name: "Jinx, Loose Cannon",
+                cardId: "OGN-251",
+                state: "locked",
+                angleDeg: 0,
+                stateLabel: "Locked",
+                thumb: "games/riftbound/thumbs/OGN-251.webp",
+                quad: [[0.1, 0.2], [0.25, 0.2], [0.25, 0.55], [0.1, 0.55]],
+                showTag: true,
+              },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // @ts-expect-error: plain .mjs build script without declarations
+    const { buildSite } = await import("../../site/build.mjs");
+    await buildSite({ toy, media: mediaDir, out });
+
+    expect(existsSync(join(out, "media", "manifest.json"))).toBe(true);
+    expect(existsSync(join(out, "media", "reel-web.mp4"))).toBe(true);
+    expect(existsSync(join(out, "media", "games", "riftbound", "still.webp"))).toBe(true);
+    expect(existsSync(join(out, "media", "games", "riftbound", "thumbs", "OGN-251.webp"))).toBe(true);
+
+    const html = readFileSync(join(out, "index.html"), "utf-8");
+    expect(html).toContain('<meta name="tabletopcv-media" content="/media/manifest.json">');
+    expect(html).toContain('<div class="frame" id="stage-frame" data-has-media="true">');
+    expect(html).toContain('src="/media/games/riftbound/still.webp"');
+    expect(html).toContain('fetchpriority="high"');
+    expect(html).toContain('src="/media/games/riftbound/thumbs/OGN-251.webp"');
+
+    const manifestOut = JSON.parse(readFileSync(join(out, "media", "manifest.json"), "utf-8")) as {
+      reel: string;
+      games: Array<{ still: string; cards: Array<{ thumb: string }> }>;
+    };
+    expect(manifestOut.reel).toBe("/media/reel-web.mp4");
+    expect(manifestOut.games[0]!.still).toBe("/media/games/riftbound/still.webp");
+    expect(manifestOut.games[0]!.cards[0]!.thumb).toBe("/media/games/riftbound/thumbs/OGN-251.webp");
   }, 30_000);
 });

@@ -45,6 +45,10 @@
     "onnxruntime-web": "1.29.0"
   },
   "devDependencies": {
+    "@fontsource-variable/bricolage-grotesque": "6.0.0",
+    "@fontsource-variable/inter": "6.0.0",
+    "@fontsource-variable/martian-mono": "6.0.0",
+    "@resvg/resvg-wasm": "2.6.2",
     "@types/node": "24.19.4",
     "@webgpu/types": "0.1.74",
     "esbuild": "0.28.2",

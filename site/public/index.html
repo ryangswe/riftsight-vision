@@ -4,192 +4,221 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light">
   <title>TabletopCV — Open card vision for any TCG</title>
-  <meta name="description" content="Detect, track, and name trading cards in live gameplay video and streams. Apache-2.0 local inference in browsers and Python — zero cloud fees, zero training.">
-  <link rel="canonical" href="https://tabletop.cv/">
-  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <meta name="description" content="Detect, track, and name cards in live gameplay video and streams. Runs locally in browsers and Python — zero cloud fees, zero training.">
   <meta property="og:type" content="website">
-  <meta property="og:site_name" content="TabletopCV">
+  <meta property="og:url" content="https://tabletop.cv/">
   <meta property="og:title" content="TabletopCV — Open card vision for any TCG">
   <meta property="og:description" content="Detect, track, and name cards in live gameplay video and streams. Runs locally in browsers and Python — zero cloud fees, zero training.">
-  <meta property="og:url" content="https://tabletop.cv/">
+  <meta property="og:image" content="https://tabletop.cv/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="TabletopCV — Open card vision for any TCG">
+  <meta name="twitter:description" content="Detect, track, and name cards in live gameplay video and streams. Runs locally in browsers and Python — zero cloud fees, zero training.">
+  <meta name="twitter:image" content="https://tabletop.cv/og-image.png">
+  <!-- TABLETOPCV_MEDIA_META -->
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/brand.css">
   <link rel="stylesheet" href="/site.css">
 </head>
 <body>
-  <a class="skip-link visually-hidden" href="#hero-title">Skip to content</a>
+  <a class="skip-link visually-hidden" href="#main">Skip to content</a>
 
-  <header class="site-header">
-    <div class="wrap nav">
-      <a class="brand" href="/" aria-label="TabletopCV home">
-        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/>
-          <rect x="8.5" y="7" width="7" height="10" rx="1"/>
+  <header class="tcv-header">
+    <div class="tcv-header-inner">
+      <a class="tcv-brand" href="/" aria-label="TabletopCV home">
+        <svg viewBox="0 0 64 64" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#14121B"/>
+          <path d="M22 12 48 17 43 53 14 46Z" fill="#C4B5FD" stroke="#C4B5FD" stroke-width="5" stroke-linejoin="round"/>
+          <g fill="#F7F4FA" stroke="#14121B" stroke-width="2.5">
+            <circle cx="22" cy="12" r="5"/>
+            <circle cx="48" cy="17" r="5"/>
+            <circle cx="43" cy="53" r="5"/>
+            <circle cx="14" cy="46" r="5"/>
+          </g>
         </svg>
-        <span class="brand-name">TabletopCV</span>
+        <span>tabletop<i class="tcv-node" aria-hidden="true"></i>cv</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
+      <nav class="tcv-nav" aria-label="Primary">
         <a href="/demo/">Demo</a>
-        <a href="/inspect/">Inspector</a>
-        <a href="https://github.com/ryangswe/tabletopcv#documentation" rel="noopener noreferrer">Docs</a>
+        <a class="tcv-wide" href="/inspect/">Inspector</a>
+        <a class="tcv-wide" href="https://github.com/ryangswe/tabletopcv#documentation" rel="noopener noreferrer">Docs</a>
         <a href="https://github.com/ryangswe/tabletopcv" rel="noopener noreferrer">GitHub</a>
       </nav>
     </div>
   </header>
 
   <main id="main">
-    <section class="hero">
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <h1 id="hero-title" tabindex="-1">Open card vision for any TCG.</h1>
-          <p class="hero-lead">
-            Detect, track, and name cards in live gameplay video and streams. Runs locally in
-            browsers and Python — zero cloud fees, zero training.
-          </p>
-          <div class="hero-actions">
-            <a class="btn btn-primary" href="/demo/">Try live demo</a>
-            <a class="btn btn-secondary" href="#start">Get started</a>
-          </div>
-          <p class="hero-meta">Apache-2.0 · Free forever · Runs 100% on-device</p>
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap">
+        <h1 id="hero-title">Open card vision for <span class="lockon">any TCG.<b aria-hidden="true"><i></i><i></i><i></i><i></i></b></span></h1>
+        <p class="lead">
+          Detect, track, and name cards in live gameplay video and streams. Runs locally in
+          browsers and Python — zero cloud fees, zero training.
+        </p>
+        <div class="actions">
+          <a class="btn primary" href="/demo/">Try live demo</a>
+          <a class="btn" href="#start">Get started</a>
+          <span class="meta">Apache-2.0 · Free forever · Runs 100% on-device</span>
         </div>
 
-        <figure class="stage-frame" id="hero-stage">
-          <!-- Drop-in video reel slot: add <source src="..." type="video/mp4"> inside #hero-video to activate automatically. -->
-          <div class="reel-layer" id="hero-reel-layer" hidden>
-            <video id="hero-video" muted loop playsinline preload="metadata"></video>
-            <div class="reel-controls">
-              <button type="button" class="stage-btn" id="reel-play" aria-label="Pause hero video">Pause</button>
-              <button type="button" class="stage-btn" id="reel-mute" aria-label="Unmute hero video">Unmute</button>
-            </div>
-          </div>
-
-          <!-- Interactive 16:9 tabletop vision stage showing tilted 4-corner quads, hand overlap, and live card readout. -->
-          <div class="preview-canvas" id="preview-canvas">
-            <div class="preview-board">
-              <svg class="table-scene" viewBox="0 0 640 360" role="img" aria-label="Annotated tabletop frame showing three detected trading cards with four-corner outlines and a hand overlapping the middle card">
-              <defs>
-                <pattern id="mat-grid" width="32" height="32" patternUnits="userSpaceOnUse">
-                  <path d="M 32 0 L 0 0 0 32" fill="none" stroke="rgba(255,255,255,0.03)" stroke-width="1"/>
-                </pattern>
-              </defs>
-              <rect width="640" height="360" fill="#0d0f14"/>
-              <rect width="640" height="360" fill="url(#mat-grid)"/>
-              <line x1="28" y1="184" x2="612" y2="184" stroke="rgba(255,255,255,0.06)" stroke-width="1" stroke-dasharray="4 6"/>
-
-              <!-- Card 1: tilted upright (Pokémon zero-shot) -->
-              <g class="scene-card" data-card="c1">
-                <polygon class="card-body" points="74,82 178,66 202,216 98,232"/>
-                <polygon class="card-art" points="86,96 168,83 181,158 99,171"/>
-                <line class="card-text-line" x1="104" y1="186" x2="174" y2="175"/>
-                <line class="card-text-line muted" x1="107" y1="200" x2="162" y2="191"/>
-                <polygon class="quad-outline" points="74,82 178,66 202,216 98,232"/>
-                <circle class="quad-dot" cx="74" cy="82" r="3"/>
-                <circle class="quad-dot" cx="178" cy="66" r="3"/>
-                <circle class="quad-dot" cx="202" cy="216" r="3"/>
-                <circle class="quad-dot" cx="98" cy="232" r="3"/>
-                <g class="quad-tag" transform="translate(74, 46)">
-                  <rect width="98" height="20" rx="4"/>
-                  <text x="7" y="13.5">#1 · LOCKED</text>
-                </g>
-              </g>
-
-              <!-- Card 2: center card partially occluded by a hand (held by persistent board memory) -->
-              <g class="scene-card" data-card="c2">
-                <polygon class="card-body" points="258,96 364,90 374,242 268,248"/>
-                <polygon class="card-art" points="269,108 353,103 359,178 275,183"/>
-                <line class="card-text-line" x1="277" y1="198" x2="348" y2="194"/>
-                <line class="card-text-line muted" x1="278" y1="212" x2="336" y2="209"/>
-                <polygon class="quad-outline held" points="258,96 364,90 374,242 268,248"/>
-                <circle class="quad-dot held" cx="258" cy="96" r="3"/>
-                <circle class="quad-dot held" cx="364" cy="90" r="3"/>
-                <circle class="quad-dot held" cx="374" cy="242" r="3"/>
-                <circle class="quad-dot held" cx="268" cy="248" r="3"/>
-                <g class="quad-tag held" transform="translate(258, 70)">
-                  <rect width="126" height="20" rx="4"/>
-                  <text x="7" y="13.5">#2 · HELD (HAND)</text>
-                </g>
-              </g>
-
-              <!-- Hand occlusion polygon overlapping card 2 -->
-              <g class="scene-hand" aria-hidden="true">
-                <polygon class="hand-outline" points="318,162 414,154 446,288 332,302"/>
-                <g class="hand-tag" transform="translate(332, 268)">
-                  <rect width="58" height="19" rx="4"/>
-                  <text x="7" y="13">HAND</text>
-                </g>
-              </g>
-
-              <!-- Card 3: rotated 90 degrees (tapped / defense position) -->
-              <g class="scene-card" data-card="c3">
-                <polygon class="card-body" points="436,72 586,90 572,196 422,178"/>
-                <polygon class="card-art" points="448,84 516,92 507,174 439,166"/>
-                <line class="card-text-line" x1="528" y1="106" x2="564" y2="110"/>
-                <line class="card-text-line muted" x1="526" y1="122" x2="558" y2="126"/>
-                <polygon class="quad-outline" points="436,72 586,90 572,196 422,178"/>
-                <circle class="quad-dot" cx="436" cy="72" r="3"/>
-                <circle class="quad-dot" cx="586" cy="90" r="3"/>
-                <circle class="quad-dot" cx="572" cy="196" r="3"/>
-                <circle class="quad-dot" cx="422" cy="178" r="3"/>
-                <g class="quad-tag" transform="translate(436, 46)">
-                  <rect width="108" height="20" rx="4"/>
-                  <text x="7" y="13.5">#3 · ROTATED</text>
-                </g>
-              </g>
-            </svg>
-
-            <!-- Accessible interactive hit zones matching the 3 cards on the stage -->
-            <div class="stage-hits" role="group" aria-label="Select a detected card on the preview board">
-              <button type="button" class="hit-card hit-c1" data-card="c1" aria-pressed="true" aria-label="Inspect card 1: Pikachu ex"></button>
-              <button type="button" class="hit-card hit-c2" data-card="c2" aria-pressed="false" aria-label="Inspect card 2: Roronoa Zoro, partially covered by hand"></button>
-              <button type="button" class="hit-card hit-c3" data-card="c3" aria-pressed="false" aria-label="Inspect card 3: Dark Magician, rotated 90 degrees"></button>
-            </div>
-            </div>
-
-            <!-- Live readout popover anchored cleanly inside the stage (docked below board on mobile) -->
-            <div class="stage-readout" id="stage-readout" aria-live="polite">
-              <div class="readout-head">
-                <span class="readout-name" id="readout-name">Pikachu ex</span>
-                <span class="readout-id mono" id="readout-id">SVI-063</span>
+        <figure class="stage" id="hero-stage">
+          <div class="stage-shell">
+            <div class="stage-main">
+              <div class="switch" id="game-switch" role="tablist" aria-label="Choose a game preview">
+                <button type="button" role="tab" id="gtab-riftbound" aria-selected="false" data-game="riftbound">Riftbound</button>
+                <button type="button" role="tab" id="gtab-onepiece" aria-selected="false" data-game="onepiece">One Piece</button>
+                <button type="button" role="tab" id="gtab-yugioh" aria-selected="false" data-game="yugioh">Yu-Gi-Oh!</button>
+                <button type="button" role="tab" id="gtab-pokemon" aria-selected="true" data-game="pokemon">Pokémon</button>
               </div>
-              <div class="readout-meta">
-                <span id="readout-game">Pokémon</span>
-                <span class="sep" aria-hidden="true">·</span>
-                <span id="readout-state">Zero-shot lock</span>
-              </div>
-            </div>
-          </div>
 
-          <figcaption class="stage-bar">
-            <span class="stage-caption">Interactive preview · hover or select a card</span>
-            <a class="stage-link" href="/demo/">Open full demo</a>
-          </figcaption>
+              <div class="frame" id="stage-frame">
+                <!-- Reel video layer: shown only when deploy-time reel media is present and user activates it. -->
+                <div class="reel-layer" id="reel-layer" hidden>
+                  <video id="hero-video" controls playsinline preload="metadata"></video>
+                  <button type="button" class="reel-close" id="reel-close">Back to interactive frame</button>
+                </div>
+
+                <!-- Real match still layer (populated statically at deploy when --media is provided). -->
+                <!-- TABLETOPCV_HERO_STILL -->
+
+                <!-- Live overlay SVG: holds the clean vector fallback stage in open-source builds,
+                     or exact detector 4-corner quads rendered from /media/manifest.json at deploy. -->
+                <svg id="stage-overlay" class="stage-svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Annotated tabletop frame with eight detected cards: six locked, one held under a hand, one rotated 90 degrees">
+                  <defs>
+                    <pattern id="hand-hatch" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+                      <rect width="16" height="16" fill="#08070C" fill-opacity="0.52"/>
+                      <rect width="5" height="16" fill="#FF6B9D" fill-opacity="0.56"/>
+                    </pattern>
+                    <g id="ph-card">
+                      <rect x="-75" y="-105" width="150" height="210" rx="9" fill="var(--c)"/>
+                      <rect x="-63" y="-78" width="126" height="94" rx="4" fill="#FFFFFF" fill-opacity="0.28"/>
+                      <rect x="-63" y="-95" width="78" height="9" rx="4.5" fill="#FFFFFF" fill-opacity="0.48"/>
+                      <rect x="-63" y="32" width="126" height="7" rx="3.5" fill="#08070C" fill-opacity="0.28"/>
+                      <rect x="-63" y="50" width="90" height="7" rx="3.5" fill="#08070C" fill-opacity="0.2"/>
+                    </g>
+                    <g id="ph-quad">
+                      <rect class="casing" x="-80" y="-110" width="160" height="220" rx="5"/>
+                      <rect class="sig" x="-80" y="-110" width="160" height="220" rx="5"/>
+                      <path class="top" d="M-58-110H58"/>
+                      <circle class="dot" cx="-80" cy="-110" r="9"/>
+                      <circle class="dot" cx="80" cy="-110" r="9"/>
+                      <circle class="dot" cx="80" cy="110" r="9"/>
+                      <circle class="dot" cx="-80" cy="110" r="9"/>
+                    </g>
+                  </defs>
+                  <g id="stage-fallback">
+                    <rect class="mat" x="150" y="70" width="1300" height="760" rx="36"/>
+                    <path class="mat" d="M150 410H1450"/>
+                    <g class="lock" transform="translate(470 228) rotate(181) scale(.78)"><g class="ph-c-gold"><use href="#ph-card"/></g><use href="#ph-quad"/></g>
+                    <g class="lock" transform="translate(670 232) rotate(177) scale(.78)"><g class="ph-c-teal"><use href="#ph-card"/></g><use href="#ph-quad"/></g>
+                    <g class="lock" transform="translate(870 226) rotate(183) scale(.78)"><g class="ph-c-rose"><use href="#ph-card"/></g><use href="#ph-quad"/></g>
+                    <g class="lock" transform="translate(1070 230) rotate(180) scale(.78)"><g class="ph-c-sage"><use href="#ph-card"/></g><use href="#ph-quad"/></g>
+                    <g class="lock" transform="translate(300 612) rotate(-5)"><g class="ph-c-slate"><use href="#ph-card"/></g><use href="#ph-quad"/></g>
+                    <g class="hold ph-selectable" data-ph-card="held" transform="translate(565 618) rotate(3)">
+                      <g class="ph-c-rust"><use href="#ph-card"/></g>
+                      <use href="#ph-quad"/>
+                      <rect class="ring" x="-92" y="-122" width="184" height="244" rx="12" hidden/>
+                    </g>
+                    <path class="hand" d="M572 668 700 630 790 900 610 900Z"/>
+                    <g class="lock ph-selectable is-selected" data-ph-card="locked" transform="translate(815 600) rotate(-7)">
+                      <g class="ph-c-amber"><use href="#ph-card"/></g>
+                      <use href="#ph-quad"/>
+                      <rect class="ring" x="-92" y="-122" width="184" height="244" rx="12"/>
+                    </g>
+                    <g class="rot ph-selectable" data-ph-card="rotated" transform="translate(1085 628) rotate(94)">
+                      <g class="ph-c-cyan"><use href="#ph-card"/></g>
+                      <use href="#ph-quad"/>
+                      <rect class="ring" x="-92" y="-122" width="184" height="244" rx="12" hidden/>
+                    </g>
+                    <g class="tag hold" transform="translate(466 446)"><g><rect width="248" height="40" rx="8"/><text x="14" y="27">#6 HELD · HAND</text></g></g>
+                    <g class="tag lock" transform="translate(722 426)"><g><rect width="174" height="40" rx="8"/><text x="14" y="27">#7 LOCKED</text></g></g>
+                    <g class="tag rot" transform="translate(952 498)"><g><rect width="276" height="40" rx="8"/><text x="14" y="27">#8 ROTATED · ↻ 90°</text></g></g>
+                  </g>
+                  <g id="stage-dynamic"></g>
+                </svg>
+
+                <!-- Accessible hit targets over interactive cards -->
+                <div class="stage-hits" id="stage-hits" role="group" aria-label="Select a detected card on the board">
+                  <button type="button" class="hit-card ph-hit-held" data-ph-card="held" aria-pressed="false" aria-label="Inspect card 6: held under a hand"></button>
+                  <button type="button" class="hit-card ph-hit-locked" data-ph-card="locked" aria-pressed="true" aria-label="Inspect card 7: locked"></button>
+                  <button type="button" class="hit-card ph-hit-rotated" data-ph-card="rotated" aria-pressed="false" aria-label="Inspect card 8: rotated 90 degrees"></button>
+                </div>
+
+                <span class="slot" id="stage-slot">Interactive board preview · select a card or switch game</span>
+                <button type="button" class="reel" id="reel-toggle" hidden>
+                  <svg width="11" height="12" viewBox="0 0 11 12" aria-hidden="true"><path d="M0 0v12l11-6z" fill="currentColor"/></svg>
+                  <span>Play 0:54 reel</span>
+                </button>
+              </div>
+
+              <p class="legend" aria-label="Overlay legend">
+                <span><i class="lock" aria-hidden="true"></i>Locked</span>
+                <span><i class="hold" aria-hidden="true"></i>Held under hand</span>
+                <span><i class="rot" aria-hidden="true"></i>Rotated ↻ 90°</span>
+              </p>
+            </div>
+
+            <!-- Recognized card pop-out docked cleanly at the right rail (static below stage on mobile). -->
+            <aside class="popout" id="stage-popout" aria-live="polite" data-state="locked">
+              <div class="thumb" id="popout-thumb">
+                <!-- TABLETOPCV_HERO_THUMB -->
+                <span class="thumb-placeholder" id="popout-thumb-fallback">Recognized card art</span>
+              </div>
+              <div class="readout">
+                <strong id="r-name">Pikachu ex</strong>
+                <code id="r-id">PAL-063</code>
+                <span id="r-meta">Pokémon · Zero-shot lock</span>
+              </div>
+            </aside>
+          </div>
         </figure>
+
+        <div class="built-bar" aria-label="Projects built on TabletopCV">
+          <span class="built-label">Built on TabletopCV</span>
+          <ul class="built-strip">
+            <li>
+              <a href="https://riftsight.gg" rel="noopener noreferrer">RiftSight</a>
+              <span>Riftbound hover extension &amp; broadcast overlay</span>
+            </li>
+            <li>
+              <a href="https://github.com/ryangswe/kenbunshoku" rel="noopener noreferrer">Kenbunshoku</a>
+              <span>One Piece Card Game hover extension</span>
+            </li>
+            <li>
+              <a href="https://github.com/ryangswe/duelsight" rel="noopener noreferrer">DuelSight</a>
+              <span>Yu-Gi-Oh! tabletop companion</span>
+            </li>
+          </ul>
+        </div>
       </div>
     </section>
 
     <section class="proof" aria-labelledby="proof-title">
       <div class="wrap">
-        <h2 class="section-title" id="proof-title">Measured on real tabletop footage.</h2>
-        <dl class="proof-ledger">
-          <div class="proof-item">
-            <dt class="proof-value">21,413</dt>
-            <dd class="proof-copy">
-              <strong>Pokémon cards recognized zero-shot.</strong>
-              Trained with 0% Pokémon data; matched or beat an in-domain Pokémon oracle across real tabletop video with 0 cross-game false positives.
+        <h2 id="proof-title">Measured on real tabletop footage.</h2>
+        <dl class="ledger">
+          <div>
+            <dt>21,413</dt>
+            <dd>
+              <strong>Pokémon cards named without training on a single one.</strong>
+              Matched or beat a Pokémon-only model across real tabletop video, with 0 cross-game mistakes.
             </dd>
           </div>
-          <div class="proof-item">
-            <dt class="proof-value">0.00</dt>
-            <dd class="proof-copy">
-              <strong>Label flips per minute under occlusion.</strong>
-              Held 90 / 90 locks across an 82% card-burial stress test using persistent board memory through hand passes and stacks.
+          <div>
+            <dt>90 / 90</dt>
+            <dd>
+              <strong>Cards kept their names while a hand or stack covered 82% of the card.</strong>
+              0.00 label flips per minute through hand passes and overlapping stacks using persistent board memory.
             </dd>
           </div>
-          <div class="proof-item">
-            <dt class="proof-value">$0 / frame</dt>
-            <dd class="proof-copy">
-              <strong>Local WebGPU and WebAssembly inference.</strong>
-              ~31 MB universal models run directly on-device with zero cloud APIs, zero API keys, and zero video uploads.
+          <div>
+            <dt>$0 / frame</dt>
+            <dd>
+              <strong>Runs on your own computer. No cloud service, no API key, no video upload.</strong>
+              ~31 MB universal model weights (v0.20.0) run locally in browsers (WebGPU &amp; WebAssembly) and Python.
             </dd>
           </div>
         </dl>
@@ -198,13 +227,13 @@
 
     <section class="start" id="start" aria-labelledby="start-title">
       <div class="wrap">
-        <h2 class="section-title" id="start-title">Pick your path.</h2>
+        <h2 id="start-title">Pick your path.</h2>
 
         <div class="tabs">
           <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Choose how to use TabletopCV">
             <button type="button" role="tab" id="tab-creators" aria-selected="true" focusgroupstart>Creators &amp; Streamers</button>
-            <button type="button" role="tab" id="tab-developers" aria-selected="false">Developers (JS / TS)</button>
-            <button type="button" role="tab" id="tab-games" aria-selected="false">Add Your Game (Python CLI)</button>
+            <button type="button" role="tab" id="tab-developers" aria-selected="false">JS / TS SDK</button>
+            <button type="button" role="tab" id="tab-games" aria-selected="false">Python CLI</button>
           </div>
 
           <div class="tab-panels">
@@ -219,12 +248,12 @@
                       check hand overlaps and card locks. Nothing leaves your computer.
                     </p>
                     <div class="path-actions">
-                      <a class="btn btn-primary" href="/demo/">Open live demo</a>
-                      <a class="btn btn-secondary" href="/inspect/">Open replay inspector</a>
+                      <a class="btn primary" href="/demo/">Open live demo</a>
+                      <a class="btn" href="/inspect/">Open replay inspector</a>
                     </div>
                   </div>
                   <div class="path-aside">
-                    <h4>Built on TabletopCV</h4>
+                    <h4>Extensions &amp; broadcast tools</h4>
                     <ul class="built-list">
                       <li>
                         <a href="https://riftsight.gg" rel="noopener noreferrer">RiftSight</a>
@@ -283,7 +312,7 @@ const hit = hoverAt(analysis, pointerX, pointerY);</code></pre>
                 </div>
 
                 <div class="starter-links">
-                  <span class="starter-label">Starter recipes:</span>
+                  <span class="starter-label">Starter recipes (SDK v0.21.0):</span>
                   <a href="https://github.com/ryangswe/tabletopcv/tree/main/examples/web-hover" rel="noopener noreferrer">Web hover overlay</a>
                   <a href="https://github.com/ryangswe/tabletopcv/tree/main/examples/broadcast-scanner" rel="noopener noreferrer">OBS broadcast scanner</a>
                   <a href="https://github.com/ryangswe/tabletopcv/tree/main/examples/vod-timeline" rel="noopener noreferrer">Match VOD timeline</a>
@@ -311,7 +340,8 @@ tabletopcv try "$GAME/cards.csv" --images "$GAME/images" --video "$GAME/video.mp
                 </div>
                 <div class="starter-links">
                   <a href="https://github.com/ryangswe/tabletopcv/blob/main/docs/your-game.md" rel="noopener noreferrer">Full guide: your game in three lines</a>
-                  <a href="https://github.com/ryangswe/tabletopcv/blob/main/docs/release-files.md" rel="noopener noreferrer">Universal v0.20.0 weights &amp; checksums</a>
+                  <a href="https://github.com/ryangswe/tabletopcv/blob/main/docs/release-files.md" rel="noopener noreferrer">Universal model weights (v0.20.0) &amp; checksums</a>
+                  <a href="https://pypi.org/project/tabletopcv/" rel="noopener noreferrer">Python package (v0.21.0) on PyPI</a>
                 </div>
               </div>
             </div>
@@ -325,8 +355,8 @@ tabletopcv try "$GAME/cards.csv" --images "$GAME/images" --video "$GAME/video.mp
     <div class="wrap footer-row">
       <nav class="footer-links" aria-label="Footer">
         <a href="https://github.com/ryangswe/tabletopcv" rel="noopener noreferrer">GitHub</a>
-        <a href="https://pypi.org/project/tabletopcv/" rel="noopener noreferrer">PyPI</a>
-        <a href="https://www.npmjs.com/package/@tabletopcv/core" rel="noopener noreferrer">npm</a>
+        <a href="https://pypi.org/project/tabletopcv/" rel="noopener noreferrer">PyPI (v0.21.0)</a>
+        <a href="https://www.npmjs.com/package/@tabletopcv/core" rel="noopener noreferrer">npm (@tabletopcv/core)</a>
         <a href="/notices.txt">Third-party notices</a>
         <a href="mailto:hello@tabletop.cv">hello@tabletop.cv</a>
       </nav>
