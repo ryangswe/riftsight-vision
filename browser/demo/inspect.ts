@@ -330,10 +330,14 @@ async function openRelease(releaseUrl: string, files?: Record<string, Blob>): Pr
     }
     tauInput.value = String(result.release.accept.tau);
     deltaInput.value = String(result.release.accept.delta);
+    const fallbackNote =
+      chosen === null && (result.backend.detector === "wasm" || result.backend.recognizer === "wasm")
+        ? "WebAssembly (CPU fallback — WebGPU unavailable)"
+        : `det=${result.backend.detector}, rec=${result.backend.recognizer}`;
     setStatus(
       "ready",
       `Loaded ${result.release.game} (${result.release.bank.cardCount} bank cards)`,
-      `det=${result.backend.detector}, rec=${result.backend.recognizer}, contract=${result.release.recognizer.preprocessing}`,
+      `${fallbackNote}, contract=${result.release.recognizer.preprocessing}`,
     );
     if (mediaKind !== null) void analyzeCurrentFrame();
   } catch (error) {
@@ -1193,6 +1197,35 @@ spatialUrlInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.isComposing) void attachSpatial();
 });
 
+async function tryAutoAttachLocalSpatial(files: readonly { path: string; file: Blob }[], folder: string): Promise<void> {
+  if (!loaded || loaded.stageInputs.spatialShape === null) return;
+  const settingsEntry = files.find((f) => f.path === `${folder}spatial.json`);
+  if (!settingsEntry) return;
+  try {
+    const rawText = await settingsEntry.file.text();
+    const parsed = JSON.parse(rawText) as { index?: { path?: unknown } };
+    const indexPath = typeof parsed?.index?.path === "string" ? parsed.index.path.trim() : "";
+    if (!indexPath || indexPath.includes("..") || indexPath.startsWith("/")) return;
+    const binEntry = files.find((f) => f.path === `${folder}${indexPath}`);
+    if (!binEntry) return;
+    const spatialFiles: Record<string, Blob> = {
+      "spatial.json": settingsEntry.file,
+      [indexPath]: binEntry.file,
+    };
+    const { stage } = await loadSpatial(loaded, "spatial.json", { files: spatialFiles, lazy: false });
+    loaded.pipeline.setSpatial(stage);
+    loadedSpatialLabel = "spatial (local)";
+    spatialUrlInput.value = `${folder}spatial.json`;
+    setStatus(
+      "ready",
+      `Loaded ${loaded.release.game} + ${loadedSpatialLabel}`,
+      `det=${loaded.backend.detector}, rec=${loaded.backend.recognizer}`,
+    );
+  } catch {
+    // Non-fatal: keep cosine-only recognition when local spatial.json does not match.
+  }
+}
+
 async function handleReleaseFolder(): Promise<void> {
   const files = pickedFiles(releaseFolderInput.files ?? []);
   releaseFolderInput.value = "";
@@ -1215,6 +1248,7 @@ async function handleReleaseFolder(): Promise<void> {
   }
   releaseUrlInput.value = found.document.path;
   await openRelease(RELEASE_DOCUMENT, taken.files);
+  await tryAutoAttachLocalSpatial(files, found.folder);
 }
 
 releaseFolderInput.addEventListener("change", () => {
@@ -1508,8 +1542,83 @@ copyFrameBtn.addEventListener("click", () => {
 
 window.addEventListener("resize", () => applyStageTransform(stageTransform));
 
-// --- Startup: auto-detect demo-server.mjs config -----------------------------
+interface HostedInspectPreset {
+  label: string;
+  releaseUrl: string;
+  imagesBase?: string;
+  sampleFile?: string;
+  sampleName?: string;
+}
+
+function readHostedPresets(): HostedInspectPreset[] {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="tabletopcv-inspect-presets"]');
+  if (!meta) return [];
+  try {
+    const parsed: unknown = JSON.parse(meta.content);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is HostedInspectPreset =>
+        item !== null &&
+        typeof item === "object" &&
+        typeof (item as HostedInspectPreset).label === "string" &&
+        typeof (item as HostedInspectPreset).releaseUrl === "string",
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function applyHostedPreset(preset: HostedInspectPreset): Promise<void> {
+  revokeLocalArt(true);
+  servedImagesBase = preset.imagesBase ?? null;
+  releaseUrlInput.value = preset.releaseUrl;
+  await openRelease(preset.releaseUrl);
+  if (preset.sampleFile && loaded) {
+    try {
+      const resp = await fetch(preset.sampleFile);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      openMediaBlob(await resp.blob(), preset.sampleName ?? "example.png");
+    } catch (error) {
+      setError(`Could not open ${preset.sampleName ?? preset.sampleFile}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+function mountHostedPresets(presets: readonly HostedInspectPreset[]): void {
+  if (presets.length === 0) return;
+  const toolbar = document.querySelector(".inspector-toolbar");
+  if (!toolbar) return;
+  const row = document.createElement("div");
+  row.className = "toolbar-row";
+  const label = document.createElement("span");
+  label.className = "quiet";
+  label.textContent = "Quick load:";
+  row.append(label);
+  for (const preset of presets) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "button small";
+    btn.textContent = preset.label;
+    btn.addEventListener("click", () => void applyHostedPreset(preset));
+    row.append(btn);
+  }
+  const hint = document.createElement("span");
+  hint.className = "quiet";
+  hint.textContent = "Or choose your own local release folder above — nothing is uploaded.";
+  row.append(hint);
+  toolbar.prepend(row);
+}
+
+// --- Startup: auto-detect demo-server.mjs config or hosted presets -----------
 async function init(): Promise<void> {
+  const presets = readHostedPresets();
+  if (presets.length > 0) {
+    mountHostedPresets(presets);
+    // Load the first bundled preset (Toy practice board) so the inspector opens ready to explore.
+    await applyHostedPreset(presets[0]!);
+    return;
+  }
+
   const config = await serverConfig();
   const asked = addressRequest(location.search, config, location.origin);
   if (config.images) servedImagesBase = SERVED_IMAGES_BASE;

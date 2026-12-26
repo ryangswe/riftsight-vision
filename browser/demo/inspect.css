@@ -442,7 +442,8 @@ body.inspector-body .page-head .lede {
   color: var(--muted);
   text-align: center;
   font-family: var(--font-mono);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  text-wrap: balance;
 }
 
 .crop-card canvas,

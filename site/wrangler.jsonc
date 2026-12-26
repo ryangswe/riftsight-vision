@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/config-schema.json",
+  "name": "tabletop-cv",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-09-28",
+  "workers_dev": false,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "routes": [
+    { "pattern": "tabletop.cv", "custom_domain": true },
+    { "pattern": "www.tabletop.cv", "custom_domain": true },
+    { "pattern": "tabletopcv.com", "custom_domain": true },
+    { "pattern": "www.tabletopcv.com", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  }
+}
