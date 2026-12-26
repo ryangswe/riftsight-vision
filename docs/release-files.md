@@ -157,6 +157,8 @@ version 1 (`CVSPAT\0\x01`) stays supported unchanged.
 applies, so `cardvision cdn publish-release` refuses such a file, and the loaders (Python and
 browser) warn and name the key. A publisher of your own can make the same check with
 `cardvision.spatial.spatial_config_problems(document)`, which returns an empty list for a good file.
+`publish-release` also refuses settings whose `index.sha256` or `index.bytes` doesn't match the
+`spatial.bin` they ship with: write the settings again whenever you rebuild the index.
 
 ## 4-corner quad detector output (`13 + C` columns)
 

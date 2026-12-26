@@ -591,6 +591,11 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         if not idx_file.is_file():
             raise Refused(f"--spatial: spatial index file not found at {idx_file}")
         idx_bytes = idx_file.read_bytes()
+        idx_sha = hashlib.sha256(idx_bytes).hexdigest()
+        for key, actual in (("sha256", idx_sha), ("bytes", len(idx_bytes))):
+            if key in idx_block and idx_block[key] != actual:
+                raise Refused(f"--spatial: settings index.{key} is {idx_block[key]!r}, but {idx_file.name} has {actual!r}: "
+                              "write the settings again for this file")
         sp_idx = decode_spatial(idx_bytes)
         problem = bank_mismatch(sp_idx, Path(args.release) / lr.doc["bank"]["path"])
         if problem:
@@ -598,7 +603,7 @@ def publish_release(product: CdnConfig, args, t: Target, s3=None, verify_live=No
         lr.spatial_index = ReleaseFile(
             f"{lr.prefix}{lr.id}/spatial.bin",
             idx_bytes,
-            hashlib.sha256(idx_bytes).hexdigest(),
+            idx_sha,
             "application/octet-stream",
         )
         lr.spatial = ReleaseFile(
