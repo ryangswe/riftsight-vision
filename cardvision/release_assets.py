@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 RELEASE_TAG = "v0.1.0"
 MODEL_RELEASE_ID = "201478a00d6ef6ba"
-BASE_URL = "https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/"
+BASE_URL = "https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/"
 
 
 class Asset(NamedTuple):

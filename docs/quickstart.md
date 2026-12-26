@@ -67,14 +67,14 @@ this into the terminal, in the folder that is to hold the repository (on Windows
 after `cd ~`):
 
 ```
-git clone https://github.com/ryangswe/riftsight-vision.git
-cd riftsight-vision
+git clone https://github.com/ryangswe/tabletopcv.git
+cd tabletopcv
 ```
 
-That makes the folder `riftsight-vision` and moves into it. It is the repository's root, where
+That makes the folder `tabletopcv` and moves into it. It is the repository's root, where
 every command below runs. Without `git`: on the repository's page on GitHub, press **Code**,
 then **Download ZIP**. Unpack it, and `cd` into the unpacked folder (GitHub names it after the
-branch, such as `riftsight-vision-main`). On Windows, unpack it in Ubuntu's home folder, not on
+branch, such as `tabletopcv-main`). On Windows, unpack it in Ubuntu's home folder, not on
 the Windows drive.
 
 **1. Install.** First check the Python version: `python3 --version` must say 3.11, 3.12, 3.13 or 3.14. If it
@@ -243,7 +243,7 @@ list, your card images and a video. [how-it-works.md](how-it-works.md) explains 
 `cardvision build-release` writes. Its demo page shows the card under the pointer on a video or
 image file from your disk. It is not a browser extension, and it attaches to no website.
 
-**Try it with nothing to install:** <https://ryangswe.github.io/riftsight-vision/>. The page
+**Try it with nothing to install:** <https://tabletop.cv>. The page
 offers three choices. The **toy game (practice)** comes with the page: press **Load the
 example table** and move the pointer over a card to see how hovering works (its models are
 stand-ins with no skill, and its cards are colored shapes). The **One Piece Card Game** loads

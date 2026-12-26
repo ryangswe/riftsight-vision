@@ -5,17 +5,17 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ryangswe/riftsight-vision/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ryangswe/riftsight-vision?label=release&color=7c3aed&labelColor=2b2540"></a>
-  <a href="https://github.com/ryangswe/riftsight-vision/actions/workflows/tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/ryangswe/riftsight-vision/tests.yml?branch=main&label=tests&labelColor=2b2540"></a>
-  <a href="https://github.com/ryangswe/riftsight-vision/actions/workflows/browser.yml"><img alt="Browser runtime tests" src="https://img.shields.io/github/actions/workflow/status/ryangswe/riftsight-vision/browser.yml?branch=main&label=browser%20runtime&labelColor=2b2540"></a>
+  <a href="https://github.com/ryangswe/tabletopcv/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ryangswe/tabletopcv?label=release&color=7c3aed&labelColor=2b2540"></a>
+  <a href="https://github.com/ryangswe/tabletopcv/actions/workflows/tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/ryangswe/tabletopcv/tests.yml?branch=main&label=tests&labelColor=2b2540"></a>
+  <a href="https://github.com/ryangswe/tabletopcv/actions/workflows/browser.yml"><img alt="Browser runtime tests" src="https://img.shields.io/github/actions/workflow/status/ryangswe/tabletopcv/browser.yml?branch=main&label=browser%20runtime&labelColor=2b2540"></a>
   <a href="LICENSE"><img alt="Code and weights: Apache-2.0" src="https://img.shields.io/badge/code-Apache--2.0-3b82f6?labelColor=2b2540"></a>
   <a href="LICENSE-DATA"><img alt="Labels: CC BY 4.0" src="https://img.shields.io/badge/labels-CC%20BY%204.0-0ea5e9?labelColor=2b2540"></a>
   <a href="docs/stability.md#supported-versions"><img alt="Python 3.11 to 3.14" src="https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-a78bfa?logo=python&logoColor=white&labelColor=2b2540"></a>
-  <a href="https://scorecard.dev/viewer/?uri=github.com/ryangswe/riftsight-vision"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/ryangswe/riftsight-vision/badge"></a>
-  <a href="https://ryangswe.github.io/riftsight-vision/"><img alt="Demo: try it in your browser" src="https://img.shields.io/badge/demo-try%20it%20in%20your%20browser-c026d3?labelColor=2b2540"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/ryangswe/tabletopcv"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/ryangswe/tabletopcv/badge"></a>
+  <a href="https://tabletop.cv"><img alt="Demo: try it in your browser" src="https://img.shields.io/badge/demo-try%20it%20in%20your%20browser-c026d3?labelColor=2b2540"></a>
 </p>
 
-# riftsight-vision
+# TabletopCV (formerly `riftsight-vision`)
 
 Open weights, labels and tools for recognizing trading cards in gameplay video: built for
 Riftbound, laid out so you can point it at your own game.
@@ -29,7 +29,7 @@ belong to Riot Games.
 
 **It reads cards. It cannot draw them.** This is recognition, not image generation.
 
-**Try it with nothing to install:** <https://ryangswe.github.io/riftsight-vision/>. Pick the toy
+**Try it with nothing to install:** <https://tabletop.cv>. Pick the toy
 game and move the pointer over its example table, pick the One Piece Card Game and drop a
 screenshot or a video of your own match, or pick "Your game (files on this computer)" and choose a
 release folder you made with this toolkit. The models run in your browser.
@@ -47,7 +47,7 @@ wrong. The [model card](docs/model-card.md#evaluation) has the figures by source
 
 ## Install
 
-The command-line tools are on PyPI as `cardvision`: `python -m pip install cardvision`, in a
+The command-line tools are on PyPI as `tabletopcv` (formerly `cardvision`, installing both `tabletopcv` and `cardvision` commands): `python -m pip install tabletopcv`, in a
 virtual environment with Python 3.11, 3.12, 3.13 or 3.14. The toy walkthrough, the examples and `browser/`
 are not in the package, so the Quickstart below uses a checkout of this repository.
 
@@ -58,8 +58,8 @@ no download beyond the Python packages. You need Python 3.11, 3.12, 3.13 or 3.14
 under WSL 2 on Windows), and Node 22 or later for the browser part. Paste this into the terminal:
 
 ```
-git clone https://github.com/ryangswe/riftsight-vision.git
-cd riftsight-vision
+git clone https://github.com/ryangswe/tabletopcv.git
+cd tabletopcv
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements-lock.txt

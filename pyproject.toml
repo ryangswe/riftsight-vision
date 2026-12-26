@@ -5,9 +5,9 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cardvision"
+name = "tabletopcv"
 version = "0.20.0"
-description = "Card detection and recognition for trading-card game video."
+description = "Universal open-source card detection and recognition for trading-card game video."
 readme = "README.md"
 license = "Apache-2.0"
 # NOTICE refers the reader to PROVENANCE.md and TRADEMARK.md, so both travel with it.
@@ -87,6 +87,7 @@ train = [
 ]
 
 [project.scripts]
+tabletopcv = "cardvision.cli:main"
 cardvision = "cardvision.cli:main"
 
 [tool.setuptools.packages.find]

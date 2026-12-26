@@ -1,40 +1,41 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-# `@cardvision/core`
+# `@tabletopcv/core`
 
 Standalone, game-agnostic trading-card detection, recognition, allowlist/topK scoring,
 spatial-patch verification, and debounced video appearance scanning for browsers, Web Workers,
 and Node.js — powered by ONNX Runtime Web.
 
 This package is the decoupled vision core of
-[riftsight-vision](https://github.com/ryangswe/riftsight-vision). It carries no browser-extension
-host, capture-polling, remote-release, store-packaging, or OpenCV.js dependencies.
+[TabletopCV](https://tabletop.cv) ([ryangswe/tabletopcv](https://github.com/ryangswe/tabletopcv)).
+It carries no browser-extension host, capture-polling, remote-release, store-packaging, or
+OpenCV.js dependencies.
 
 ## Install
 
 ```bash
-npm install @cardvision/core
+npm install @tabletopcv/core
 ```
 
-`@cardvision/core` pins the exact matching `onnxruntime-web` runtime in `dependencies` so your
+`@tabletopcv/core` pins the exact matching `onnxruntime-web` runtime in `dependencies` so your
 bundler and Node.js resolve a single copy of ONNX Runtime Web alongside its `.wasm` binaries and
 TypeScript declarations.
 
 ## Entry points (3-tier stability surface)
 
-- **`@cardvision/core`** — Stable public surface (WebGPU + CPU WebAssembly via
+- **`@tabletopcv/core`** — Stable public surface (WebGPU + CPU WebAssembly via
   `onnxruntime-web/all`, using `ort-wasm-simd-threaded.jsep.{mjs,wasm}`): release loading
   (`loadRelease`, `loadSpatial`, `parseRelease`), `Pipeline` / `analyzeFrame` / `hoverAt`,
   canonical `FrameEvidenceV1` / `toFrameEvidence`, `EmbeddingRecognizer`, `CardAppearanceScanner`,
   `scanVideo`, `TileMadGate`, and `CropDiffCache`.
-- **`@cardvision/core/wasm`** — Same stable public surface compiled for CPU WebAssembly only
+- **`@tabletopcv/core/wasm`** — Same stable public surface compiled for CPU WebAssembly only
   (`onnxruntime-web/wasm`, using `ort-wasm-simd-threaded.{mjs,wasm}` — roughly half the `.wasm`
   binary size).
-- **`@cardvision/core/experimental`** — Opt-in Layer-2 persistent tabletop `BoardGraph`,
+- **`@tabletopcv/core/experimental`** — Opt-in Layer-2 persistent tabletop `BoardGraph`,
   multi-scale `SpatialStage` / `LazyRangeSpatialIndex`, `computeHandVisibilityMask`, and 4-corner
   quad geometry (`quadIou`, `quadNms`, `warpQuadRgba`). May evolve across minor releases before
-  promotion to `@cardvision/core`.
-- **`@cardvision/core/internal`** — Low-level ONNX runners, raw preprocessing/letterbox/decode
+  promotion to `@tabletopcv/core`.
+- **`@tabletopcv/core/internal`** — Low-level ONNX runners, raw preprocessing/letterbox/decode
   helpers, binary bank/spatial codecs, and tilted-retry utilities. Unstable; no semver promise.
 
 ## Usage
@@ -42,7 +43,7 @@ TypeScript declarations.
 ### Load a release and analyze frames
 
 ```ts
-import { loadRelease, analyzeFrame, CardAppearanceScanner } from "@cardvision/core";
+import { loadRelease, analyzeFrame, CardAppearanceScanner } from "@tabletopcv/core";
 
 const loaded = await loadRelease("https://example.com/vision/release.json", {
   // In a browser, point to the folder hosting ONNX Runtime's .mjs/.wasm files,
@@ -64,7 +65,7 @@ const frameAnalysis = await analyzeFrame(loaded, frame, videoTimeSec, {
 ### Debounced card appearance scanning (`CardAppearanceScanner`)
 
 ```ts
-import { CardAppearanceScanner } from "@cardvision/core";
+import { CardAppearanceScanner } from "@tabletopcv/core";
 
 const scanner = new CardAppearanceScanner(loaded.pipeline, {
   allowlist: deckCardIds,
@@ -94,10 +95,10 @@ const step = await scanner.push(frame, videoTimeSec);
 ### WASM-only entry
 
 ```ts
-import { loadRelease, CardAppearanceScanner } from "@cardvision/core/wasm";
+import { loadRelease, CardAppearanceScanner } from "@tabletopcv/core/wasm";
 ```
 
 ## License
 
 Apache-2.0. See `LICENSE`, `NOTICE`, `PROVENANCE.md`, and `TRADEMARK.md` in this package and
-[ryangswe/riftsight-vision](https://github.com/ryangswe/riftsight-vision).
+[ryangswe/tabletopcv](https://github.com/ryangswe/tabletopcv).

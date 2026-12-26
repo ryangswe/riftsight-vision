@@ -15,6 +15,13 @@ break the public surface; this file names each break and how to migrate.
   - Added `FAILURE_KEY`, `readFailures`, `recordPostPreparingFailure`, `clearFailure` (and `choose.ts` wrappers `recordRuntimeFailure`, `clearRuntimeFailure`) to persist bounded, 24 h-expiring consecutive post-`preparing` refusal counters per `(id, sha256)` pointer and automatically promote repeat failures into `SKIP_KEY` (`>= 2` for `requiresWebGpu: true`, `>= 3` otherwise, ignoring `unexpected:` and frame-level errors).
   - Added optional `recordFailure` and `onRemoteReady` hooks on `WorkerSessionEnv`, `ComputeFrameEnv`, `HostComputeEnv["release"]`, and `PushHostComputeEnv["release"]` so extensions can persist consecutive non-deterministic post-`preparing` refusals and clear counters once a remote release loads cleanly.
 
+### Changed
+
+- **Renamed repository and distribution packages to TabletopCV (`ryangswe/tabletopcv`, PyPI `tabletopcv`, npm `@tabletopcv/core`):**
+  - Updated `pyproject.toml` distribution name to `tabletopcv` while exposing both `tabletopcv` and `cardvision` console scripts (keeping the `cardvision` Python import path backward-compatible for downstream consumers).
+  - Updated standalone browser core packaging (`browser/scripts/pack-core.mjs`, `browser/CORE_README.md`, `.github/workflows/publish-npm.yml`) to `@tabletopcv/core` (`homepage: https://tabletop.cv`).
+  - Updated GitHub repository guards, OIDC release workflows (`release.yml`, `publish.yml`, `publish-npm.yml`, `dependabot-auto-merge.yml`, `scorecard.yml`, `quickstart.yml`), issue links, notices, and docs URLs to `ryangswe/tabletopcv` and `https://tabletop.cv`.
+
 ### Fixed
 
 - **Remote spatial settings SHA-256 pinning & WebGPU fallback routing (`browser/src/`):**
@@ -2531,7 +2538,7 @@ Initial public release.
 - The browser runtime, the labeling tool and a hosted demo.
 - Apache-2.0 code and weights, CC BY 4.0 labels.
 
-[Unreleased]: https://github.com/ryangswe/riftsight-vision/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/ryangswe/tabletopcv/compare/v0.20.0...HEAD
 [0.20.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.1...v0.19.0
 [0.18.1]: https://github.com/ryangswe/riftsight-vision/compare/v0.18.0...v0.18.1

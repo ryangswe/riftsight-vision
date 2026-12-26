@@ -176,9 +176,9 @@ def test_the_docs_give_each_manifest_s_current_sha256():
 # An install command that names this package by name, as the package index holds it: "pip
 # install", any options, then the name with or without a quote. The pattern is written so that
 # this file does not contain what it looks for.
-INSTALL_BY_NAME = re.compile(r"pip3?\s+install\s+(?:-\S+\s+)*[\"']?" + "cardvision", re.IGNORECASE)
+INSTALL_BY_NAME = re.compile(r"pip3?\s+install\s+(?:-\S+\s+)*[\"']?(?:tabletop" + r"cv|card" + "vision)", re.IGNORECASE)
 # What such a command must name: exactly this package, its extras if any, a version if any.
-REQUIREMENT = re.compile(r"pip3?\s+install\s+(?:-\S+\s+)*(?P<quote>[\"']?)" + "cardvision"
+REQUIREMENT = re.compile(r"pip3?\s+install\s+(?:-\S+\s+)*(?P<quote>[\"']?)(?:tabletop" + r"cv|card" + "vision)"
                          + r"(?:\[(?P<extras>[^\]]*)\])?(?:(?:===?|[<>!~]=|[<>])[0-9A-Za-z][0-9A-Za-z.*+!]*(?:,(?:===?|[<>!~]=|[<>])[0-9A-Za-z][0-9A-Za-z.*+!]*)*)?"
                          + r"(?P=quote)(?=\s|$|[`),.;])", re.IGNORECASE)
 NOT_SCANNED = {"__pycache__", "build", "dist", "venv", "node_modules"}
@@ -226,14 +226,14 @@ def test_every_install_by_name_names_the_package_and_its_real_extras():
 
     extras = set(tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"])
     assert {"cdn", "video", "download", "train"} <= extras
-    name = "cardvision"
-    for right in (f"python -m pip install {name}", f'python -m pip install "{name}[cdn]"', f"pip install {name}==1.2.3",
-                  f'python -m pip install "{name}[cdn]>=0.5.0rc1"', f"pip install '{name}>=0.4,<1'",
-                  f"pip3 install -U '{name}[video,download]'", f"`python -m pip install {name}` installs them"):
-        assert INSTALL_BY_NAME.search(right) and install_by_name_problem(right, extras) is None, right
-    for wrong in (f'pip install "{name}[videos]"', f"pip install {name}-tools", f"pip install '{name}[cdn,trian]'",
-                  f'pip install "{name}[]"', f"pip install {name}x"):
-        assert INSTALL_BY_NAME.search(wrong) and install_by_name_problem(wrong, extras), wrong
+    for name in ("tabletopcv", "cardvision"):
+        for right in (f"python -m pip install {name}", f'python -m pip install "{name}[cdn]"', f"pip install {name}==1.2.3",
+                      f'python -m pip install "{name}[cdn]>=0.5.0rc1"', f"pip install '{name}>=0.4,<1'",
+                      f"pip3 install -U '{name}[video,download]'", f"`python -m pip install {name}` installs them"):
+            assert INSTALL_BY_NAME.search(right) and install_by_name_problem(right, extras) is None, right
+        for wrong in (f'pip install "{name}[videos]"', f"pip install {name}-tools", f"pip install '{name}[cdn,trian]'",
+                      f'pip install "{name}[]"', f"pip install {name}x"):
+            assert INSTALL_BY_NAME.search(wrong) and install_by_name_problem(wrong, extras), wrong
     for checkout in ('python -m pip install -e ".[video]"', "python -m pip install --no-deps -e .",
                      "python -m pip install -r requirements-lock.txt"):
         assert not INSTALL_BY_NAME.search(checkout), checkout

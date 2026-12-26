@@ -358,7 +358,7 @@ it does not know is an error.
 
 The demo page is also built as a static site: a practice site where anyone can hover cards with
 nothing to install. The workflow publishes it on GitHub Pages at
-<https://ryangswe.github.io/riftsight-vision/>. The page opens with a choice of games, loads the
+<https://tabletop.cv>. The page opens with a choice of games, loads the
 chosen game's release, and lets a visitor hover the cards of a picture or a video. Files you
 select are processed locally by this demo; its code does not upload their contents. Selecting
 One Piece downloads model files from Hugging Face. Selecting "Your game" downloads nothing: the
@@ -610,7 +610,7 @@ The maintainer's steps:
    and try the games as in "Previewing it". This is the site that will be published.
 2. In Settings, Pages, Build and deployment: set Source to `GitHub Actions`.
 3. In Actions, run `Hosted demo` on `main`. Its deploy job gives the address,
-   `https://ryangswe.github.io/riftsight-vision/`.
+   `https://ryangswe.github.io/tabletopcv/`.
 4. Open the address and repeat the check of step 1: the three choices show, the toy game names a
    card on the example table, the One Piece game says `Model: one-piece-tcg · 5489 cards`, "Your
    game" offers **Choose the release folder…**, and the browser console shows no

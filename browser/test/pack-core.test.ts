@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// End-to-end packaging check for the standalone `@cardvision/core` npm package:
+// End-to-end packaging check for the standalone `@tabletopcv/core` npm package:
 // builds into a temp folder via `scripts/pack-core.mjs`, runs `npm pack`, extracts the real
 // `.tgz` into an isolated consumer project (with `types: []` — no `@webgpu/types`, no
 // `@types/node`), runs strict `tsc --noEmit` with `@ts-expect-error` probes against both
-// `@cardvision/core` and `@cardvision/core/wasm`, and imports both entries in Node ESM.
+// `@tabletopcv/core` and `@tabletopcv/core/wasm`, and imports both entries in Node ESM.
 // No network.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -43,8 +43,8 @@ const consumerSource = `import {
   type ReleaseCalibration,
   type ScannerOptions,
   type TopKCandidate,
-} from "@cardvision/core";
-import { CardAppearanceScanner as WasmScanner, loadRelease as loadWasmRelease, ortWebVersion as wasmOrtVersion } from "@cardvision/core/wasm";
+} from "@tabletopcv/core";
+import { CardAppearanceScanner as WasmScanner, loadRelease as loadWasmRelease, ortWebVersion as wasmOrtVersion } from "@tabletopcv/core/wasm";
 import {
   BoardGraph,
   boardTrackHintsFromStep,
@@ -53,8 +53,8 @@ import {
   quadIou,
   type BoardGraphConfig,
   type BoardStepResult,
-} from "@cardvision/core/experimental";
-import { letterboxBgr, parseBank } from "@cardvision/core/internal";
+} from "@tabletopcv/core/experimental";
+import { letterboxBgr, parseBank } from "@tabletopcv/core/internal";
 
 const opts: LoadOptions = {
   wasmPaths: {
@@ -122,7 +122,7 @@ function collectFiles(dir: string, prefix = ""): string[] {
   return out.sort();
 }
 
-describe("@cardvision/core npm package", () => {
+describe("@tabletopcv/core npm package", () => {
   const work = mkdtempSync(join(tmpdir(), "cardvision-pack-core-"));
   afterAll(() => rmSync(work, { recursive: true, force: true }));
 
@@ -146,7 +146,7 @@ describe("@cardvision/core npm package", () => {
       dependencies: Record<string, string>;
       exports: Record<string, unknown>;
     };
-    expect(manifest.name).toBe("@cardvision/core");
+    expect(manifest.name).toBe("@tabletopcv/core");
     expect(manifest.version).toBe(expectedVersion);
     expect(manifest.license).toBe("Apache-2.0");
     expect(manifest.type).toBe("module");
@@ -202,7 +202,7 @@ describe("@cardvision/core npm package", () => {
     expect(packed.status, packed.stderr).toBe(0);
     const [info] = JSON.parse(packed.stdout) as Array<{ filename: string; size: number; files: Array<{ path: string }> }>;
     expect(info).toBeDefined();
-    expect(info!.filename).toBe(`cardvision-core-${expectedVersion}.tgz`);
+    expect(info!.filename).toBe(`tabletopcv-core-${expectedVersion}.tgz`);
     expect(info!.size).toBeGreaterThan(10_000);
     expect(info!.size).toBeLessThan(400_000);
     const packedPaths = new Set(info!.files.map((f) => f.path));
@@ -218,7 +218,7 @@ describe("@cardvision/core npm package", () => {
 
     // Extract the actual tarball into a fresh isolated consumer project.
     const consumer = join(work, "consumer");
-    const installedPkg = join(consumer, "node_modules", "@cardvision", "core");
+    const installedPkg = join(consumer, "node_modules", "@tabletopcv", "core");
     mkdirSync(installedPkg, { recursive: true });
     const untar = spawnSync("tar", ["-xzf", join(packDir, info!.filename), "--strip-components=1", "-C", installedPkg], {
       encoding: "utf-8",
@@ -257,10 +257,10 @@ describe("@cardvision/core npm package", () => {
         "--input-type=module",
         "-e",
         [
-          'const core = await import("@cardvision/core");',
-          'const wasm = await import("@cardvision/core/wasm");',
-          'const exp = await import("@cardvision/core/experimental");',
-          'const internal = await import("@cardvision/core/internal");',
+          'const core = await import("@tabletopcv/core");',
+          'const wasm = await import("@tabletopcv/core/wasm");',
+          'const exp = await import("@tabletopcv/core/experimental");',
+          'const internal = await import("@tabletopcv/core/internal");',
           'const required = ["loadRelease", "analyzeFrame", "loadSpatial", "Pipeline", "EmbeddingRecognizer", "CardAppearanceScanner", "scanVideo", "TileMadGate", "CropDiffCache", "configureOrt", "ortWebVersion", "hoverAt", "toFrameEvidence"];',
           'for (const name of required) {',
           '  if (typeof core[name] !== "function") throw new Error("core missing " + name);',
@@ -273,7 +273,7 @@ describe("@cardvision/core npm package", () => {
           '  if (typeof internal[name] !== "function") throw new Error("internal missing " + name);',
           "}",
           'for (const leaked of ["createSession", "BoardGraph", "SpatialStage", "letterboxBgr"]) {',
-          '  if (core[leaked] !== undefined) throw new Error(leaked + " leaked into stable @cardvision/core");',
+          '  if (core[leaked] !== undefined) throw new Error(leaked + " leaked into stable @tabletopcv/core");',
           "}",
           'console.log(JSON.stringify({ coreOrt: core.ortWebVersion(), wasmOrt: wasm.ortWebVersion(), coreKeys: Object.keys(core).length }));',
         ].join("\n"),

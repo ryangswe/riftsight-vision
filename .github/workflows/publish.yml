@@ -7,7 +7,7 @@
 # It runs only by dispatch, by hand (Actions, Publish, Run workflow) or started by release.yml;
 # publishing a release on GitHub uploads nothing. Publishing to the index is set up: the index
 # trusts this workflow, the environment `pypi` needs a required reviewer's approval and takes
-# only `v*` tags, and the package is on the index as `cardvision` from 0.4.0.
+# only `v*` tags, and the package is on the index as `tabletopcv` (formerly `cardvision`).
 #
 # - Target `testpypi` (the default) uploads to the index's test site, from the environment
 #   `testpypi`, as a rehearsal. Nothing reaches the real index that way.
@@ -60,6 +60,7 @@ jobs:
         run: |
           python -m venv /tmp/check
           /tmp/check/bin/python -m pip install dist/*.whl
+          /tmp/check/bin/tabletopcv
           /tmp/check/bin/cardvision
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

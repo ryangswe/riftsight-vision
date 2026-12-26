@@ -8,7 +8,7 @@ Pick the line that fits you.
 
 ## Where to go
 
-1. **Just curious?** Open the [hosted demo](https://ryangswe.github.io/riftsight-vision/):
+1. **Just curious?** Open the [hosted demo](https://tabletop.cv):
    nothing to install. Hover the toy game's example table, drop a screenshot or a video of a
    One Piece Card Game match, or pick **Your game** and choose a release folder on your
    computer. The models run in your browser.

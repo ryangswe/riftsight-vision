@@ -3,9 +3,9 @@
 # Getting the released weights
 
 The weights, the bank and the release document are release assets of
-[v0.1.0](https://github.com/ryangswe/riftsight-vision/releases/tag/v0.1.0), release
+[v0.1.0](https://github.com/ryangswe/tabletopcv/releases/tag/v0.1.0), release
 `201478a00d6ef6ba`. Each file's address is
-`https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/` followed by its name:
+`https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/` followed by its name:
 
 | File | What it is | SHA-256 |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ this into the terminal, from the repository's root:
 export WEIGHTS="$HOME/Downloads/cardvision-weights"
 mkdir -p "$WEIGHTS"
 for name in release.json detector.onnx recognizer.onnx bank.json identity-groups.json catalog.json accept.json SHA256SUMS; do
-    curl -fL --proto '=https' -o "$WEIGHTS/$name" "https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/$name"
+    curl -fL --proto '=https' -o "$WEIGHTS/$name" "https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/$name"
 done
 (cd "$WEIGHTS" && echo "5054fc41bc3d85a66d934e494ef9f114a7b27ac08eca0a6328c95750428e0a73  release.json" | shasum -a 256 -c - && shasum -a 256 -c SHA256SUMS)
 cardvision verify-release "$WEIGHTS/release.json"
@@ -131,7 +131,7 @@ version 1 (`CVSPAT\0\x01`) stays supported unchanged.
 
 Under `detector.arm: "yolox"`, a release may optionally pin a 4-corner quad detector whose
 decoded output columns are `cx, cy, w, h, x0, y0, x1, y1, x2, y2, x3, y3, obj, cls_face,
-cls_back` (plus optional `cls_hand`) with `nms.polygon: true`. Both Python and `@cardvision/core`
+cls_back` (plus optional `cls_hand`) with `nms.polygon: true`. Both Python and `@tabletopcv/core`
 apply Polygon NMS (keeping hands separate from card suppression) and pure projective homography
 rectification (`warp_quad_rgb` / `warpQuadRgba`) before recognition, leaving existing 2-class
 AABB releases untouched. When `"hand"` is in `detector.decode.classes`, `detector.decode` may also

@@ -39,9 +39,9 @@ that you name the creator, keep the copyright notice, refer to the license with 
 to the source where you reasonably can, and say whether you changed the material. A complete
 attribution, for a copy that keeps a subset of the rows and converts them, could read:
 
-> Labels: riftsight-vision label manifests (`data/riftbound-train.manifest.jsonl`), © 2026
+> Labels: TabletopCV (formerly riftsight-vision) label manifests (`data/riftbound-train.manifest.jsonl`), © 2026
 > Raymond Yang and the contributors named in each row's `credit` field,
-> https://github.com/ryangswe/riftsight-vision, licensed under CC BY 4.0
+> https://github.com/ryangswe/tabletopcv, licensed under CC BY 4.0
 > (https://creativecommons.org/licenses/by/4.0/). Changed: the physical-play rows are kept,
 > the others dropped, and converted to COCO. The videos the rows point at are not covered by
 > this license.
@@ -75,7 +75,7 @@ Each row is something published here or as a release asset, and what it starts f
 | Terms as published upstream | The repository's license is Apache-2.0. The weights file has no separate statement. |
 | What was changed | The class-prediction layers were replaced by two classes, card face and card back. The network was then trained further in three stages: two intermediate fine-tunes on private data, then the released fine-tune on labeled public footage. The intermediate checkpoints are not published. |
 | Open questions | The COCO images carry their own terms. Whether those reach a model trained on them is not settled. |
-| Released files | `detector.onnx` of release v0.1.0 (`201478a00d6ef6ba`), SHA-256 `dd9dc32b74756d83316bf8347784f09fad69d6f54c55384c1d093cb312727185`, at `https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/detector.onnx` |
+| Released files | `detector.onnx` of release v0.1.0 (`201478a00d6ef6ba`), SHA-256 `dd9dc32b74756d83316bf8347784f09fad69d6f54c55384c1d093cb312727185`, at `https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/detector.onnx` |
 
 `cardvision train-detector --download-pretrained` fetches the file above and checks it
 against this hash before use (`cardvision/train_detector/model.py`).
@@ -100,7 +100,7 @@ against this hash before use (`cardvision/train_detector/model.py`).
 | Terms as published upstream | torchvision's code is BSD-3-Clause. Its documentation says pretrained weights may carry terms from the dataset they were trained on. ImageNet's images are offered for non-commercial research. |
 | What was changed | The classifier was removed, a projection to 128 values was added, and the network was trained further. The model card lists what it was trained on. |
 | Open questions | Whether the terms of ImageNet's images reach a model fine-tuned from these weights is not settled. |
-| Released files | `recognizer.onnx` of release v0.1.0 (`201478a00d6ef6ba`), SHA-256 `a65ee03103893c39f8a0bbde9b3d18b8540130205df7883c4467b2673c47fd3b`, at `https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/recognizer.onnx` |
+| Released files | `recognizer.onnx` of release v0.1.0 (`201478a00d6ef6ba`), SHA-256 `a65ee03103893c39f8a0bbde9b3d18b8540130205df7883c4467b2673c47fd3b`, at `https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/recognizer.onnx` |
 
 `cardvision train-recognizer --init random` trains without this starting point.
 
@@ -118,7 +118,7 @@ against this hash before use (`cardvision/train_detector/model.py`).
 | | |
 | --- | --- |
 | Derived from | Card images, which belong to Riot Games, embedded by the recognizer |
-| Version | One per release. The published one: `bank.json` of release `201478a00d6ef6ba`, version 1, 1,492 cards, SHA-256 `8dd173a237a19bcd86c52b3cdb88b54f726e690c1d9e19f1bec6d75e63ce969e`. At `https://github.com/ryangswe/riftsight-vision/releases/download/v0.1.0/bank.json`, with `identity-groups.json` (SHA-256 `1c4cf595abc76aa71a338e4ca16344f7a652b8023416d7cd57a1555148cefc61`) beside it. |
+| Version | One per release. The published one: `bank.json` of release `201478a00d6ef6ba`, version 1, 1,492 cards, SHA-256 `8dd173a237a19bcd86c52b3cdb88b54f726e690c1d9e19f1bec6d75e63ce969e`. At `https://github.com/ryangswe/tabletopcv/releases/download/v0.1.0/bank.json`, with `identity-groups.json` (SHA-256 `1c4cf595abc76aa71a338e4ca16344f7a652b8023416d7cd57a1555148cefc61`) beside it. |
 | Terms | The card images are not in this repository and are not licensed by it. [NOTICE](NOTICE) says so. |
 | What it is | One 128-value vector per card, computed from card images. The bank stores these embeddings, not image files. It is not an image codec and does not preserve the original image bytes. We have not evaluated reconstruction or information leakage from the embeddings. |
 

@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { NOTICES_NAME, noticesFor } from "./notices.mjs";
 
 /** The repository the hosted page links to. */
-export const REPOSITORY_URL = "https://github.com/ryangswe/riftsight-vision";
+export const REPOSITORY_URL = "https://github.com/ryangswe/tabletopcv";
 
 /** The name of the meta element that carries the release address. The page is in hosted mode
  *  when it has one, even an empty one (a build with no address). */

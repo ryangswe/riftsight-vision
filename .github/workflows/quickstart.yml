@@ -126,14 +126,14 @@ jobs:
       - name: Clone the repository into the Linux home
         run: |
           git config --global --add safe.directory '*'
-          git init --quiet "$HOME/riftsight-vision"
-          cd "$HOME/riftsight-vision"
+          git init --quiet "$HOME/tabletopcv"
+          cd "$HOME/tabletopcv"
           git fetch --quiet --depth=1 "$(wslpath '${{ github.workspace }}')" HEAD
           git checkout --quiet --detach FETCH_HEAD
           git log -1 --format='%H %s'
       - name: Run the beginner path as the documents write it, and open the demo from Windows
         run: |
-          cd "$HOME/riftsight-vision"
+          cd "$HOME/tabletopcv"
           set +u
           . "$HOME/.nvm/nvm.sh"
           set -u
