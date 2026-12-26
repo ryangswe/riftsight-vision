@@ -25,6 +25,12 @@ const BINARY_PREFIX = [0x43, 0x56, 0x42, 0x41, 0x4e, 0x4b, 0x00];
 export const BANK_BINARY_VERSION = 1;
 const BINARY_HEADER_START = BINARY_PREFIX.length + 1 + 4;
 
+/** Pre-allocation bounds preventing untrusted bank headers from triggering huge allocations. */
+export const MAX_BANK_HEADER_BYTES = 16 * 1024 * 1024;
+export const MAX_BANK_DIM = 4096;
+export const MAX_BANK_ENTRIES = 250_000;
+export const MAX_BANK_PAYLOAD_BYTES = 512 * 1024 * 1024;
+
 /** A parsed bank: row `i` of `matrix` (`dim` values, unit length) belongs to `ids[i]`. */
 export interface EmbeddingBank {
   ids: string[];
@@ -88,7 +94,8 @@ function bankHeader(obj: Record<string, unknown>): BankHeader | null {
     typeof obj.model !== "string" ||
     typeof obj.dim !== "number" ||
     !Number.isInteger(obj.dim) ||
-    obj.dim <= 0
+    obj.dim <= 0 ||
+    obj.dim > MAX_BANK_DIM
   ) {
     return null;
   }
@@ -118,8 +125,9 @@ export function parseBank(raw: unknown): EmbeddingBank | null {
   if (typeof raw !== "object" || raw === null) return null;
   const obj = raw as Record<string, unknown>;
   const header = bankHeader(obj);
-  if (header === null || !Array.isArray(obj.entries) || obj.entries.length === 0) return null;
+  if (header === null || !Array.isArray(obj.entries) || obj.entries.length === 0 || obj.entries.length > MAX_BANK_ENTRIES) return null;
   const dim = header.dim;
+  if (obj.entries.length * dim * 2 > MAX_BANK_PAYLOAD_BYTES) return null;
   const ids: string[] = [];
   const matrix = new Float32Array(obj.entries.length * dim);
   for (let i = 0; i < obj.entries.length; i++) {
@@ -151,7 +159,7 @@ export function parseBankBinary(data: Uint8Array | ArrayBuffer): EmbeddingBank |
   const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   if (binaryBankVersion(bytes) !== BANK_BINARY_VERSION || bytes.length < BINARY_HEADER_START) return null;
   const length = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(BINARY_PREFIX.length + 1, true);
-  if (bytes.length < BINARY_HEADER_START + length) return null;
+  if (length > MAX_BANK_HEADER_BYTES || length > bytes.length - BINARY_HEADER_START) return null;
   let obj: unknown;
   try {
     obj = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(BINARY_HEADER_START, BINARY_HEADER_START + length)));
@@ -163,12 +171,21 @@ export function parseBankBinary(data: Uint8Array | ArrayBuffer): EmbeddingBank |
   const header = bankHeader(doc);
   if (header === null || "entries" in doc || (doc.dtype !== undefined && doc.dtype !== "fp16")) return null;
   const ids = doc.cardIds;
-  if (!Array.isArray(ids) || ids.length === 0 || !ids.every((id) => typeof id === "string") || doc.entryCount !== ids.length) return null;
+  if (
+    !Array.isArray(ids) ||
+    ids.length === 0 ||
+    ids.length > MAX_BANK_ENTRIES ||
+    !ids.every((id) => typeof id === "string") ||
+    doc.entryCount !== ids.length
+  ) {
+    return null;
+  }
   const artVs = doc.artVs;
   if (artVs !== undefined && (!Array.isArray(artVs) || artVs.length !== ids.length || !artVs.every((a) => a === null || typeof a === "string"))) return null;
   const dim = header.dim;
   const start = BINARY_HEADER_START + length;
-  if (bytes.length - start !== ids.length * dim * 2) return null;
+  const payloadBytes = ids.length * dim * 2;
+  if (payloadBytes > MAX_BANK_PAYLOAD_BYTES || bytes.length - start !== payloadBytes) return null;
   const matrix = new Float32Array(ids.length * dim);
   for (let i = 0; i < ids.length; i++) {
     if (!putUnitRow(matrix, i, decodeFp16(bytes, start + i * dim * 2, dim))) return null;

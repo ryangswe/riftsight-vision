@@ -81,9 +81,11 @@ def test_a_card_list_a_picture_and_the_stand_in_weights_give_every_output_and_a_
     out = tmp_path / "cardvision-try"     # the default: beside the card list
     for name in ("catalog.json", "bank.json", "bank.identity-groups.json", "import-report.txt", "try.log",
                  "out/results.jsonl", "out/sheet.png", "out/annotated/table.jpg", "out/crops",
-                 "release/release.json", "release/detector.onnx", "release/recognizer.onnx", "release/accept.json",
+                 "release/release.json", "release/tabletopcv-pack.json", "release/detector.onnx", "release/recognizer.onnx", "release/accept.json",
                  "release/catalog.json", "release/bank.json", "release/bank.identity-groups.json", "report.html"):
         assert (out / name).exists(), name
+    assert cli.main(["pack", "verify", str(out / "release")]) == 0
+    capsys.readouterr()
     # One progress line a step, then the verdict, the report and the demo line.
     assert [line[:5] for line in lines[:6]] == [f"[{i}/6]" for i in range(1, 7)]
     sentence, report_line, demo_line = lines[-3:]

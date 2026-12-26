@@ -50,6 +50,15 @@ DEFAULT_DINOV2_Q2_THRESHOLD = 0.05
 _HEADER_LENGTH = struct.Struct("<I")
 _Q2_LEVELS = np.array([-3.0, -1.0, 1.0, 3.0], dtype=np.float32)
 
+# Pre-allocation bounds mirroring browser/src/spatial/index.ts.
+MAX_SPATIAL_HEADER_BYTES = 16 * 1024 * 1024
+MAX_SPATIAL_CARDS = 250_000
+MAX_SPATIAL_SCALES = 8
+MAX_SPATIAL_GRID_SIDE = 64
+MAX_SPATIAL_CHANNELS = 4096
+MAX_SPATIAL_STRIDE = 1024 * 1024
+MAX_SPATIAL_TOTAL_BYTES = 512 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class SpatialScaleSpec:
@@ -484,20 +493,30 @@ def _parse_scale_entry(raw: Any, offset: int) -> SpatialScale:
     ):
         raise ValueError("spatial index scale grid must be [height, width] positive integers")
     grid_h, grid_w = int(grid[0]), int(grid[1])
+    if grid_h > MAX_SPATIAL_GRID_SIDE or grid_w > MAX_SPATIAL_GRID_SIDE:
+        raise ValueError(
+            f"spatial index scale grid {grid_h}x{grid_w} exceeds maximum {MAX_SPATIAL_GRID_SIDE}x{MAX_SPATIAL_GRID_SIDE}"
+        )
     channels = raw.get("channels")
-    if not isinstance(channels, int) or isinstance(channels, bool) or channels <= 0:
-        raise ValueError("spatial index scale channels must be a positive integer")
+    if not isinstance(channels, int) or isinstance(channels, bool) or channels <= 0 or channels > MAX_SPATIAL_CHANNELS:
+        raise ValueError(f"spatial index scale channels must be an integer in 1..{MAX_SPATIAL_CHANNELS}")
     weight_raw = raw.get("weight", 1.0)
     if isinstance(weight_raw, bool) or not isinstance(weight_raw, (int, float)) or not np.isfinite(weight_raw) or float(weight_raw) <= 0:
         raise ValueError(f"spatial index scale weight must be a positive finite number, got {weight_raw!r}")
     med_raw = raw.get("channelMedian")
     channel_median: np.ndarray | None = None
     if med_raw is not None:
-        if not isinstance(med_raw, list) or len(med_raw) != channels:
-            raise ValueError(f"spatial index scale channelMedian must have length {channels}")
+        if (
+            not isinstance(med_raw, list)
+            or len(med_raw) != channels
+            or not all(not isinstance(v, bool) and isinstance(v, (int, float)) and np.isfinite(v) for v in med_raw)
+        ):
+            raise ValueError(f"spatial index scale channelMedian must be {channels} finite numbers")
         channel_median = np.array(med_raw, dtype=np.float32)
     threshold = float(raw.get("threshold", DEFAULT_Q2_THRESHOLD))
     stride = bytes_per_card(grid_h, grid_w, channels, int(bits))
+    if stride > MAX_SPATIAL_STRIDE:
+        raise ValueError(f"spatial index scale stride {stride} exceeds maximum {MAX_SPATIAL_STRIDE}")
     return SpatialScale(
         grid_h=grid_h,
         grid_w=grid_w,
@@ -525,7 +544,9 @@ def decode_spatial(body: bytes) -> SpatialIndex:
         )
     (header_len,) = _HEADER_LENGTH.unpack_from(body, len(MAGIC))
     start = len(MAGIC) + _HEADER_LENGTH.size
-    if len(body) < start + header_len:
+    if header_len > MAX_SPATIAL_HEADER_BYTES:
+        raise ValueError(f"spatial index header length {header_len} exceeds maximum {MAX_SPATIAL_HEADER_BYTES}")
+    if len(body) - start < header_len:
         raise ValueError("spatial index is truncated inside its header")
     try:
         header = json.loads(body[start : start + header_len].decode("utf-8"))
@@ -536,6 +557,8 @@ def decode_spatial(body: bytes) -> SpatialIndex:
     card_ids = header.get("cardIds")
     if not isinstance(card_ids, list) or not all(isinstance(c, str) for c in card_ids):
         raise ValueError("spatial index header needs cardIds, a list of strings")
+    if len(card_ids) > MAX_SPATIAL_CARDS:
+        raise ValueError(f"spatial index has {len(card_ids)} cards, exceeding maximum {MAX_SPATIAL_CARDS}")
     if header.get("cardCount") != len(card_ids):
         raise ValueError(f"spatial index cardCount {header.get('cardCount')!r} != {len(card_ids)} cardIds")
     art_versions: dict[str, str] = {}
@@ -560,17 +583,27 @@ def decode_spatial(body: bytes) -> SpatialIndex:
         ):
             raise ValueError("spatial index grid must be [height, width] positive integers")
         grid_h, grid_w = int(grid[0]), int(grid[1])
+        if grid_h > MAX_SPATIAL_GRID_SIDE or grid_w > MAX_SPATIAL_GRID_SIDE:
+            raise ValueError(
+                f"spatial index grid {grid_h}x{grid_w} exceeds maximum {MAX_SPATIAL_GRID_SIDE}x{MAX_SPATIAL_GRID_SIDE}"
+            )
         channels = header.get("channels")
-        if not isinstance(channels, int) or isinstance(channels, bool) or channels <= 0:
-            raise ValueError("spatial index channels must be a positive integer")
+        if not isinstance(channels, int) or isinstance(channels, bool) or channels <= 0 or channels > MAX_SPATIAL_CHANNELS:
+            raise ValueError(f"spatial index channels must be an integer in 1..{MAX_SPATIAL_CHANNELS}")
         med_raw = header.get("channelMedian")
         channel_median: np.ndarray | None = None
         if med_raw is not None:
-            if not isinstance(med_raw, list) or len(med_raw) != channels:
-                raise ValueError(f"spatial index channelMedian must have length {channels}")
+            if (
+                not isinstance(med_raw, list)
+                or len(med_raw) != channels
+                or not all(not isinstance(v, bool) and isinstance(v, (int, float)) and np.isfinite(v) for v in med_raw)
+            ):
+                raise ValueError(f"spatial index channelMedian must be {channels} finite numbers")
             channel_median = np.array(med_raw, dtype=np.float32)
         threshold = float(header.get("threshold", DEFAULT_Q2_THRESHOLD))
         stride_s = bytes_per_card(grid_h, grid_w, channels, int(bits))
+        if stride_s > MAX_SPATIAL_STRIDE:
+            raise ValueError(f"spatial index stride {stride_s} exceeds maximum {MAX_SPATIAL_STRIDE}")
         scales.append(
             SpatialScale(
                 grid_h=grid_h,
@@ -586,8 +619,8 @@ def decode_spatial(body: bytes) -> SpatialIndex:
         )
     else:
         raw_scales = header.get("scales")
-        if not isinstance(raw_scales, list) or len(raw_scales) == 0:
-            raise ValueError("spatial index v2 header needs a non-empty scales array")
+        if not isinstance(raw_scales, list) or len(raw_scales) == 0 or len(raw_scales) > MAX_SPATIAL_SCALES:
+            raise ValueError(f"spatial index v2 header needs 1..{MAX_SPATIAL_SCALES} scales")
         off = 0
         for raw_sc in raw_scales:
             sc = _parse_scale_entry(raw_sc, off)
@@ -597,7 +630,11 @@ def decode_spatial(body: bytes) -> SpatialIndex:
     payload_offset = start + header_len
     payload = body[payload_offset:]
     card_stride = sum(sc.stride for sc in scales)
+    if card_stride > MAX_SPATIAL_STRIDE:
+        raise ValueError(f"spatial index stride {card_stride} exceeds maximum {MAX_SPATIAL_STRIDE}")
     expected = len(card_ids) * card_stride
+    if payload_offset + expected > MAX_SPATIAL_TOTAL_BYTES:
+        raise ValueError(f"spatial index totalBytes {payload_offset + expected} exceeds maximum {MAX_SPATIAL_TOTAL_BYTES}")
     if len(payload) != expected:
         raise ValueError(f"spatial index payload has {len(payload)} bytes, expected {expected} for {len(card_ids)} cards")
     primary = scales[-1]

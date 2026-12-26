@@ -126,7 +126,7 @@ def test_the_package_s_data_files_are_declared_for_the_wheel():
     named = {(package, name) for package, names in declared.items() for name in names}
     found = {(".".join(path.parent.relative_to(ROOT).parts), path.name) for path in (ROOT / "cardvision").rglob("*")
              if is_source(path) and path.suffix != ".py"}
-    assert named == found and len(found) == 4
+    assert named == found and len(found) == 5
     from importlib import resources
 
     for package, name in sorted(named):

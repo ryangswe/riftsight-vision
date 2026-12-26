@@ -98,6 +98,7 @@ include = ["cardvision*"]
 # the schema of a refresh rule's PARAMETERS line that "cardvision refresh verdict" checks.
 [tool.setuptools.package-data]
 "cardvision.composites" = ["cc0_textures.json"]
+"cardvision.pack" = ["pack_schema.json"]
 "cardvision.refresh" = ["rule_schema.json"]
 "cardvision.train_detector" = ["default.toml"]
 "cardvision.train_recognizer" = ["default.toml"]

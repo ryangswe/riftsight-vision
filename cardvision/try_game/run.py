@@ -759,6 +759,14 @@ def _steps(args: argparse.Namespace, cards: Path, images: Path, out: Path, final
         if outcome.code == 0 and spatial_json.is_file():
             spatial_settings = spatial_json
 
+    from cardvision.pack.build import write_pack_for_release
+    from cardvision.pack.schema import PackError
+
+    try:
+        write_pack_for_release(release, overwrite=True)
+    except PackError as error:
+        raise TryError([f"pack build failed: {error}", "check the catalog and bank files, then run tabletopcv try again"]) from None
+
     found = out / "out"
     _say(5, f"infer: {sampling.note}")
     found.mkdir()

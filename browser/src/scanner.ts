@@ -95,6 +95,7 @@ interface PendingSighting {
 interface ActiveRecord {
   appearance: CardAppearance;
   lastSeenNonStaticSec: number;
+  seenOnLastAnalyzedFrame: boolean;
 }
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -110,16 +111,16 @@ function normalizeBox(raw: readonly [number, number, number, number], width: num
 }
 
 function appendBoundedBox(boxes: AppearanceBox[], entry: AppearanceBox, limit: number): void {
+  const cap = Math.max(3, limit);
   boxes.push(entry);
-  if (boxes.length <= limit) return;
+  if (boxes.length <= cap) return;
   // Preserve first sighting (index 0), best-scoring sighting, and newest sightings.
   let bestIdx = 0;
   for (let i = 1; i < boxes.length; i++) {
     if (boxes[i]!.score > boxes[bestIdx]!.score) bestIdx = i;
   }
   const removeIdx = bestIdx === 1 ? 2 : 1;
-  if (removeIdx < boxes.length - 1) boxes.splice(removeIdx, 1);
-  else boxes.splice(1, 1);
+  boxes.splice(removeIdx, 1);
 }
 
 function cloneAppearance(a: CardAppearance): CardAppearance {
@@ -183,7 +184,7 @@ export class CardAppearanceScanner {
     this.cooldownSec = Math.max(0, options.cooldownSec ?? 0);
     this.tileMadThreshold = options.tileMadThreshold ?? DEFAULT_TILE_MAD_THRESHOLD;
     this.reuseCropDiff = options.reuseCropDiff !== false;
-    this.maxBoxesPerAppearance = Math.max(1, Math.floor(options.maxBoxesPerAppearance ?? 16));
+    this.maxBoxesPerAppearance = Math.max(3, Math.floor(options.maxBoxesPerAppearance ?? 16));
     this.discontinuityForwardSec = options.discontinuityForwardSec ?? DISCONTINUITY_FORWARD_SEC;
     if (options.onEvent) this.onEvent = options.onEvent;
     this.tileGate = this.tileMadThreshold > 0 ? new TileMadGate(this.tileMadThreshold) : null;
@@ -291,12 +292,21 @@ export class CardAppearanceScanner {
     this.lastTSec = tSec;
 
     const hasOverride = overrides !== undefined && Object.keys(overrides).length > 0;
+    const hasPendingVerification = this.pendingMap.size > 0;
+    let hasMissedActive = false;
+    for (const rec of this.activeMap.values()) {
+      if (!rec.seenOnLastAnalyzedFrame) {
+        hasMissedActive = true;
+        break;
+      }
+    }
     let checkedSig: Uint8Array | null = null;
     if (this.tileGate !== null && !this.configDirty && !hasOverride) {
       const checked = this.tileGate.check(frame, this.excludeRects);
       checkedSig = checked.signature;
-      if (checked.staticFrame && this.hasAnalyzed) {
-        // Static scene: skip detector & recognizer while keeping active confirmed cards alive.
+      if (checked.staticFrame && this.hasAnalyzed && !hasPendingVerification && !hasMissedActive) {
+        // Static scene with no pending sightings or recently missed active cards:
+        // skip detector & recognizer while keeping verified active cards alive.
         for (const rec of this.activeMap.values()) {
           rec.appearance.tLastSec = tSec;
           rec.lastSeenNonStaticSec = tSec;
@@ -362,6 +372,7 @@ export class CardAppearanceScanner {
         app.box = hit.box;
         appendBoundedBox(app.boxes, { tSec, box: hit.box, score: hit.score }, this.maxBoxesPerAppearance);
         activeRec.lastSeenNonStaticSec = tSec;
+        activeRec.seenOnLastAnalyzedFrame = true;
         this.emit(events, "update", app);
         continue;
       }
@@ -389,7 +400,7 @@ export class CardAppearanceScanner {
           boxes,
           active: true,
         };
-        this.activeMap.set(cardId, { appearance: app, lastSeenNonStaticSec: tSec });
+        this.activeMap.set(cardId, { appearance: app, lastSeenNonStaticSec: tSec, seenOnLastAnalyzedFrame: true });
         this.allAppearances.push(app);
         this.emit(events, "appear", app);
       } else {
@@ -397,9 +408,10 @@ export class CardAppearanceScanner {
       }
     }
 
-    // 2. Expire active cards absent on non-static frames past disappearAfterSec.
+    // 2. Mark absent active cards as missed (blocking static-skip stretch) and expire past disappearAfterSec.
     for (const [cardId, rec] of [...this.activeMap.entries()]) {
       if (seen.has(cardId)) continue;
+      rec.seenOnLastAnalyzedFrame = false;
       if (tSec - rec.lastSeenNonStaticSec >= this.disappearAfterSec) {
         rec.appearance.active = false;
         this.activeMap.delete(cardId);

@@ -31,15 +31,19 @@ const consumerSource = `import {
   loadRelease,
   loadSpatial,
   ortWebVersion,
+  packOrigins,
   Pipeline,
+  recognizeImage,
   scanVideo,
   TileMadGate,
   toFrameEvidence,
+  validatePackManifest,
   type AllowlistOptions,
   type CardAppearance,
   type FrameEvidenceV1,
   type LoadOptions,
   type NormalizedRect,
+  type PackManifestV1,
   type ReleaseCalibration,
   type ScannerOptions,
   type TopKCandidate,
@@ -94,6 +98,11 @@ export async function smoke(pipeline: Pipeline, candidate: TopKCandidate, appear
   void loadWasmRelease;
   void loadSpatial;
   void analyzeFrame;
+  void recognizeImage;
+  void validatePackManifest;
+  void packOrigins;
+  const _packType: PackManifestV1 | null = null;
+  void _packType;
   void scanVideo;
   void hoverAt;
   void EmbeddingRecognizer;
@@ -275,7 +284,7 @@ describe("@tabletopcv/core npm package", () => {
           'const wasm = await import("@tabletopcv/core/wasm");',
           'const exp = await import("@tabletopcv/core/experimental");',
           'const internal = await import("@tabletopcv/core/internal");',
-          'const required = ["loadRelease", "analyzeFrame", "loadSpatial", "Pipeline", "EmbeddingRecognizer", "CardAppearanceScanner", "scanVideo", "TileMadGate", "CropDiffCache", "configureOrt", "ortWebVersion", "hoverAt", "toFrameEvidence"];',
+          'const required = ["loadRelease", "analyzeFrame", "recognizeImage", "loadSpatial", "validatePackManifest", "packOrigins", "fetchVerifiedPackBytes", "Pipeline", "EmbeddingRecognizer", "CardAppearanceScanner", "scanVideo", "TileMadGate", "CropDiffCache", "configureOrt", "ortWebVersion", "hoverAt", "toFrameEvidence"];',
           'for (const name of required) {',
           '  if (typeof core[name] !== "function") throw new Error("core missing " + name);',
           '  if (typeof wasm[name] !== "function") throw new Error("wasm missing " + name);',

@@ -135,7 +135,7 @@ def test_pipeline_exclude_rects_top_k_json_and_scanner_end_to_end():
     det_a = Detection(x=20.0, y=20.0, width=40.0, height=40.0, score=0.95, cls=0)
     det_overlay = Detection(x=110.0, y=5.0, width=40.0, height=40.0, score=0.95, cls=0)
     det_b = Detection(x=20.0, y=70.0, width=40.0, height=40.0, score=0.95, cls=0)
-    det = _StubDetector([[det_a, det_overlay], [det_a, det_b], [det_b], [det_b]])
+    det = _StubDetector([[det_a, det_overlay], [det_a, det_overlay], [det_a, det_b], [det_b], [det_b]])
     pipe = Pipeline(det, rec, min_width=160, max_width=160, min_crop_px=20)
 
     def mk_frame(a=False, b=False, overlay_r=230, extra_r=None):
@@ -173,16 +173,22 @@ def test_pipeline_exclude_rects_top_k_json_and_scanner_end_to_end():
     assert "topK" in card_json(s0.result.faces[0])
     assert det.calls == 1
 
-    # t=1: only excluded overlay region changed -> Tile-Max MAD static skip!
+    # t=1: pending CARD-A forces verification on static board -> confirms cleanly (no 2-hit starvation)!
     s1 = scanner.push(mk_frame(a=True, overlay_r=120), 1.0)
-    assert s1.static_skipped is True
-    assert det.calls == 1
+    assert s1.static_skipped is False
+    assert det.calls == 2
+    assert events == ["appear:CARD-A"]
+    assert [a.card_id for a in s1.suggestions] == ["CARD-A"]
 
-    # t=2: CARD-B enters -> CARD-A confirms!
+    # t=1.5: now settled with no pending/missed cards and only excluded overlay changed -> Tile-Max MAD static skip!
+    s1b = scanner.push(mk_frame(a=True, overlay_r=190), 1.5)
+    assert s1b.static_skipped is True
+    assert det.calls == 2
+
+    # t=2: CARD-B enters -> non-static analysis runs!
     s2 = scanner.push(mk_frame(a=True, b=True, overlay_r=120), 2.0)
     assert s2.static_skipped is False
-    assert events == ["appear:CARD-A"]
-    assert [a.card_id for a in s2.suggestions] == ["CARD-A"]
+    assert det.calls == 3
 
     scanner.suppress("CARD-A", 30.0, 2.0)
     assert scanner.suggestions(now_sec=10.0) == ()
@@ -221,3 +227,42 @@ def test_cli_allowlist_and_exclude_rect_parsers(tmp_path):
     assert _parse_exclude_rects(["0,0,0.25,0.5", "0.75, 0.5, 0.25, 0.5"]) == [(0.0, 0.0, 0.25, 0.5), (0.75, 0.5, 0.25, 0.5)]
     with pytest.raises(ValueError):
         _parse_exclude_rects(["0,0,0,0.5"])
+
+
+def test_scanner_clamps_max_boxes_and_expires_missed_cards_on_static_frames():
+    from cardvision.infer.scanner import AppearanceBox, _append_bounded_box
+
+    # Clamping maxBoxesPerAppearance >= 3 keeps first, best, and newest boxes intact.
+    boxes: list[AppearanceBox] = []
+    for idx, sc in enumerate((0.70, 0.99, 0.72, 0.74, 0.75)):
+        _append_bounded_box(boxes, AppearanceBox(float(idx), (0.1, 0.1, 0.2, 0.2), sc), 2)
+    assert len(boxes) == 3
+    assert boxes[0].t_sec == 0.0
+    assert any(b.t_sec == 1.0 and b.score == pytest.approx(0.99) for b in boxes)
+    assert boxes[-1].t_sec == 4.0
+
+    # Missed active card on subsequent static empty frames must expire at disappear_after_sec with true t_last_sec.
+    rec = _make_recognizer()
+    det_a = Detection(x=20.0, y=20.0, width=40.0, height=40.0, score=0.95, cls=0)
+    det = _StubDetector([[det_a], [det_a], [], [], [], []])
+    pipe = Pipeline(det, rec, min_width=160, max_width=160, min_crop_px=20)
+
+    with_card = np.full((120, 160, 3), 10, dtype=np.uint8)
+    with_card[20:60, 20:60, 0] = 30
+    empty = np.full((120, 160, 3), 10, dtype=np.uint8)
+
+    scanner = CardAppearanceScanner(
+        pipe,
+        ScannerOptions(confirm_frames=2, disappear_after_sec=4.0, tile_mad_threshold=3.0, discontinuity_forward_sec=10.0),
+    )
+    assert scanner.push(with_card, 0.0).active == ()
+    c1 = scanner.push(with_card, 1.0)
+    assert c1.static_skipped is False and [e.kind for e in c1.events] == ["appear"]
+    c2 = scanner.push(empty, 2.0)
+    assert c2.active[0].t_last_sec == 1.0
+    c3 = scanner.push(empty, 3.0)
+    assert c3.static_skipped is False and c3.active[0].t_last_sec == 1.0
+    c5 = scanner.push(empty, 5.0)
+    assert c5.static_skipped is False and c5.active == ()
+    assert len(c5.events) == 1 and c5.events[0].kind == "disappear" and c5.events[0].appearance.t_last_sec == 1.0
+    assert scanner.push(empty, 6.0).static_skipped is True

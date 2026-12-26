@@ -49,6 +49,12 @@ ART_VERSIONS_KEY = "artVs"
 _HEADER_LENGTH = struct.Struct("<I")
 _ENTRY_KEYS = (("cardId", "vec"), ("cardId", "vec", ART_VERSION_KEY))
 
+# Pre-allocation bounds mirroring browser/src/bank.ts.
+MAX_BANK_HEADER_BYTES = 16 * 1024 * 1024
+MAX_BANK_DIM = 4096
+MAX_BANK_ENTRIES = 250_000
+MAX_BANK_PAYLOAD_BYTES = 512 * 1024 * 1024
+
 
 def _is_positive_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
@@ -126,7 +132,9 @@ def decode(body: bytes) -> dict[str, Any]:
                          f"version of cardvision reads version {FORMAT_VERSION} only")
     (length,) = _HEADER_LENGTH.unpack_from(body, len(MAGIC))
     start = len(MAGIC) + _HEADER_LENGTH.size
-    if len(body) < start + length:
+    if length > MAX_BANK_HEADER_BYTES:
+        raise ValueError(f"the binary bank's header length {length} exceeds maximum {MAX_BANK_HEADER_BYTES}")
+    if len(body) - start < length:
         raise ValueError("the binary bank is cut short inside its header")
     try:
         header = json.loads(body[start:start + length].decode("utf-8"))
@@ -141,8 +149,8 @@ def decode(body: bytes) -> dict[str, Any]:
     if not _is_positive_int(header.get("version")):
         raise ValueError("the binary bank's version must be a whole number above 0")
     dim = header.get("dim")
-    if not _is_positive_int(dim):
-        raise ValueError("the binary bank's dim must be a whole number above 0")
+    if not _is_positive_int(dim) or dim > MAX_BANK_DIM:
+        raise ValueError(f"the binary bank's dim must be a whole number from 1 to {MAX_BANK_DIM}")
     if "preprocessing" not in header:
         raise ValueError("the binary bank's header does not name its preprocessing")
     if header.get("dtype", "fp16") != "fp16":
@@ -150,6 +158,8 @@ def decode(body: bytes) -> dict[str, Any]:
     ids = header.get(IDS_KEY)
     if not isinstance(ids, list) or not all(isinstance(card_id, str) for card_id in ids):
         raise ValueError(f'the binary bank\'s header needs "{IDS_KEY}", a list of card ids')
+    if len(ids) > MAX_BANK_ENTRIES:
+        raise ValueError(f"the binary bank has {len(ids)} entries, above maximum {MAX_BANK_ENTRIES}")
     if header.get("entryCount") != len(ids):
         raise ValueError(f"the binary bank's entryCount {header.get('entryCount')!r} is not its "
                          f"{len(ids)} card ids")
@@ -159,10 +169,13 @@ def decode(body: bytes) -> dict[str, Any]:
             or not all(recorded is None or isinstance(recorded, str) for recorded in art_versions)):
         raise ValueError(f'the binary bank\'s "{ART_VERSIONS_KEY}" must give one text or null per card id')
     row_bytes = dim * VECTOR_DTYPE.itemsize
+    expected_bytes = len(ids) * row_bytes
+    if expected_bytes > MAX_BANK_PAYLOAD_BYTES:
+        raise ValueError(f"the binary bank payload ({expected_bytes} bytes) exceeds maximum {MAX_BANK_PAYLOAD_BYTES}")
     values = body[start + length:]
-    if len(values) != len(ids) * row_bytes:
+    if len(values) != expected_bytes:
         raise ValueError(f"the binary bank holds {len(values)} bytes of vectors, and {len(ids)} rows of "
-                         f"{dim} fp16 values are {len(ids) * row_bytes}")
+                         f"{dim} fp16 values are {expected_bytes}")
     entries = []
     for row, card_id in enumerate(ids):
         entry: dict[str, Any] = {"cardId": card_id,
