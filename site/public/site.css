@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* TabletopCV landing page (Palette #1: Holo Violet + Rose on Warm Paper).
+/* TabletopCV landing page (Holo Violet + Rose on Warm Paper).
    Rule 1: paper is for words, the dark mat is for pixels.
    Rule 2: no decorative colour; every hue on the stage carries a CV state. */
 
@@ -389,7 +389,7 @@ h1 {
   color: var(--ink);
 }
 
-/* Vector stage overlays (Palette #1 CV semantics + 2.2x dark casing + white selection ring) */
+/* Vector stage overlays (brand CV semantics + 2.2x dark casing + white selection ring) */
 .mat {
   fill: none;
   stroke: var(--stage-ink);

@@ -2,7 +2,7 @@
 // Tests for the https://tabletop.cv Cloudflare Worker (`site/worker/handler.ts`, `site/worker/index.ts`)
 // and build (`site/build.mjs`): workerd default-only export guard, canonical 301 redirects,
 // private /_chunks/* blocking, byte-identical streaming reassembly of >25 MiB ORT JSEP WASM,
-// route-scoped CSP & security headers, Palette #1 brand & OG/font generation, --media injection,
+// route-scoped CSP & security headers, brand palette & OG/font generation, --media injection,
 // and landing page structural/copy guardrails.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -191,7 +191,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
   const work = mkdtempSync(join(tmpdir(), "tabletopcv-site-test-"));
   afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-  it("enforces Palette #1 tokens, taste.md copy restraint, OG metadata, accessible tabs/copy-buttons, and zero inline styles/scripts", () => {
+  it("enforces brand palette tokens, concise jargon-free copy, OG metadata, accessible tabs/copy-buttons, and zero inline styles/scripts", () => {
     const html = readFileSync(join(publicDir, "index.html"), "utf-8");
     const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1]?.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim() ?? "";
     expect(h1).toBe("Open card vision for any TCG.");
@@ -315,7 +315,7 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     writeFileSync(join(mediaDir, "reel-web.mp4"), Buffer.from("mp4-demo"));
     writeFileSync(join(mediaDir, "reel-poster.webp"), Buffer.from("webp-poster"));
     writeFileSync(join(mediaDir, "games", "riftbound", "still.webp"), Buffer.from("webp-still"));
-    writeFileSync(join(mediaDir, "games", "riftbound", "thumbs", "OGN-042.webp"), Buffer.from("webp-thumb"));
+    writeFileSync(join(mediaDir, "games", "riftbound", "thumbs", "OGN-251.webp"), Buffer.from("webp-thumb"));
     writeFileSync(
       join(mediaDir, "manifest.json"),
       JSON.stringify({
@@ -335,11 +335,11 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
               {
                 index: 1,
                 name: "Jinx, Loose Cannon",
-                cardId: "OGN-042",
+                cardId: "OGN-251",
                 state: "locked",
                 angleDeg: 0,
                 stateLabel: "Locked",
-                thumb: "games/riftbound/thumbs/OGN-042.webp",
+                thumb: "games/riftbound/thumbs/OGN-251.webp",
                 quad: [[0.1, 0.2], [0.25, 0.2], [0.25, 0.55], [0.1, 0.55]],
                 showTag: true,
               },
@@ -356,14 +356,14 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     expect(existsSync(join(out, "media", "manifest.json"))).toBe(true);
     expect(existsSync(join(out, "media", "reel-web.mp4"))).toBe(true);
     expect(existsSync(join(out, "media", "games", "riftbound", "still.webp"))).toBe(true);
-    expect(existsSync(join(out, "media", "games", "riftbound", "thumbs", "OGN-042.webp"))).toBe(true);
+    expect(existsSync(join(out, "media", "games", "riftbound", "thumbs", "OGN-251.webp"))).toBe(true);
 
     const html = readFileSync(join(out, "index.html"), "utf-8");
     expect(html).toContain('<meta name="tabletopcv-media" content="/media/manifest.json">');
     expect(html).toContain('<div class="frame" id="stage-frame" data-has-media="true">');
     expect(html).toContain('src="/media/games/riftbound/still.webp"');
     expect(html).toContain('fetchpriority="high"');
-    expect(html).toContain('src="/media/games/riftbound/thumbs/OGN-042.webp"');
+    expect(html).toContain('src="/media/games/riftbound/thumbs/OGN-251.webp"');
 
     const manifestOut = JSON.parse(readFileSync(join(out, "media", "manifest.json"), "utf-8")) as {
       reel: string;
@@ -371,6 +371,6 @@ describe("tabletop.cv brand system, landing page & build guardrails", () => {
     };
     expect(manifestOut.reel).toBe("/media/reel-web.mp4");
     expect(manifestOut.games[0]!.still).toBe("/media/games/riftbound/still.webp");
-    expect(manifestOut.games[0]!.cards[0]!.thumb).toBe("/media/games/riftbound/thumbs/OGN-042.webp");
+    expect(manifestOut.games[0]!.cards[0]!.thumb).toBe("/media/games/riftbound/thumbs/OGN-251.webp");
   }, 30_000);
 });

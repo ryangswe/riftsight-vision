@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Build the complete https://tabletop.cv Cloudflare Workers Static Assets bundle into `site/dist/`:
-//   /             — TabletopCV showcase landing page (`site/public/`, Palette #1 Holo Violet + Rose)
+//   /             — TabletopCV showcase landing page (`site/public/`, Holo Violet + Rose brand palette)
 //   /brand.css    — Shared brand tokens, self-hosted variable @font-face rules, and top nav bar
 //   /fonts/*      — Self-hosted Latin variable .woff2 fonts (Bricolage Grotesque, Inter, Martian Mono)
 //   /demo/        — Hosted dual-tier WebGPU/WASM hover demo (One Piece first, Local, Toy practice)
@@ -10,8 +10,8 @@
 //   /_chunks/     — <14 MiB chunks + manifest for >25 MiB `ort-wasm-simd-threaded.jsep.wasm`
 //                   streamed as a single byte-identical `application/wasm` response by `worker/index.ts`
 //   /notices.txt  — Generated third-party license notices (ORT + Google + long.js + SIL OFL 1.1 fonts)
-//   /favicon.svg  — Generated Palette #1 lock-on mark (no non-banner .svg committed in git)
-//   /og-image.png — Generated 1200x630 Palette #1 Open Graph card via @resvg/resvg-wasm (no .png in git)
+//   /favicon.svg  — Generated lock-on brand mark (no non-banner .svg committed in git)
+//   /og-image.png — Generated 1200x630 Open Graph card via @resvg/resvg-wasm (no .png in git)
 //
 // Usage:
 //   node site/build.mjs --toy /tmp/tabletopcv-toy [--media DIR] [--out site/dist]
@@ -135,7 +135,7 @@ function buildOgSvg() {
 <path d="M0 0H602L546 630H0Z" fill="url(#og-violet)"/>
 <path d="M0 0H602L546 630H0Z" fill="url(#og-rose)"/>
 
-<!-- Left paper typography: Palette #1 mark + wordmark + tagline (exact vector outlines) -->
+<!-- Left paper typography: brand mark + wordmark + tagline (exact vector outlines) -->
 <g transform="translate(0 126)">
   <g transform="translate(64 124)">
     <rect width="64" height="64" rx="14" fill="#14121B"/>
@@ -347,7 +347,7 @@ export async function buildSite({ toy, media = null, out = join(siteRoot, "dist"
   const demoDir = join(out, "demo");
   await pages.buildPages({ games: "one-piece,local,toy", toy, out: demoDir });
 
-  // Unify /demo/index.html on the shared Palette #1 brand header, self-hosted fonts, and favicon.
+  // Unify /demo/index.html on the shared brand header, self-hosted fonts, and favicon.
   let demoHtml = readFileSync(join(demoDir, "index.html"), "utf-8");
   demoHtml = replaceOnce(demoHtml, "<title>Card recognition demo</title>", "<title>Live demo — TabletopCV</title>", "demo/index.html");
   demoHtml = replaceOnce(
@@ -376,7 +376,7 @@ export async function buildSite({ toy, media = null, out = join(siteRoot, "dist"
   );
   writeFileSync(join(demoDir, "index.html"), demoHtml, "utf-8");
 
-  // 4. Bundle hosted /inspect/ (Vision Debug Inspector) with shared Palette #1 header & fonts.
+  // 4. Bundle hosted /inspect/ (Vision Debug Inspector) with shared brand header & fonts.
   const shared = {
     bundle: true,
     format: "esm",

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Shared TabletopCV brand system (Palette #1: Holo Violet + Rose).
+/* Shared TabletopCV brand system (Holo Violet + Rose).
    Loaded across /, /demo/, and /inspect/ so typography, tokens, and top navigation stay unified. */
 
 @font-face {
@@ -44,7 +44,7 @@
   --stage-rule: rgba(247, 244, 250, 0.14);
   --scrim: rgba(14, 13, 20, 0.86);
 
-  /* Brand & CV state semantics (Palette #1: Holo Violet + Rose) */
+  /* Brand & CV state semantics (Holo Violet + Rose) */
   --lock: #c4b5fd;
   --primary-deep: #5b21b6;
   --hold: #ff6b9d;

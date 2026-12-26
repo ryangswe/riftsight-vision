@@ -13,9 +13,9 @@ const FALLBACK_GAMES = {
   riftbound: {
     label: "Riftbound",
     cards: {
-      locked: { name: "Jinx, Loose Cannon", id: "OGN-042", state: "locked", meta: "Riftbound · Locked" },
-      held: { name: "Darius, Trifarian", id: "OGN-019", state: "held", meta: "Riftbound · Held under hand" },
-      rotated: { name: "Ahri, Nine-Tailed", id: "OGN-088", state: "rotated", meta: "Riftbound · Rotated ↻ 90°" },
+      locked: { name: "Jinx, Loose Cannon", id: "OGN-251", state: "locked", meta: "Riftbound · Locked" },
+      held: { name: "Darius, Trifarian", id: "OGN-027", state: "held", meta: "Riftbound · Held under hand" },
+      rotated: { name: "Ahri, Nine-Tailed Fox", id: "OGN-255", state: "rotated", meta: "Riftbound · Rotated ↻ 90°" },
     },
   },
   onepiece: {
@@ -37,7 +37,7 @@ const FALLBACK_GAMES = {
   pokemon: {
     label: "Pokémon",
     cards: {
-      locked: { name: "Pikachu ex", id: "SVI-063", state: "locked", meta: "Pokémon · Zero-shot lock (0% trained)" },
+      locked: { name: "Pikachu ex", id: "PAL-063", state: "locked", meta: "Pokémon · Zero-shot lock (0% trained)" },
       held: { name: "Charizard ex", id: "OBF-125", state: "held", meta: "Pokémon · Held under hand" },
       rotated: { name: "Mew ex", id: "MEW-151", state: "rotated", meta: "Pokémon · Rotated ↻ 90°" },
     },
