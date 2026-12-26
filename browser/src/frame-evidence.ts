@@ -61,8 +61,15 @@ export interface EvidenceTrackV1 {
   readonly detIndex: number | null;
 }
 
+export interface FrameEvidenceMeta {
+  readonly releaseId?: string;
+  readonly recognizerId?: string;
+}
+
 export interface FrameEvidenceV1 {
   readonly schemaVersion: typeof FRAME_EVIDENCE_SCHEMA_VERSION;
+  readonly releaseId?: string;
+  readonly recognizerId?: string;
   readonly frame: StageSize;
   readonly tSec: number;
   readonly discontinuity: boolean;
@@ -77,6 +84,7 @@ export function toFrameEvidence(
   analysis: FrameAnalysis,
   tSec: number,
   boardStep?: BoardStepResult | null,
+  meta?: FrameEvidenceMeta,
 ): FrameEvidenceV1 {
   const cards: EvidenceCardV1[] = [];
   const hands: EvidenceHandV1[] = [];
@@ -140,6 +148,8 @@ export function toFrameEvidence(
 
   return {
     schemaVersion: FRAME_EVIDENCE_SCHEMA_VERSION,
+    ...(meta?.releaseId !== undefined ? { releaseId: meta.releaseId } : {}),
+    ...(meta?.recognizerId !== undefined ? { recognizerId: meta.recognizerId } : {}),
     frame: analysis.frame,
     tSec,
     discontinuity: Boolean(analysis.discontinuity || boardStep?.discontinuity),

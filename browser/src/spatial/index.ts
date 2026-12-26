@@ -8,6 +8,15 @@ export const SPATIAL_FORMAT_VERSION_V2 = 2;
 export const SPATIAL_KIND = "spatial-index";
 export const DEFAULT_Q2_THRESHOLD = 0.14;
 
+/** Pre-allocation bounds preventing untrusted spatial headers from triggering huge allocations. */
+export const MAX_SPATIAL_HEADER_BYTES = 16 * 1024 * 1024;
+export const MAX_SPATIAL_CARDS = 250_000;
+export const MAX_SPATIAL_SCALES = 8;
+export const MAX_SPATIAL_GRID_SIDE = 64;
+export const MAX_SPATIAL_CHANNELS = 4096;
+export const MAX_SPATIAL_STRIDE = 1024 * 1024;
+export const MAX_SPATIAL_TOTAL_BYTES = 512 * 1024 * 1024;
+
 const Q2_LEVELS = new Float32Array([-3, -1, 1, 3]);
 
 export type SpatialBits = 1 | 2 | 8;
@@ -293,9 +302,12 @@ function parseScaleEntry(raw: unknown, offset: number): SpatialScale {
   }
   const gridH = grid[0] as number;
   const gridW = grid[1] as number;
+  if (gridH > MAX_SPATIAL_GRID_SIDE || gridW > MAX_SPATIAL_GRID_SIDE) {
+    throw new Error(`spatial index scale grid ${gridH}x${gridW} exceeds maximum ${MAX_SPATIAL_GRID_SIDE}x${MAX_SPATIAL_GRID_SIDE}`);
+  }
   const channels = obj.channels;
-  if (typeof channels !== "number" || !Number.isInteger(channels) || channels <= 0) {
-    throw new Error("spatial index scale channels must be a positive integer");
+  if (typeof channels !== "number" || !Number.isInteger(channels) || channels <= 0 || channels > MAX_SPATIAL_CHANNELS) {
+    throw new Error(`spatial index scale channels must be an integer in 1..${MAX_SPATIAL_CHANNELS}`);
   }
   const weight = obj.weight === undefined ? 1 : obj.weight;
   if (typeof weight !== "number" || !Number.isFinite(weight) || weight <= 0) {
@@ -303,13 +315,20 @@ function parseScaleEntry(raw: unknown, offset: number): SpatialScale {
   }
   let channelMedian: Float32Array | null = null;
   if (obj.channelMedian !== undefined && obj.channelMedian !== null) {
-    if (!Array.isArray(obj.channelMedian) || obj.channelMedian.length !== channels) {
-      throw new Error(`spatial index scale channelMedian must have length ${channels}`);
+    if (
+      !Array.isArray(obj.channelMedian) ||
+      obj.channelMedian.length !== channels ||
+      !obj.channelMedian.every((v) => typeof v === "number" && Number.isFinite(v))
+    ) {
+      throw new Error(`spatial index scale channelMedian must be ${channels} finite numbers`);
     }
     channelMedian = Float32Array.from(obj.channelMedian as number[]);
   }
   const threshold = typeof obj.threshold === "number" && Number.isFinite(obj.threshold) ? obj.threshold : DEFAULT_Q2_THRESHOLD;
   const stride = spatialBytesPerCard(gridH, gridW, channels, bits);
+  if (stride > MAX_SPATIAL_STRIDE) {
+    throw new Error(`spatial index scale stride ${stride} exceeds maximum ${MAX_SPATIAL_STRIDE}`);
+  }
   return { gridH, gridW, channels, bits, threshold, weight, channelMedian, offset, stride };
 }
 
@@ -324,8 +343,11 @@ export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const headerLen = view.getUint32(8, true);
+  if (headerLen > MAX_SPATIAL_HEADER_BYTES) {
+    throw new Error(`spatial index header length ${headerLen} exceeds maximum ${MAX_SPATIAL_HEADER_BYTES}`);
+  }
   const payloadOffset = 12 + headerLen;
-  if (bytes.byteLength < payloadOffset) throw new Error("spatial index truncated inside header");
+  if (headerLen > bytes.byteLength - 12) throw new Error("spatial index truncated inside header");
   let header: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(12, payloadOffset)));
@@ -338,6 +360,9 @@ export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
   const cardIds = header.cardIds;
   if (!Array.isArray(cardIds) || !cardIds.every((c) => typeof c === "string")) {
     throw new Error("spatial index cardIds must be a list of strings");
+  }
+  if (cardIds.length > MAX_SPATIAL_CARDS) {
+    throw new Error(`spatial index has ${cardIds.length} cards, exceeding maximum ${MAX_SPATIAL_CARDS}`);
   }
   if (header.cardCount !== cardIds.length) {
     throw new Error(`spatial index cardCount ${String(header.cardCount)} != ${cardIds.length} cardIds`);
@@ -363,24 +388,34 @@ export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
     }
     const gridH = grid[0] as number;
     const gridW = grid[1] as number;
+    if (gridH > MAX_SPATIAL_GRID_SIDE || gridW > MAX_SPATIAL_GRID_SIDE) {
+      throw new Error(`spatial index grid ${gridH}x${gridW} exceeds maximum ${MAX_SPATIAL_GRID_SIDE}x${MAX_SPATIAL_GRID_SIDE}`);
+    }
     const channels = header.channels;
-    if (typeof channels !== "number" || !Number.isInteger(channels) || channels <= 0) {
-      throw new Error("spatial index channels must be a positive integer");
+    if (typeof channels !== "number" || !Number.isInteger(channels) || channels <= 0 || channels > MAX_SPATIAL_CHANNELS) {
+      throw new Error(`spatial index channels must be an integer in 1..${MAX_SPATIAL_CHANNELS}`);
     }
     let channelMedian: Float32Array | null = null;
     if (header.channelMedian !== undefined && header.channelMedian !== null) {
-      if (!Array.isArray(header.channelMedian) || header.channelMedian.length !== channels) {
-        throw new Error(`spatial index channelMedian must have length ${channels}`);
+      if (
+        !Array.isArray(header.channelMedian) ||
+        header.channelMedian.length !== channels ||
+        !header.channelMedian.every((v) => typeof v === "number" && Number.isFinite(v))
+      ) {
+        throw new Error(`spatial index channelMedian must be ${channels} finite numbers`);
       }
       channelMedian = Float32Array.from(header.channelMedian as number[]);
     }
     const threshold = typeof header.threshold === "number" && Number.isFinite(header.threshold) ? header.threshold : DEFAULT_Q2_THRESHOLD;
     const strideS = spatialBytesPerCard(gridH, gridW, channels, bits);
+    if (strideS > MAX_SPATIAL_STRIDE) {
+      throw new Error(`spatial index stride ${strideS} exceeds maximum ${MAX_SPATIAL_STRIDE}`);
+    }
     scales.push({ gridH, gridW, channels, bits, threshold, weight: 1, channelMedian, offset: 0, stride: strideS });
   } else {
     const rawScales = header.scales;
-    if (!Array.isArray(rawScales) || rawScales.length === 0) {
-      throw new Error("spatial index v2 header needs a non-empty scales array");
+    if (!Array.isArray(rawScales) || rawScales.length === 0 || rawScales.length > MAX_SPATIAL_SCALES) {
+      throw new Error(`spatial index v2 header needs 1..${MAX_SPATIAL_SCALES} scales`);
     }
     let off = 0;
     for (const rawSc of rawScales) {
@@ -391,7 +426,13 @@ export function parseSpatialHeader(bytes: Uint8Array): SpatialHeader {
   }
 
   const stride = scales.reduce((sum, sc) => sum + sc.stride, 0);
+  if (stride > MAX_SPATIAL_STRIDE) {
+    throw new Error(`spatial index stride ${stride} exceeds maximum ${MAX_SPATIAL_STRIDE}`);
+  }
   const totalBytes = payloadOffset + cardIds.length * stride;
+  if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_SPATIAL_TOTAL_BYTES) {
+    throw new Error(`spatial index totalBytes ${totalBytes} exceeds maximum ${MAX_SPATIAL_TOTAL_BYTES}`);
+  }
   const bankSha256 = typeof header.bankSha256 === "string" ? header.bankSha256 : null;
   const primary = scales[scales.length - 1]!;
   return {

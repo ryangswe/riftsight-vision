@@ -1,0 +1,486 @@
+{
+  "description": "Shared Pack v1 valid and hostile test cases executed identically by Python (tests/test_pack.py) and TypeScript (browser/test/pack.test.ts).",
+  "cases": [
+    {
+      "id": "valid-toy-local-pack",
+      "expect": "valid",
+      "expectedMode": "local",
+      "options": { "modelProfile": "universal-v0.20", "expectedPackId": "toy-game" },
+      "manifest": {
+        "schemaVersion": 1,
+        "packId": "toy-game",
+        "displayName": "Toy Card Game",
+        "shortName": "Toy Game",
+        "version": "1.0.0",
+        "cardFormat": "standard",
+        "languages": ["en"],
+        "catalog": {
+          "path": "catalog.json",
+          "sha256": "<AUTO_CATALOG_SHA256>",
+          "bytes": -1,
+          "cardCount": 2
+        },
+        "banks": [
+          {
+            "modelProfile": "universal-v0.20",
+            "recognizerId": "universal-dinov2-s-spatial",
+            "dim": 4,
+            "path": "bank.bin",
+            "sha256": "<AUTO_BANK_SHA256>",
+            "bytes": -1,
+            "spatialPath": "spatial.bin",
+            "spatialSha256": "<AUTO_SPATIAL_SHA256>",
+            "spatialBytes": -1,
+            "acceptTau": 0.56,
+            "acceptDelta": 0.05,
+            "rotationRetry": true
+          }
+        ],
+        "art": { "mode": "namesOnly" },
+        "streamMatchers": {
+          "twitchCategories": ["Toy Card Game"],
+          "youtubeTitlePatterns": ["Toy Game Match", "Toy Game Deck"]
+        },
+        "homepage": null,
+        "license": "Apache-2.0"
+      },
+      "catalog": {
+        "game": "toy-game",
+        "locale": "en",
+        "cards": [
+          { "id": "TOY-001", "name": "Amber Circle", "art": "TOY-001.png" },
+          { "id": "TOY-002", "name": "Coral Triangle", "art": "TOY-002.png" }
+        ]
+      },
+      "bankSpec": {
+        "format": "bin",
+        "dim": 4,
+        "model": "universal-dinov2-s-spatial",
+        "preprocessing": "dinov2_224",
+        "cardIds": ["TOY-001", "TOY-002"]
+      },
+      "spatialSpec": {
+        "cardIds": ["TOY-001", "TOY-002"],
+        "grid": [2, 2],
+        "channels": 8,
+        "bits": 2,
+        "bindBankSha256": true
+      }
+    },
+    {
+      "id": "valid-starforge-remote-japanese-pack",
+      "expect": "valid",
+      "expectedMode": "remote",
+      "options": { "modelProfile": "universal-v0.20" },
+      "manifest": {
+        "schemaVersion": 1,
+        "packId": "starforge-jp-en",
+        "displayName": "Starforge Vanguard Chronicles",
+        "shortName": "Starforge",
+        "version": "2026.12.1",
+        "cardFormat": "japanese",
+        "languages": ["en", "ja"],
+        "catalog": {
+          "url": "https://cdn.example.com/packs/starforge/catalog.json",
+          "sha256": "<AUTO_CATALOG_SHA256>",
+          "bytes": -1,
+          "cardCount": 2
+        },
+        "banks": [
+          {
+            "modelProfile": "universal-v0.20",
+            "recognizerId": "universal-dinov2-s-spatial",
+            "dim": 4,
+            "url": "https://huggingface.co/example/starforge/resolve/main/bank.bin",
+            "sha256": "<AUTO_BANK_SHA256>",
+            "bytes": -1,
+            "spatialUrl": "https://huggingface.co/example/starforge/resolve/main/spatial.bin",
+            "spatialSha256": "<AUTO_SPATIAL_SHA256>",
+            "spatialBytes": -1,
+            "acceptTau": 0.62,
+            "acceptDelta": 0.05
+          }
+        ],
+        "art": { "mode": "namesOnly" },
+        "streamMatchers": {
+          "twitchCategories": ["Starforge TCG"],
+          "youtubeTitlePatterns": ["Starforge Tournament", "Starforge Finals"]
+        },
+        "homepage": "https://starforge.example.com/packs",
+        "license": "CC0-1.0"
+      },
+      "catalog": {
+        "game": "starforge",
+        "locale": "en",
+        "cards": [
+          { "id": "SF-001", "name": "Nova Blade", "art": null },
+          { "id": "SF-002", "name": "Solar Aegis", "art": null }
+        ]
+      },
+      "bankSpec": {
+        "format": "bin",
+        "dim": 4,
+        "model": "universal-dinov2-s-spatial",
+        "preprocessing": "dinov2_224",
+        "cardIds": ["SF-001", "SF-002"]
+      },
+      "spatialSpec": {
+        "cardIds": ["SF-001", "SF-002"],
+        "grid": [2, 2],
+        "channels": 8,
+        "bits": 2,
+        "bindBankSha256": true
+      }
+    },
+    {
+      "id": "valid-minimal-remote-no-spatial",
+      "expect": "valid",
+      "expectedMode": "remote",
+      "options": { "modelProfile": "universal-v0.20" },
+      "manifest": {
+        "schemaVersion": 1,
+        "packId": "minimal-tcg",
+        "displayName": "Minimal TCG",
+        "shortName": "Minimal",
+        "version": "0.1.0",
+        "cardFormat": "standard",
+        "languages": ["en"],
+        "catalog": {
+          "url": "https://packs.example.org/minimal/catalog.json",
+          "sha256": "<AUTO_CATALOG_SHA256>",
+          "bytes": -1
+        },
+        "banks": [
+          {
+            "modelProfile": "universal-v0.20",
+            "recognizerId": "universal-dinov2-s-spatial",
+            "dim": 4,
+            "url": "https://packs.example.org/minimal/bank.json",
+            "sha256": "<AUTO_BANK_SHA256>",
+            "bytes": -1,
+            "acceptTau": 0.56,
+            "acceptDelta": 0.05
+          }
+        ],
+        "art": { "mode": "namesOnly" },
+        "streamMatchers": {
+          "twitchCategories": [],
+          "youtubeTitlePatterns": []
+        },
+        "homepage": null,
+        "license": "MIT"
+      },
+      "catalog": {
+        "game": "minimal-tcg",
+        "locale": "en",
+        "cards": [
+          { "id": "MIN-1", "name": "Plain Card", "art": null }
+        ]
+      },
+      "bankSpec": {
+        "format": "json",
+        "dim": 4,
+        "model": "universal-dinov2-s-spatial",
+        "preprocessing": "dinov2_224",
+        "cardIds": ["MIN-1"]
+      }
+    },
+    {
+      "id": "hostile-unknown-schema-version",
+      "expect": "invalid",
+      "expectedErrorCode": "UNKNOWN_SCHEMA_VERSION",
+      "base": "valid-toy-local-pack",
+      "patch": { "schemaVersion": 2 }
+    },
+    {
+      "id": "hostile-bad-sha256-bank",
+      "expect": "invalid",
+      "expectedErrorCode": "BAD_SHA256",
+      "base": "valid-toy-local-pack",
+      "bankPatch": { "tamperSha256": true }
+    },
+    {
+      "id": "hostile-bad-sha256-catalog",
+      "expect": "invalid",
+      "expectedErrorCode": "BAD_SHA256",
+      "base": "valid-toy-local-pack",
+      "catalogPatch": { "tamperSha256": true }
+    },
+    {
+      "id": "hostile-wrong-model-profile",
+      "expect": "invalid",
+      "expectedErrorCode": "UNKNOWN_MODEL_PROFILE",
+      "base": "valid-toy-local-pack",
+      "options": { "modelProfile": "universal-v9.99" }
+    },
+    {
+      "id": "hostile-duplicate-model-profile",
+      "expect": "invalid",
+      "expectedErrorCode": "DUPLICATE_MODEL_PROFILE",
+      "base": "valid-toy-local-pack",
+      "duplicateBank": true
+    },
+    {
+      "id": "hostile-byte-count-mismatch-bank",
+      "expect": "invalid",
+      "expectedErrorCode": "BYTE_MISMATCH",
+      "base": "valid-toy-local-pack",
+      "bankPatch": { "declaredBytesDelta": 17 }
+    },
+    {
+      "id": "hostile-bank-header-allocation-bomb-huge-hlen",
+      "expect": "invalid",
+      "expectedErrorCode": "ALLOCATION_BOMB",
+      "base": "valid-toy-local-pack",
+      "bankPatch": { "rawBomb": "huge-header-len" }
+    },
+    {
+      "id": "hostile-bank-header-allocation-bomb-huge-dim",
+      "expect": "invalid",
+      "expectedErrorCode": "ALLOCATION_BOMB",
+      "base": "valid-toy-local-pack",
+      "bankPatch": { "rawBomb": "huge-dim-count" }
+    },
+    {
+      "id": "hostile-spatial-header-allocation-bomb",
+      "expect": "invalid",
+      "expectedErrorCode": "ALLOCATION_BOMB",
+      "base": "valid-toy-local-pack",
+      "spatialPatch": { "rawBomb": "huge-header-len" }
+    },
+    {
+      "id": "hostile-spatial-grid-allocation-bomb",
+      "expect": "invalid",
+      "expectedErrorCode": "ALLOCATION_BOMB",
+      "base": "valid-toy-local-pack",
+      "spatialPatch": { "rawBomb": "huge-grid-channels" }
+    },
+    {
+      "id": "hostile-spatial-bank-sha-mismatch",
+      "expect": "invalid",
+      "expectedErrorCode": "ASSET_MISMATCH",
+      "base": "valid-toy-local-pack",
+      "spatialPatch": { "wrongBankSha256": true }
+    },
+    {
+      "id": "hostile-bank-exceeds-byte-cap",
+      "expect": "invalid",
+      "expectedErrorCode": "BYTE_CAP_EXCEEDED",
+      "base": "valid-starforge-remote-japanese-pack",
+      "bankPatch": { "overrideDeclaredBytes": 52428801 }
+    },
+    {
+      "id": "hostile-catalog-exceeds-byte-cap",
+      "expect": "invalid",
+      "expectedErrorCode": "BYTE_CAP_EXCEEDED",
+      "base": "valid-starforge-remote-japanese-pack",
+      "catalogPatch": { "overrideDeclaredBytes": 15728641 }
+    },
+    {
+      "id": "hostile-path-traversal-local-dotdot",
+      "expect": "invalid",
+      "expectedErrorCode": "PATH_TRAVERSAL",
+      "base": "valid-toy-local-pack",
+      "bankPatch": { "overridePath": "../secret.bin" }
+    },
+    {
+      "id": "hostile-path-traversal-local-subdir",
+      "expect": "invalid",
+      "expectedErrorCode": "PATH_TRAVERSAL",
+      "base": "valid-toy-local-pack",
+      "catalogPatch": { "overridePath": "sub/catalog.json" }
+    },
+    {
+      "id": "hostile-path-traversal-remote-encoded",
+      "expect": "invalid",
+      "expectedErrorCode": "PATH_TRAVERSAL",
+      "base": "valid-starforge-remote-japanese-pack",
+      "bankPatch": { "overrideUrl": "https://cdn.example.com/packs/%2e%2e/secret.bin" }
+    },
+    {
+      "id": "hostile-unsafe-url-http",
+      "expect": "invalid",
+      "expectedErrorCode": "UNSAFE_URL",
+      "base": "valid-starforge-remote-japanese-pack",
+      "bankPatch": { "overrideUrl": "http://cdn.example.com/packs/bank.bin" }
+    },
+    {
+      "id": "hostile-unsafe-url-ipv4-loopback",
+      "expect": "invalid",
+      "expectedErrorCode": "UNSAFE_URL",
+      "base": "valid-starforge-remote-japanese-pack",
+      "bankPatch": { "overrideUrl": "https://127.0.0.1/bank.bin" }
+    },
+    {
+      "id": "hostile-unsafe-url-ipv4-integer",
+      "expect": "invalid",
+      "expectedErrorCode": "UNSAFE_URL",
+      "base": "valid-starforge-remote-japanese-pack",
+      "bankPatch": { "overrideUrl": "https://2130706433/bank.bin" }
+    },
+    {
+      "id": "hostile-unsafe-url-ipv6-loopback",
+      "expect": "invalid",
+      "expectedErrorCode": "UNSAFE_URL",
+      "base": "valid-starforge-remote-japanese-pack",
+      "bankPatch": { "overrideUrl": "https://[::1]/bank.bin" }
+    },
+    {
+      "id": "hostile-unsafe-url-localhost",
+      "expect": "invalid",
+      "expectedErrorCode": "UNSAFE_URL",
+      "base": "valid-starforge-remote-japanese-pack",
+      "catalogPatch": { "overrideUrl": "https://localhost/catalog.json" }
+    },
+    {
+      "id": "hostile-unsafe-url-dot-localdomain",
+      "expect": "invalid",
+      "expectedErrorCode": "UNSAFE_URL",
+      "base": "valid-starforge-remote-japanese-pack",
+      "catalogPatch": { "overrideUrl": "https://printer.localdomain/catalog.json" }
+    },
+    {
+      "id": "hostile-xss-display-name",
+      "expect": "invalid",
+      "expectedErrorCode": "XSS_MARKUP",
+      "base": "valid-toy-local-pack",
+      "patch": { "displayName": "<img src=x onerror=alert(1)>" }
+    },
+    {
+      "id": "hostile-xss-card-name",
+      "expect": "invalid",
+      "expectedErrorCode": "XSS_MARKUP",
+      "base": "valid-toy-local-pack",
+      "catalogPatch": { "overrideCardName": "<script>alert(1)</script>" }
+    },
+    {
+      "id": "hostile-xss-homepage-javascript",
+      "expect": "invalid",
+      "expectedErrorCode": "XSS_MARKUP",
+      "base": "valid-starforge-remote-japanese-pack",
+      "patch": { "homepage": "javascript:alert(1)" }
+    },
+    {
+      "id": "hostile-pack-id-spoof-reserved",
+      "expect": "invalid",
+      "expectedErrorCode": "PACK_ID_SPOOF",
+      "base": "valid-toy-local-pack",
+      "patch": { "packId": "tabletopcv" }
+    },
+    {
+      "id": "hostile-pack-id-spoof-proto",
+      "expect": "invalid",
+      "expectedErrorCode": "PACK_ID_SPOOF",
+      "base": "valid-toy-local-pack",
+      "patch": { "packId": "__proto__" }
+    },
+    {
+      "id": "hostile-pack-id-spoof-expected-mismatch",
+      "expect": "invalid",
+      "expectedErrorCode": "PACK_ID_SPOOF",
+      "base": "valid-toy-local-pack",
+      "options": { "expectedPackId": "different-pack" }
+    },
+    {
+      "id": "hostile-pack-id-spoof-installed-collision",
+      "expect": "invalid",
+      "expectedErrorCode": "PACK_ID_SPOOF",
+      "base": "valid-toy-local-pack",
+      "options": { "reservedPackIds": ["toy-game"] }
+    },
+    {
+      "id": "hostile-stream-matchers-over-limit",
+      "expect": "invalid",
+      "expectedErrorCode": "STREAM_MATCHER_LIMIT",
+      "base": "valid-toy-local-pack",
+      "patch": {
+        "streamMatchers": {
+          "twitchCategories": ["Category One", "Category Two"],
+          "youtubeTitlePatterns": [
+            "Pattern 01",
+            "Pattern 02",
+            "Pattern 03",
+            "Pattern 04",
+            "Pattern 05",
+            "Pattern 06",
+            "Pattern 07",
+            "Pattern 08",
+            "Pattern 09"
+          ]
+        }
+      }
+    },
+    {
+      "id": "hostile-stream-matchers-too-short",
+      "expect": "invalid",
+      "expectedErrorCode": "STREAM_MATCHER_LIMIT",
+      "base": "valid-toy-local-pack",
+      "patch": {
+        "streamMatchers": {
+          "twitchCategories": ["TCG"],
+          "youtubeTitlePatterns": []
+        }
+      }
+    },
+    {
+      "id": "hostile-stream-matchers-regex-wrapper",
+      "expect": "invalid",
+      "expectedErrorCode": "STREAM_MATCHER_LIMIT",
+      "base": "valid-toy-local-pack",
+      "patch": {
+        "streamMatchers": {
+          "twitchCategories": [],
+          "youtubeTitlePatterns": ["/starforge.*/i"]
+        }
+      }
+    },
+    {
+      "id": "hostile-stream-matchers-forbidden-priority",
+      "expect": "invalid",
+      "expectedErrorCode": "FORBIDDEN_FIELD",
+      "base": "valid-toy-local-pack",
+      "patch": {
+        "streamMatchers": {
+          "twitchCategories": ["Toy Card Game"],
+          "youtubeTitlePatterns": [],
+          "priority": 100
+        }
+      }
+    },
+    {
+      "id": "hostile-forbidden-details-field",
+      "expect": "invalid",
+      "expectedErrorCode": "FORBIDDEN_FIELD",
+      "base": "valid-toy-local-pack",
+      "patch": { "details": { "url": "https://cdn.example.com/details.json" } }
+    },
+    {
+      "id": "hostile-unsupported-art-mode",
+      "expect": "invalid",
+      "expectedErrorCode": "UNSUPPORTED_ART_MODE",
+      "base": "valid-toy-local-pack",
+      "patch": { "art": { "mode": "remote" } }
+    },
+    {
+      "id": "hostile-forbidden-onnx-url",
+      "expect": "invalid",
+      "expectedErrorCode": "FORBIDDEN_ONNX_ASSET",
+      "base": "valid-starforge-remote-japanese-pack",
+      "bankPatch": { "overrideUrl": "https://cdn.example.com/evil-detector.onnx" }
+    },
+    {
+      "id": "hostile-accept-tau-out-of-bounds",
+      "expect": "invalid",
+      "expectedErrorCode": "ACCEPT_BOUNDS",
+      "base": "valid-toy-local-pack",
+      "bankPatch": { "overrideAcceptTau": 0.05 }
+    },
+    {
+      "id": "hostile-mixed-url-and-path",
+      "expect": "invalid",
+      "expectedErrorCode": "MIXED_URL_PATH",
+      "base": "valid-toy-local-pack",
+      "bankPatch": { "switchToUrl": "https://cdn.example.com/bank.bin" }
+    }
+  ]
+}

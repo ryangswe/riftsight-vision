@@ -84,7 +84,7 @@ def test_an_empty_unreleased_section_is_refused(tree):
 
 
 def test_a_dirty_tree_is_refused_unless_check(tree):
-    (tree / "docs" / "quickstart.md").write_text("changed\ncardvision 0.14.0rc1\n", encoding="utf-8")
+    (tree / "docs" / "quickstart.md").write_text("changed\ntabletopcv 0.14.0rc1\n", encoding="utf-8")
     with pytest.raises(Refused, match="uncommitted"):
         prepare(tree, "0.14.0rc2", "2026-11-13", check=False)
     assert "changed" in (tree / "docs" / "quickstart.md").read_text(encoding="utf-8")

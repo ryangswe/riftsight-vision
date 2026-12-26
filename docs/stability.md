@@ -14,8 +14,8 @@ These are the public surface: changed only as [versioning](#versioning) and
   `check-catalog`, `check-bank-art`, `build-bank`, `infer`, `build-release`, `verify-release`,
   `convert-release`, `make-composites`, `fetch-textures`, `train-recognizer`, `train-detector`,
   `export`, `evaluate`, `calibrate`, `check-refresh`, `build-features`, `pack-features`,
-  `validate-manifest`, `fetch`, `record-reachable` and `assign-roles`. `cdn`, `refresh` and
-  `build-spatial` are [experimental](#experimental) and not part of this promise. Report text meant for
+  `validate-manifest`, `fetch`, `record-reachable` and `assign-roles`. `cdn`, `refresh`,
+  `build-spatial` and `pack` are [experimental](#experimental) and not part of this promise. Report text meant for
   people may be reworded; the object `next --json` prints keeps its fields and ids, and changes
   its `schemaVersion` when its shape changes.
 - **The files a release is made of:**
@@ -30,12 +30,15 @@ These are the public surface: changed only as [versioning](#versioning) and
   `bank.bin` carries its format version in its eighth byte, under the same rule.
 - **The label manifest format,** `data/manifest.schema.json`.
 - **The browser runtime's exports:**
-  - From `browser/src/index.ts`: `loadRelease`, `createSession`, `analyzeFrame`, `hoverAt`,
-    `toFrameEvidence` (`FrameEvidenceV1`) and the types they use.
+  - From `browser/src/index.ts`: `loadRelease`, `createSession`, `analyzeFrame`, `recognizeImage`,
+    `hoverAt`, `toFrameEvidence` (`FrameEvidenceV1`) and the types they use.
   - From `@tabletopcv/core` (`browser/src/core-entry.ts`) and `@tabletopcv/core/wasm`: the lean
-    standalone core (`loadRelease`, `loadSpatial`, `analyzeFrame`, `Pipeline`, `hoverAt`,
-    `toFrameEvidence`, `EmbeddingRecognizer`, `CardAppearanceScanner`, `scanVideo`, `TileMadGate`,
-    `CropDiffCache`, `configureOrt`, `parseRelease` and their types). Experimental primitives live
+    standalone core (`loadRelease`, `loadSpatial`, `analyzeFrame`, `recognizeImage`, `Pipeline`,
+    `hoverAt`, `toFrameEvidence`, `EmbeddingRecognizer`, `CardAppearanceScanner`, `scanVideo`,
+    `TileMadGate`, `CropDiffCache`, `configureOrt`, `parseRelease`, Pack v1 validators
+    `validatePackManifest` / `validatePackCatalog` / `validatePackBankBytes` /
+    `validatePackSpatialBytes` / `selectPackBank` / `packOrigins` / `matchStreamTitle` /
+    `fetchVerifiedPackBytes`, and their types). Experimental primitives live
     under `@tabletopcv/core/experimental` and unstable low-level helpers under
     `@tabletopcv/core/internal`.
 - **The released models of a given release id.** A model release (for example `201478a00d6ef6ba`)
@@ -92,6 +95,8 @@ a minor release** (0.X.0), not only at 1.0. The changelog names each change.
   and multi-scale `CVSPAT\0\x02` with ViT `patch_tokens` and optional visibility masks),
   `LazyRangeSpatialIndex`, `loadSpatial`, `remote/spatial.ts`, `ProductConfig.capabilities.{spatialStage,focusOnly}`,
   `SPATIAL_OPTIONS`, `FOCUS_ONLY_OPTIONS`, and the browser `SpatialStage` / `parseSpatialIndex` / `Pipeline.setSpatial` API.
+- **`tabletopcv pack`** (`build` and `verify`), and the portable Game Pack v1 manifest schema
+  (`tabletopcv-pack.json`, [pack-spec.md](pack-spec.md)).
 - **4-corner quad detector contract (`13 + C` rows under `arm: "yolox"`):** optional `cls_hand`,
   `nms.polygon: true`, pure-NumPy/TS Polygon NMS and projective homography rectification
   (`cardvision/detect/quad.py`, `browser/src/detector/quad.ts`), `dinov2_224` preprocessing,

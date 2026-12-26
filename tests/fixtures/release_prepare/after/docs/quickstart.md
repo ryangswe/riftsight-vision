@@ -3,5 +3,5 @@
 You should see something like this as the last line:
 
 ```
-cardvision 0.14.0rc2
+tabletopcv 0.14.0rc2
 ```

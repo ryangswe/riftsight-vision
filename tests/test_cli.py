@@ -20,7 +20,7 @@ def test_with_no_arguments_it_lists_the_subcommands(monkeypatch, capsys):
     monkeypatch.setattr(cli, "SUBCOMMANDS", {})
     assert cli.main([]) == 0
     out = capsys.readouterr().out
-    assert f"cardvision {cardvision.__version__}" in out
+    assert f"tabletopcv {cardvision.__version__}" in out
     assert "Available subcommands: none yet." in out
 
 
@@ -28,7 +28,7 @@ def test_version_flag(capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(["--version"])
     assert exit_info.value.code == 0
-    assert capsys.readouterr().out.strip() == f"cardvision {cardvision.__version__}"
+    assert capsys.readouterr().out.strip() == f"tabletopcv {cardvision.__version__}"
 
 
 def test_an_unknown_subcommand_is_refused(capsys):
@@ -63,7 +63,7 @@ def test_with_no_arguments_every_registered_subcommand_is_listed(capsys):
     assert set(SUBCOMMANDS) <= set(cli.SUBCOMMANDS)
     assert cli.main([]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[:2] == [f"cardvision {cardvision.__version__}", "Available subcommands:"]
+    assert lines[:2] == [f"tabletopcv {cardvision.__version__}", "Available subcommands:"]
     listed = {line.split()[0]: line for line in lines[2:] if line.startswith("  ")}  # the rest are group headings
     assert sorted(listed) == sorted(cli.SUBCOMMANDS)
     for name, (summary, _add, _run) in cli.SUBCOMMANDS.items():
@@ -92,7 +92,7 @@ def test_every_subcommand_explains_itself(name, capsys):
         cli.main([name, "--help"])
     assert exit_info.value.code == 0
     out = capsys.readouterr().out
-    assert out.startswith(f"usage: cardvision {name}") and cli.SUBCOMMANDS[name][0] in " ".join(out.split())
+    assert out.startswith(f"usage: tabletopcv {name}") and cli.SUBCOMMANDS[name][0] in " ".join(out.split())
     parser = cli.build_parser()
     children = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction)).choices
     for action in children[name]._actions:

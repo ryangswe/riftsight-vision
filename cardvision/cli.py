@@ -27,6 +27,7 @@ from cardvision.spatial.commands import COMMANDS as SPATIAL_COMMANDS
 from cardvision.import_catalog import cli as import_catalog_cli
 from cardvision.infer import cli as infer_cli
 from cardvision import next_step as next_cli
+from cardvision.pack.commands import COMMANDS as PACK_COMMANDS
 from cardvision.refresh import commands as refresh_cli
 from cardvision.train_detector import cli as train_detector_cli
 from cardvision.train_recognizer import cli as train_recognizer_cli
@@ -41,6 +42,7 @@ SUBCOMMANDS: dict[str, Subcommand] = {
     **DATA_COMMANDS,  # validate-manifest, assign-roles, fetch, record-reachable
     **GEOMETRIC_COMMANDS,  # build-features, pack-features (the optional geometric stage)
     **SPATIAL_COMMANDS,  # build-spatial (compact zero-OpenCV spatial.bin booster)
+    **PACK_COMMANDS,  # pack (build and verify portable Game Pack v1 bundles)
     **CDN_COMMANDS,  # cdn (publishing a release, its settings and card images to a host of your own)
     "check-catalog": (CHECK_CATALOG_SUMMARY, check_catalog_arguments, check_catalog_run),
     "calibrate": (calibrate_cli.SUMMARY, calibrate_cli.add_arguments, calibrate_cli.run),
@@ -61,7 +63,7 @@ SUBCOMMANDS: dict[str, Subcommand] = {
 # (tests/test_cli.py pins it); a command registered but not listed here is shown under "Other".
 GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Start here", ("next", "try", "import-catalog", "check-catalog", "check-bank-art", "build-bank", "infer", "build-release",
-                    "verify-release", "convert-release", "fetch-weights")),
+                    "verify-release", "convert-release", "pack", "fetch-weights")),
     ("Train", ("make-composites", "fetch-textures", "train-recognizer", "train-detector", "export")),
     ("Measure", ("evaluate", "calibrate", "check-refresh", "build-features", "pack-features", "build-spatial")),
     ("Data", ("validate-manifest", "fetch", "record-reachable", "assign-roles")),
@@ -86,10 +88,10 @@ def available_subcommands() -> str:
 
 def build_parser() -> argparse.ArgumentParser:
     """The argument parser, with one sub-parser per registered subcommand."""
-    parser = argparse.ArgumentParser(prog="cardvision", description="Card detection and recognition tools.",
+    parser = argparse.ArgumentParser(prog="tabletopcv", description="Card detection and recognition tools.",
                                      epilog=available_subcommands(),
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--version", action="version", version=f"cardvision {__version__}")
+    parser.add_argument("--version", action="version", version=f"tabletopcv {__version__}")
     if SUBCOMMANDS:
         sub = parser.add_subparsers(dest="command", metavar="COMMAND")
         for name, (summary, add_arguments, run) in sorted(SUBCOMMANDS.items()):
@@ -104,7 +106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     run = getattr(args, "_run", None)
     if run is None:
-        print(f"cardvision {__version__}")
+        print(f"tabletopcv {__version__}")
         print(available_subcommands())
         return 0
     return run(args)

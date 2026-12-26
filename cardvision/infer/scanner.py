@@ -176,15 +176,13 @@ class ScanStep:
 
 
 def _append_bounded_box(boxes: list[AppearanceBox], entry: AppearanceBox, limit: int) -> None:
+    cap = max(3, limit)
     boxes.append(entry)
-    if len(boxes) <= limit:
+    if len(boxes) <= cap:
         return
     best_idx = max(range(len(boxes)), key=lambda i: boxes[i].score)
     remove_idx = 2 if best_idx == 1 else 1
-    if remove_idx < len(boxes) - 1:
-        boxes.pop(remove_idx)
-    else:
-        boxes.pop(1)
+    boxes.pop(remove_idx)
 
 
 class CardAppearanceScanner:
@@ -205,7 +203,7 @@ class CardAppearanceScanner:
         self._disappear_after_sec = max(0.0, float(opts.disappear_after_sec))
         self._cooldown_sec = max(0.0, float(opts.cooldown_sec))
         self._tile_mad_threshold = float(opts.tile_mad_threshold)
-        self._max_boxes = max(1, int(opts.max_boxes_per_appearance))
+        self._max_boxes = max(3, int(opts.max_boxes_per_appearance))
         self._discontinuity_forward_sec = float(opts.discontinuity_forward_sec)
         self._on_event = opts.on_event
 
@@ -214,7 +212,7 @@ class CardAppearanceScanner:
         self._last_t: float | None = None
         self._has_analyzed = False
         self._config_dirty = False
-        self._active: dict[str, tuple[CardAppearance, float]] = {}
+        self._active: dict[str, tuple[CardAppearance, float, bool]] = {}
         self._pending: dict[str, list[tuple[float, str | None, float, NormalizedRect]]] = {}
         self._suppressed_until: dict[str, float] = {}
         self._all: list[CardAppearance] = []
@@ -259,12 +257,12 @@ class CardAppearanceScanner:
         self._suppressed_until.pop(card_id, None)
 
     def active(self) -> tuple[CardAppearance, ...]:
-        return tuple(app.copy() for app, _ in self._active.values())
+        return tuple(app.copy() for app, _, _ in self._active.values())
 
     def suggestions(self, max_count: int | None = None, now_sec: float | None = None) -> tuple[CardAppearance, ...]:
         t = (self._last_t or 0.0) if now_sec is None else now_sec
         out: list[CardAppearance] = []
-        for card_id, (app, _) in self._active.items():
+        for card_id, (app, _, _) in self._active.items():
             until = self._suppressed_until.get(card_id)
             if until is not None:
                 if t < until:
@@ -309,16 +307,24 @@ class CardAppearanceScanner:
                 self._has_analyzed = False
         self._last_t = t_sec
 
+        has_pending = bool(self._pending)
+        has_missed_active = any(not seen_last for _, _, seen_last in self._active.values())
         sig: np.ndarray | None = None
         shape = (int(rgb.shape[0]), int(rgb.shape[1]))
         if self._tile_mad_threshold > 0 and not self._config_dirty:
             sig = _tile_signature(rgb)
-            if self._has_analyzed and self._last_sig is not None and self._last_shape == shape:
+            if (
+                self._has_analyzed
+                and self._last_sig is not None
+                and self._last_shape == shape
+                and not has_pending
+                and not has_missed_active
+            ):
                 mad = max_tile_mad(self._last_sig, sig, _excluded_tile_mask(self._exclude_rects))
                 if mad < self._tile_mad_threshold:
-                    for cid, (app, _) in list(self._active.items()):
+                    for cid, (app, _, _) in list(self._active.items()):
                         app.t_last_sec = t_sec
-                        self._active[cid] = (app, t_sec)
+                        self._active[cid] = (app, t_sec, True)
                     return ScanStep(
                         result=None,
                         static_skipped=True,
@@ -366,14 +372,14 @@ class CardAppearanceScanner:
 
         for card_id, (cname, score, nbox) in seen.items():
             if card_id in self._active:
-                app, _ = self._active[card_id]
+                app, _, _ = self._active[card_id]
                 app.t_last_sec = t_sec
                 app.sightings += 1
                 if score > app.best_score:
                     app.best_score = score
                 app.box = nbox
                 _append_bounded_box(app.boxes, AppearanceBox(t_sec, nbox, score), self._max_boxes)
-                self._active[card_id] = (app, t_sec)
+                self._active[card_id] = (app, t_sec, True)
                 self._emit(events, "update", app)
                 continue
 
@@ -397,15 +403,16 @@ class CardAppearanceScanner:
                     boxes=boxes,
                     active=True,
                 )
-                self._active[card_id] = (app, t_sec)
+                self._active[card_id] = (app, t_sec, True)
                 self._all.append(app)
                 self._emit(events, "appear", app)
             else:
                 self._pending[card_id] = fresh
 
-        for card_id, (app, last_non_static) in list(self._active.items()):
+        for card_id, (app, last_non_static, _seen_last) in list(self._active.items()):
             if card_id in seen:
                 continue
+            self._active[card_id] = (app, last_non_static, False)
             if t_sec - last_non_static >= self._disappear_after_sec:
                 app.active = False
                 self._active.pop(card_id, None)
@@ -430,7 +437,7 @@ class CardAppearanceScanner:
         )
 
     def _close_all_active(self, events: list[AppearanceEvent]) -> None:
-        for card_id, (app, _) in list(self._active.items()):
+        for card_id, (app, _, _) in list(self._active.items()):
             app.active = False
             self._active.pop(card_id, None)
             self._emit(events, "disappear", app)

@@ -237,7 +237,13 @@ describe("TileMadGate excludeRects masking & CardAppearanceScanner / scanVideo",
     const candA = mkCand(20, 20, 40, 40);
     const candOverlay = mkCand(110, 5, 40, 40);
     const candB = mkCand(20, 70, 40, 40);
-    boxesByCall.push([candA, candOverlay], [candA, candB], [candB], [candB]);
+    // Call 0 (t=0): Card A pending (1/2)
+    // Call 1 (t=1): Static scene, pending forces verification -> Card A confirms (2/2)!
+    // (t=1.5): Identical board with only excluded overlay changing -> NO pending/missed -> TileMadGate static-skips!
+    // Call 2 (t=2): Card B enters, Card A unchanged -> CropDiffCache reuses Card A
+    // Call 3 (t=3): Card A absent (missed), Card B confirms (2/2)
+    // Call 4 (t=8): Card A absent >= disappearAfterSec -> emits disappear
+    boxesByCall.push([candA, candOverlay], [candA, candOverlay], [candA, candB], [candB], [candB]);
 
     const emitted: string[] = [];
     const scanner = new CardAppearanceScanner(pipeline, {
@@ -261,23 +267,33 @@ describe("TileMadGate excludeRects masking & CardAppearanceScanner / scanVideo",
     expect(s0.analysis?.boxes[0]?.face?.topK).toHaveLength(2);
     expect(s0.active).toHaveLength(0); // Needs confirmFrames=2
 
-    // t=1: Only excluded overlay region changed -> TileMadGate skips detector + recognizer!
+    // t=1: Pending sighting forces verification even on a static board (no 2-hit starvation),
+    // confirming CARD-A cleanly while CropDiffCache avoids re-embedding it!
     const s1 = await scanner.push(f1, 1);
-    expect(s1.staticSkipped).toBe(true);
-    expect(detectCalls).toBe(1);
+    expect(s1.staticSkipped).toBe(false);
+    expect(detectCalls).toBe(2);
+    expect(embedCalls).toBe(1); // CropDiffCache saved re-embedding Card A!
+    expect(emitted).toEqual(["appear:CARD-A"]);
+    expect(s1.suggestions.map((a) => a.cardId)).toEqual(["CARD-A"]);
+
+    // t=1.5: Now settled (no pending sightings, no missed active cards) and only excluded overlay changed -> static skip!
+    const f1b = solidFrame(160, 120, 10, 10, 10);
+    paintRect(f1b, 20, 20, 40, 40, 40, 40, 40);
+    paintRect(f1b, 110, 5, 40, 40, 190, 190, 190);
+    const s1b = await scanner.push(f1b, 1.5);
+    expect(s1b.staticSkipped).toBe(true);
+    expect(detectCalls).toBe(2);
     expect(embedCalls).toBe(1);
 
-    // t=2: Card B enters, Card A unchanged -> Card A hits CropDiffCache (0 embed), Card B embeds (1 embed), Card A confirms!
+    // t=2: Card B enters, Card A unchanged -> Card A hits CropDiffCache (0 embed), Card B embeds (1 embed)!
     const s2 = await scanner.push(f2, 2);
     expect(s2.staticSkipped).toBe(false);
-    expect(detectCalls).toBe(2);
+    expect(detectCalls).toBe(3);
     expect(embedCalls).toBe(2); // CropDiffCache saved re-embedding Card A!
-    expect(emitted).toEqual(["appear:CARD-A"]);
-    expect(s2.suggestions.map((a) => a.cardId)).toEqual(["CARD-A"]);
 
     // Hover override on cached frame with full bank & topK=3 works with 0 detector calls!
     const hover = await pipeline.hoverCached({ x: 30, y: 80 }, { allowlist: undefined, topK: 3 });
-    expect(detectCalls).toBe(2);
+    expect(detectCalls).toBe(3);
     expect(hover?.boxes[1]?.face?.topK).toHaveLength(3);
 
     // Suppress CARD-A for 30s -> disappears from suggestions immediately!
@@ -326,5 +342,117 @@ describe("TileMadGate excludeRects masking & CardAppearanceScanner / scanVideo",
     );
     expect(appearances).toHaveLength(1);
     expect(appearances[0]).toMatchObject({ cardId: "CARD-A", name: "Alpha", tFirstSec: 1.0, tLastSec: 2.0, sightings: 2, active: false });
+  });
+
+  it("clamps maxBoxesPerAppearance >= 3 so appendBoundedBox never drops the best-scoring box", async () => {
+    const { bank, names } = makeBank();
+    const candA: Candidate = { aabb: { x: 20, y: 20, width: 40, height: 40 }, rect: { cx: 40, cy: 40, w: 40, h: 40, angle: 0 }, score: 0.9, cls: 0 };
+    // Scores across 5 frames: 0.70 (first), 0.99 (best at idx 1), 0.72, 0.74, 0.75 (newest).
+    const vectors: Array<[number, number, number, number]> = [
+      unitVec(0.7, 0, 0, 0.714),
+      unitVec(0.995, 0, 0, 0.1),
+      unitVec(0.72, 0, 0, 0.694),
+      unitVec(0.74, 0, 0, 0.673),
+      unitVec(0.75, 0, 0, 0.661),
+    ];
+    let call = 0;
+    const pipeline = new Pipeline({
+      detector: { lastTimings: null, async propose() { return [candA]; } },
+      embedder: {
+        async embedBatch(_b, n) {
+          const v = vectors[Math.min(call++, vectors.length - 1)]!;
+          const out = new Float32Array(n * 4);
+          for (let i = 0; i < n; i++) out.set(v, i * 4);
+          return out;
+        },
+      },
+      bank,
+      names,
+      identityGroups: { version: 1, groups: [["CARD-A", "CARD-A-P"]], representative: new Map([["CARD-A-P", "CARD-A"]]) },
+      accept: { tau: 0.62, delta: 0.05, rotationRetry: false },
+      minCropPx: 20,
+    });
+
+    for (const requestedMax of [1, 2]) {
+      call = 0;
+      const scanner = new CardAppearanceScanner(pipeline, {
+        confirmFrames: 1,
+        maxBoxesPerAppearance: requestedMax,
+        tileMadThreshold: 0,
+        reuseCropDiff: false,
+      });
+      const frame = solidFrame(100, 100, 50);
+      for (let i = 0; i < 5; i++) await scanner.push(frame, i);
+      const app = scanner.finish()[0]!;
+      expect(app.boxes).toHaveLength(3);
+      expect(app.boxes[0]!.tSec).toBe(0); // first preserved
+      expect(app.boxes.some((b) => b.tSec === 1 && b.score > 0.99)).toBe(true); // best preserved!
+      expect(app.boxes.at(-1)!.tSec).toBe(4); // newest preserved
+    }
+  });
+
+  it("verifies missed active cards on static frames so tLastSec never stretches infinitely past disappearAfterSec", async () => {
+    const { bank, names } = makeBank();
+    const candA: Candidate = { aabb: { x: 20, y: 20, width: 40, height: 40 }, rect: { cx: 40, cy: 40, w: 40, h: 40, angle: 0 }, score: 0.9, cls: 0 };
+    // t=0: A seen; t=1: A seen (confirmed on static scene!); t=2: A removed (non-static empty frame, missed);
+    // t=3..6: identical empty static frames -> MUST NOT static-skip-stretch tLastSec; MUST disappear at t=5 (5 - 1 >= 4) with tLastSec === 1!
+    const schedule: Candidate[][] = [[candA], [candA], [], [], [], [], []];
+    let detIdx = 0;
+    const pipeline = new Pipeline({
+      detector: { lastTimings: null, async propose() { return schedule[Math.min(detIdx++, schedule.length - 1)]!; } },
+      embedder: {
+        async embedBatch(_b, n) {
+          const out = new Float32Array(n * 4);
+          for (let i = 0; i < n; i++) out[i * 4] = 1;
+          return out;
+        },
+      },
+      bank,
+      names,
+      identityGroups: { version: 1, groups: [["CARD-A", "CARD-A-P"]], representative: new Map([["CARD-A-P", "CARD-A"]]) },
+      accept: { tau: 0.62, delta: 0.05, rotationRetry: false },
+      minCropPx: 20,
+    });
+
+    const boardWithCard = solidFrame(100, 100, 20);
+    paintRect(boardWithCard, 20, 20, 40, 40, 200, 200, 200);
+    const emptyBoard = solidFrame(100, 100, 20);
+
+    const scanner = new CardAppearanceScanner(pipeline, {
+      confirmFrames: 2,
+      confirmWindowSec: 3.0,
+      disappearAfterSec: 4.0,
+      tileMadThreshold: 3.0,
+      discontinuityForwardSec: 10.0,
+    });
+
+    expect((await scanner.push(boardWithCard, 0)).active).toHaveLength(0); // pending 1/2
+    // Static frame at t=1 forces verification for pending sighting -> confirms!
+    const c1 = await scanner.push(boardWithCard, 1);
+    expect(c1.staticSkipped).toBe(false);
+    expect(c1.events.map((e) => e.kind)).toEqual(["appear"]);
+
+    // t=2: card leaves table (non-static), missed on this frame; still within disappearAfterSec (2 - 1 < 4)
+    const c2 = await scanner.push(emptyBoard, 2);
+    expect(c2.staticSkipped).toBe(false);
+    expect(c2.active).toHaveLength(1);
+    expect(c2.active[0]!.tLastSec).toBe(1);
+
+    // t=3 & t=4: static empty board -> must verify (not static-skip!) and must NOT advance tLastSec past 1!
+    const c3 = await scanner.push(emptyBoard, 3);
+    expect(c3.staticSkipped).toBe(false);
+    expect(c3.active[0]!.tLastSec).toBe(1);
+
+    // t=5: 5 - 1 >= 4.0 -> emits disappear with true tLastSec === 1!
+    const c5 = await scanner.push(emptyBoard, 5);
+    expect(c5.staticSkipped).toBe(false);
+    expect(c5.active).toHaveLength(0);
+    expect(c5.events).toHaveLength(1);
+    expect(c5.events[0]!.kind).toBe("disappear");
+    expect(c5.events[0]!.appearance.tLastSec).toBe(1);
+
+    // t=6: now activeMap and pendingMap are both empty -> static skip resumes!
+    const c6 = await scanner.push(emptyBoard, 6);
+    expect(c6.staticSkipped).toBe(true);
   });
 });

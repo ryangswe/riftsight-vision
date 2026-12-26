@@ -2,9 +2,11 @@
 // Load a release and analyze frames with it, in the thread that calls: a page, a worker, or
 // Node. A session (session.ts) does the same inside a worker and adds the scheduling.
 
+import { analysisSize, type AnalysisWidth } from "./capture.js";
 import type { Frame } from "./detector/detector.js";
 import { Detector } from "./detector/detector.js";
 import { Embedder } from "./embedder.js";
+import { type FrameEvidenceV1, toFrameEvidence } from "./frame-evidence.js";
 import { configureOrt, ortWebVersion, type SessionSetup, takeSessionFailures } from "./ort.js";
 import type { Cv } from "./geometric/features.js";
 import { type GeometricStage, openGeometricStage, type StageIndex, type StageVoter, voteIdentities } from "./geometric/stage.js";
@@ -239,6 +241,98 @@ export async function loadRelease(releaseUrl: string | URL, options: LoadOptions
  */
 export function analyzeFrame(loaded: LoadedRelease, frame: Frame, videoTimeSec?: number, options?: AnalyzeOptions): Promise<FrameAnalysis> {
   return loaded.pipeline.analyze(frame, videoTimeSec, options);
+}
+
+/** Input accepted by `recognizeImage`: raw RGBA `Frame`/`ImageData` (Node, Worker, Browser)
+ *  or any browser drawable image/video/canvas/bitmap source. */
+export type RecognizeImageSource =
+  | Frame
+  | HTMLImageElement
+  | HTMLVideoElement
+  | ImageBitmap
+  | HTMLCanvasElement
+  | OffscreenCanvas;
+
+/** Stateless single-image options for `recognizeImage` (temporal tracking is always disabled). */
+export type RecognizeImageOptions = Omit<AnalyzeOptions, "tracks" | "reuseCropDiff" | "discontinuityForwardSec">;
+
+function isRawFrame(source: RecognizeImageSource): source is Frame {
+  return (
+    typeof source === "object" &&
+    source !== null &&
+    "data" in source &&
+    "width" in source &&
+    "height" in source &&
+    (source.data instanceof Uint8ClampedArray || source.data instanceof Uint8Array)
+  );
+}
+
+function drawableSize(source: Exclude<RecognizeImageSource, Frame>): { width: number; height: number } {
+  if (typeof HTMLVideoElement !== "undefined" && source instanceof HTMLVideoElement) {
+    return { width: source.videoWidth, height: source.videoHeight };
+  }
+  if (typeof HTMLImageElement !== "undefined" && source instanceof HTMLImageElement) {
+    return { width: source.naturalWidth, height: source.naturalHeight };
+  }
+  return { width: source.width, height: source.height };
+}
+
+function sourceToFrame(source: RecognizeImageSource, analysisWidth?: AnalysisWidth): Frame {
+  if (isRawFrame(source)) {
+    if (!(source.width > 0 && source.height > 0)) {
+      throw new RangeError(`recognizeImage source frame must have positive dimensions (got ${source.width}x${source.height})`);
+    }
+    if (source.data.length !== source.width * source.height * 4) {
+      throw new RangeError(`recognizeImage source frame RGBA buffer length ${source.data.length} != ${source.width * source.height * 4}`);
+    }
+    return source;
+  }
+  const native = drawableSize(source);
+  if (!(native.width > 0 && native.height > 0)) {
+    throw new RangeError(`recognizeImage source has zero dimensions (${native.width}x${native.height})`);
+  }
+  const target = analysisSize(native.width, native.height, analysisWidth);
+  if (typeof OffscreenCanvas !== "undefined") {
+    const canvas = new OffscreenCanvas(target.width, target.height);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("recognizeImage could not acquire a 2D OffscreenCanvas context");
+    ctx.drawImage(source, 0, 0, target.width, target.height);
+    const img = ctx.getImageData(0, 0, target.width, target.height);
+    return { data: img.data, width: img.width, height: img.height };
+  }
+  if (typeof document !== "undefined") {
+    const canvas = document.createElement("canvas");
+    canvas.width = target.width;
+    canvas.height = target.height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("recognizeImage could not acquire a 2D canvas context");
+    ctx.drawImage(source, 0, 0, target.width, target.height);
+    const img = ctx.getImageData(0, 0, target.width, target.height);
+    return { data: img.data, width: img.width, height: img.height };
+  }
+  throw new Error("recognizeImage needs a raw RGBA Frame in environments without Canvas");
+}
+
+/**
+ * Stateless single-image recognition returning canonical `FrameEvidenceV1` (with `releaseId` /
+ * `recognizerId` metadata and zero temporal tracking states). Accepts a raw RGBA `Frame` or any
+ * browser image/video/canvas/bitmap source and scales drawable inputs to `analysisWidth`.
+ */
+export async function recognizeImage(
+  loaded: Pick<LoadedRelease, "release" | "pipeline">,
+  source: RecognizeImageSource,
+  options?: RecognizeImageOptions,
+): Promise<FrameEvidenceV1> {
+  const frame = sourceToFrame(source, loaded.release.runtime.analysisWidth);
+  const analysis = await loaded.pipeline.analyze(frame, 0, {
+    ...options,
+    tracks: false,
+    reuseCropDiff: false,
+  });
+  return toFrameEvidence(analysis, 0, null, {
+    releaseId: loaded.release.id,
+    recognizerId: loaded.release.recognizer.version,
+  });
 }
 
 /** The loaders of a geometric stage's three parts. */
