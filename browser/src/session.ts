@@ -100,6 +100,8 @@ export interface SessionOptions {
   /** URL of a zero-OpenCV `spatial.json` settings document or `spatial.bin` index. Optional and
    *  off by default. Requires no WebGPU and no OpenCV.js; `status().spatial` reports its state. */
   spatialUrl?: string | URL;
+  /** Expected SHA-256 of the `spatial.json` settings document when `spatialUrl` names a JSON file. */
+  spatialSettingsSha256?: string;
   /** Expected SHA-256 of `spatial.bin` (verified on eager fetches and 200 OK Range fallbacks). */
   spatialIndexSha256?: string;
   /** True (default for HTTP URLs) uses HTTP 206 Range slicing; false fetches eagerly. */
@@ -308,6 +310,7 @@ export function createSession(source: FrameSource, options: SessionOptions): Ses
     ...(options.geometricManifestSha256 !== undefined ? { geometricManifestSha256: options.geometricManifestSha256 } : {}),
     ...(options.geometricWatchdog === false ? { geometricWatchdog: false } : {}),
     ...(options.spatialUrl !== undefined ? { spatialUrl: new URL(options.spatialUrl, location.href).href } : {}),
+    ...(options.spatialSettingsSha256 !== undefined ? { spatialSettingsSha256: options.spatialSettingsSha256 } : {}),
     ...(options.spatialIndexSha256 !== undefined ? { spatialIndexSha256: options.spatialIndexSha256 } : {}),
     ...(options.spatialLazy !== undefined ? { spatialLazy: options.spatialLazy } : {}),
     ...(options.spatialWatchdog === false ? { spatialWatchdog: false } : {}),

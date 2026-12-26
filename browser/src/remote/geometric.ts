@@ -116,7 +116,14 @@ export async function checkRemoteGeometric(field: GeometricField, stageOn: boole
 /** The bundled release chosen before anything was fetched (rules 1-5): its own request, stage
  *  included. Any other reason is a fallback from a remote release (rules 6-9). */
 export function chosenBeforeFetch(reason: string): boolean {
-  return reason === "absent" || reason === "version" || reason === "same-as-bundled" || reason.startsWith("malformed:") || reason.startsWith("skipped:");
+  return (
+    reason === "absent" ||
+    reason === "version" ||
+    reason === "same-as-bundled" ||
+    reason === "webgpu-required" ||
+    reason.startsWith("malformed:") ||
+    reason.startsWith("skipped:")
+  );
 }
 
 /** The bundled release's request for a page that fell back from a remote release: the stage stays

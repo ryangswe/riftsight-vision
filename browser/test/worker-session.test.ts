@@ -242,6 +242,18 @@ describe("a remote release", () => {
     expect(b.out.skips).toEqual([]);
   });
 
+  it("10: a deterministic WebGPU refusal after 'preparing' on a requiresWebGpu pointer is recorded", async () => {
+    const gpuChoice: RemoteReleaseChoice = {
+      ...(remoteChoice() as Extract<RemoteReleaseChoice, { source: "remote" }>),
+      pointer: { ...pointer, requiresWebGpu: true },
+    };
+    const t = await setup(gpuChoice);
+    t.out.workers[0]!.reply({ kind: "release-progress", phase: "preparing" });
+    t.out.workers[0]!.reply(statusFail("detector: WebGPU shader compilation failed"));
+    expect(t.out.skips).toEqual(["runtime:detector: WebGPU shader compilation failed"]);
+    expect(isBundled(t.out.workers[1]!)).toBe(true);
+  });
+
   it("10: a worker that never started falls back, not recorded", async () => {
     const t = await setup(remoteChoice());
     t.out.workers[0]!.fail("script error");
@@ -924,5 +936,22 @@ describe("geometricLoad", () => {
     loaded(w);
     session.pointed();
     expect(stageRequests(w)).toEqual([{ kind: "load-stage", geometricUrl: "geometric.json", geometricManifestSha256: "c".repeat(64) }]);
+  });
+
+  it("suspend() strips spatialSettingsSha256 alongside other spatial fields once spatial is off", () => {
+    const withSpatial: LoadRequest = {
+      ...bundledLoad,
+      spatialUrl: "https://cdn.example/spatial.json",
+      spatialSettingsSha256: "e".repeat(64),
+      spatialIndexSha256: "d".repeat(64),
+      spatialLazy: true,
+    };
+    const { session, out } = harness({ loadRequest: withSpatial, keepLoadRequest: true });
+    const w0 = out.workers[0]!;
+    loaded(w0);
+    w0.reply({ kind: "spatial-status", state: "off", reason: "load-failed: sha", bytes: null });
+    expect(session.suspend()).toBe(true);
+    session.resume();
+    expect(out.workers[1]!.posted[0]).toEqual(bundledLoad);
   });
 });

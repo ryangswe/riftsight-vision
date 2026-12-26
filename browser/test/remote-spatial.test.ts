@@ -61,6 +61,7 @@ describe("remote spatial pointer (rules S1-S3)", () => {
     expect(ok).toEqual({
       ok: true,
       url: `https://cdn.example/vision/releases/${ID}/spatial.json`,
+      settingsSha256: docSha,
       indexSha256: SHA_B,
     });
     expect(spatialLine("toy", ID, ok)).toContain("source=remote reason=ok");
@@ -107,6 +108,7 @@ describe("remote spatial pointer (rules S1-S3)", () => {
       kind: "load" as const,
       releaseUrl: "release/release.json",
       spatialUrl: "release/spatial.json",
+      spatialSettingsSha256: SHA_B,
       spatialIndexSha256: SHA_A,
     };
     expect(spatialFallbackRequest(bundled, parseSpatialPointer(raw))).toEqual({ kind: "load", releaseUrl: "release/release.json" });

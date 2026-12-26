@@ -124,6 +124,8 @@ export type WorkerRequest =
       /** Zero-OpenCV `spatial.bin` or `spatial.json` URL for mid-layer spatial-patch verification.
        *  Requires no WebGPU and no OpenCV.js; loads after the release and joins between frames. */
       spatialUrl?: string;
+      /** Expected SHA-256 of the `spatial.json` settings document when `spatialUrl` names a JSON settings file. */
+      spatialSettingsSha256?: string;
       /** Expected SHA-256 of `spatial.bin` (verified on eager fetches and 200 OK Range fallbacks). */
       spatialIndexSha256?: string;
       /** True (default for HTTP URLs) uses HTTP 206 Range slicing; false fetches eagerly. */
@@ -146,6 +148,7 @@ export type WorkerRequest =
   | {
       kind: "load-spatial";
       spatialUrl: string;
+      spatialSettingsSha256?: string;
       spatialIndexSha256?: string;
       spatialLazy?: boolean;
     }

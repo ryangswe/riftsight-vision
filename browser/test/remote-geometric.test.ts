@@ -141,7 +141,7 @@ describe("which bundled request a page uses", () => {
   const pointer = (manifestSha256: string): GeometricField => ({ kind: "pointer", geometric: { path: `vision/releases/${ID}/geometric.json`, sha256: "a".repeat(64), manifestSha256 } });
 
   it("rules 1-5 (nothing fetched) keep the bundled request, stage included", () => {
-    for (const reason of ["absent", "version", "same-as-bundled", "malformed:id", "skipped:doc-sha"]) expect(chosenBeforeFetch(reason)).toBe(true);
+    for (const reason of ["absent", "version", "same-as-bundled", "webgpu-required", "malformed:id", "skipped:doc-sha"]) expect(chosenBeforeFetch(reason)).toBe(true);
     for (const reason of ["unreachable", "http-404", "doc-sha", "doc-shape", "unreachable:bank.json", "file-sha:catalog.json", "catalog-unreadable", "unexpected:x"]) expect(chosenBeforeFetch(reason)).toBe(false);
   });
 

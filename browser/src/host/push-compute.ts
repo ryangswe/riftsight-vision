@@ -94,13 +94,14 @@ function splitGeometric(request: LoadRequest): { load: LoadRequest; stage: Extra
 }
 
 function splitSpatial(request: LoadRequest): { load: LoadRequest; stage: Extract<WorkerRequest, { kind: "load-spatial" }> } | null {
-  const { spatialUrl, spatialIndexSha256, spatialLazy, ...load } = request;
+  const { spatialUrl, spatialSettingsSha256, spatialIndexSha256, spatialLazy, ...load } = request;
   if (spatialUrl === undefined) return null;
   return {
     load,
     stage: {
       kind: "load-spatial",
       spatialUrl,
+      ...(spatialSettingsSha256 !== undefined ? { spatialSettingsSha256 } : {}),
       ...(spatialIndexSha256 !== undefined ? { spatialIndexSha256 } : {}),
       ...(spatialLazy !== undefined ? { spatialLazy } : {}),
     },
@@ -326,7 +327,9 @@ export function startPushHostCompute(env: PushHostComputeEnv): PushHostCompute {
             return;
           } else {
             const why = reply.error ?? "no reason given";
-            if (refusalRecorded(why, sawPreparing)) env.release?.recordSkip?.(t.pointer, `runtime:${why.slice(0, 120)}`);
+            if (refusalRecorded(why, sawPreparing, { requiresWebGpu: t.pointer.requiresWebGpu === true })) {
+              env.release?.recordSkip?.(t.pointer, `runtime:${why.slice(0, 120)}`);
+            }
             fallBackToBundled(`runtime:${why}`);
             return;
           }

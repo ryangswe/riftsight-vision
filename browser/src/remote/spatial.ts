@@ -60,7 +60,7 @@ export interface SpatialRemoteDeps {
 }
 
 export type SpatialCheck =
-  | { ok: true; url: string; indexSha256: string }
+  | { ok: true; url: string; settingsSha256: string; indexSha256: string }
   | { ok: false; reason: "spatial-setting" | "spatial-absent" | `spatial-malformed:${string}` | "spatial-unreachable" | "spatial-sha" | "spatial-shape" };
 
 /** Rules S1 and S2: the spatial stage's part of a remote release load request, or why it is off. */
@@ -108,7 +108,7 @@ export async function checkRemoteSpatial(field: SpatialField, stageOn: boolean, 
   ) {
     return { ok: false, reason: "spatial-shape" };
   }
-  return { ok: true, url, indexSha256: s.indexSha256 };
+  return { ok: true, url, settingsSha256: s.sha256, indexSha256: s.indexSha256 };
 }
 
 /** Bundled fallback request when falling back from a remote release: keeps bundled spatial only if
@@ -118,7 +118,7 @@ export function spatialFallbackRequest(bundled: LoadRequest, field: SpatialField
   if (bundled.spatialIndexSha256 !== undefined && (pointerIndex === null || pointerIndex === bundled.spatialIndexSha256)) {
     return bundled;
   }
-  const { spatialUrl: _url, spatialIndexSha256: _sha, spatialLazy: _lazy, ...plain } = bundled;
+  const { spatialUrl: _url, spatialSettingsSha256: _settingsSha, spatialIndexSha256: _sha, spatialLazy: _lazy, spatialWatchdog: _wd, ...plain } = bundled;
   return plain;
 }
 

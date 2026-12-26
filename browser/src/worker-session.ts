@@ -64,6 +64,7 @@ export function plainLoad(request: LoadRequest): LoadRequest {
     geometricManifestSha256: _sha,
     geometricWatchdog: _watchdog,
     spatialUrl: _sUrl,
+    spatialSettingsSha256: _sSettingsSha,
     spatialIndexSha256: _sSha,
     spatialLazy: _sLazy,
     spatialWatchdog: _sWatchdog,
@@ -95,13 +96,14 @@ function splitStage(request: LoadRequest): { load: LoadRequest; stage: Extract<W
 /** The load request without the spatial stage, and the stage as its own request: what a worker gets
  *  with `spatialLoad: "pointer"`. Null without a spatial stage. */
 function splitSpatial(request: LoadRequest): { load: LoadRequest; stage: Extract<WorkerRequest, { kind: "load-spatial" }> } | null {
-  const { spatialUrl, spatialIndexSha256, spatialLazy, ...load } = request;
+  const { spatialUrl, spatialSettingsSha256, spatialIndexSha256, spatialLazy, ...load } = request;
   if (spatialUrl === undefined) return null;
   return {
     load,
     stage: {
       kind: "load-spatial",
       spatialUrl,
+      ...(spatialSettingsSha256 !== undefined ? { spatialSettingsSha256 } : {}),
       ...(spatialIndexSha256 !== undefined ? { spatialIndexSha256 } : {}),
       ...(spatialLazy !== undefined ? { spatialLazy } : {}),
     },
@@ -362,7 +364,9 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
       return false;
     }
     const why = reply.error ?? "no reason given";
-    if (refusalRecorded(why, sawPreparing)) env.recordSkip?.(t.pointer, `runtime:${why.slice(0, 120)}`);
+    if (refusalRecorded(why, sawPreparing, { requiresWebGpu: t.pointer.requiresWebGpu === true })) {
+      env.recordSkip?.(t.pointer, `runtime:${why.slice(0, 120)}`);
+    }
     fallBack(`runtime:${why}`);
     return false;
   };
@@ -531,7 +535,7 @@ export function createWorkerSession(env: WorkerSessionEnv): WorkerSession {
         nextResume = rest;
       }
       if (spatialOff) {
-        const { spatialUrl: _u, spatialIndexSha256: _s, spatialLazy: _l, spatialWatchdog: _w, ...rest } = nextResume;
+        const { spatialUrl: _u, spatialSettingsSha256: _ss, spatialIndexSha256: _s, spatialLazy: _l, spatialWatchdog: _w, ...rest } = nextResume;
         nextResume = rest;
       }
       resumeRequest = nextResume;
