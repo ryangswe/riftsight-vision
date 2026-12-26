@@ -36,7 +36,7 @@ process as one diagram and picks the page for you.
 ## Measured on another game: the One Piece Card Game
 
 The steps of this guide were followed for a second card game, the One Piece Card Game. Its
-catalog, bank, weights and labels live in their own repositories, not here: the [models](https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece) and the [labels](https://huggingface.co/datasets/JuicyKaraageNo1/kenbunshoku-onepiece-labels) on Hugging Face. No card
+catalog, bank, weights and labels live in their own repositories, not here: the [models](https://huggingface.co/ryangdev/kenbunshoku-onepiece) and the [labels](https://huggingface.co/datasets/ryangdev/kenbunshoku-onepiece-labels) on Hugging Face. No card
 art is included there either.
 
 **What was done.**

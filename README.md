@@ -143,8 +143,8 @@ here. If you have built something with TabletopCV, open an issue and it will be 
   for Riftbound gameplay video, powered by TabletopCV's browser runtime.
 - **[Kenbunshoku](https://github.com/ryangswe/kenbunshoku)** — browser extension for One Piece
   Card Game videos, built on the browser runtime. Its catalog, bank, weights and labels are on
-  Hugging Face ([models](https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece),
-  [labels](https://huggingface.co/datasets/JuicyKaraageNo1/kenbunshoku-onepiece-labels)).
+  Hugging Face ([models](https://huggingface.co/ryangdev/kenbunshoku-onepiece),
+  [labels](https://huggingface.co/datasets/ryangdev/kenbunshoku-onepiece-labels)).
 
 ## How this was built
 

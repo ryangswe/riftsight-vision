@@ -395,7 +395,7 @@ def test_the_pages_steps_write_the_toy_game_and_build_the_site_with_the_game_pic
     site = BROWSER / "dist" / "pages"
     page = (site / "index.html").read_text(encoding="utf-8")
     assert '<meta name="cardvision-games" content="' in page and 'name="cardvision-release"' not in page
-    assert "https://huggingface.co/JuicyKaraageNo1/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/" in page
+    assert "https://huggingface.co/ryangdev/kenbunshoku-onepiece/resolve/5526f531863381745780f4377f1cae767077ca77/" in page
     assert not (site / "score.html").exists()
     assert (site / "games" / "toy" / "release" / "release.json").is_file() and (site / "games" / "toy" / "table.png").is_file()
     assert len(list((site / "games" / "toy" / "images").glob("*.png"))) == 20
