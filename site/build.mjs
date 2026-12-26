@@ -298,8 +298,8 @@ export async function buildSite({ toy, media = null, out = join(siteRoot, "dist"
     fontNotices.push(`${"-".repeat(78)}\n${font.label}\nPackage: ${font.pkg}\n\n${licenseText}\n`);
   }
 
-  // 2. Copy showcase landing page (/), shared brand.css, favicon.svg, og-image.png, and notices.txt.
-  for (const name of ["brand.css", "site.css", "site.js"]) {
+  // 2. Copy showcase landing page (/), shared brand.css, theme-init.js, favicon.svg, og-image.png, and notices.txt.
+  for (const name of ["brand.css", "site.css", "site.js", "theme-init.js"]) {
     copyFileSync(join(publicDir, name), join(out, name));
   }
   let indexHtml = readFileSync(join(publicDir, "index.html"), "utf-8");

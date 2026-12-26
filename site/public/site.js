@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // TabletopCV landing page interactions:
-//  1. Interactive tabletop hero stage (both deploy-time real frames from /media/manifest.json
+//  1. Color-scheme toggle (system default + explicit light/dark override synced across tabs).
+//  2. Interactive tabletop hero stage (both deploy-time real frames from /media/manifest.json
 //     and open-source placeholder fallback, plus optional 0:54 reel toggle).
-//  2. Accessible tabs (selection follows focus, arrow/Home/End fallback where focusgroup is
+//  3. Opt-in community showcase rendering (populated once authors opt in).
+//  4. Accessible tabs (selection follows focus, arrow/Home/End fallback where focusgroup is
 //     unsupported, and beforematch sync for hidden="until-found").
-//  3. Copy buttons via Invoker Commands (`command="--copy"`) with click fallback & VoiceOver repeat.
+//  5. Copy buttons via Invoker Commands (`command="--copy"`) with click fallback & VoiceOver repeat.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SAFE_MEDIA_PATH = /^\/media\/[A-Za-z0-9._/-]+$/;
+const THEME_STORE = "color-scheme";
+
+// Opt-in community projects built on TabletopCV.
+// Add one entry after receiving explicit permission from the author:
+// { name: "Project", game: "Game", blurb: "One-line summary", url: "https://...", author: "@handle" }
+const COMMUNITY_PROJECTS = [];
 
 const FALLBACK_GAMES = {
   riftbound: {
@@ -554,6 +562,105 @@ function initCopyButtons() {
   }
 }
 
+function readStoredScheme() {
+  try {
+    const val = localStorage.getItem(THEME_STORE);
+    return val === "dark" || val === "light" ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function applyColorScheme(stored) {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (stored === "dark" || stored === "light") {
+    if (meta) meta.setAttribute("content", stored);
+    document.documentElement.dataset.theme = stored;
+  } else {
+    if (meta) meta.setAttribute("content", "light dark");
+    delete document.documentElement.dataset.theme;
+  }
+}
+
+function initThemeToggle() {
+  const button = document.getElementById("theme-toggle");
+  const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+  let activeOverride = readStoredScheme();
+  applyColorScheme(activeOverride);
+
+  if (button) {
+    button.addEventListener("click", () => {
+      const system = systemDark.matches ? "dark" : "light";
+      const rendered = activeOverride ?? system;
+      const target = rendered === "dark" ? "light" : "dark";
+      if (target === system) {
+        activeOverride = null;
+        try {
+          localStorage.removeItem(THEME_STORE);
+        } catch {
+          // Storage blocked; keep in-memory reset.
+        }
+      } else {
+        activeOverride = target;
+        try {
+          localStorage.setItem(THEME_STORE, target);
+        } catch {
+          // Storage blocked; still apply theme for current session.
+        }
+      }
+      applyColorScheme(activeOverride);
+    });
+  }
+
+  window.addEventListener("storage", (event) => {
+    if (event.key !== THEME_STORE) return;
+    activeOverride = readStoredScheme();
+    applyColorScheme(activeOverride);
+  });
+}
+
+function initCommunityShowcase() {
+  const row = document.getElementById("community-projects-row");
+  const list = document.getElementById("community-projects");
+  if (!row || !list || COMMUNITY_PROJECTS.length === 0) return;
+
+  list.replaceChildren();
+  for (const project of COMMUNITY_PROJECTS) {
+    if (!project || typeof project.name !== "string" || typeof project.url !== "string") continue;
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(project.url);
+    } catch {
+      continue;
+    }
+    if (parsedUrl.protocol !== "https:") continue;
+
+    const li = document.createElement("li");
+    const link = document.createElement("a");
+    link.href = parsedUrl.href;
+    link.rel = "noopener noreferrer";
+    link.textContent = project.name;
+    li.append(link);
+
+    if (typeof project.game === "string" && project.game.trim()) {
+      const tag = document.createElement("span");
+      tag.className = "built-tag";
+      tag.textContent = `(${project.game.trim()})`;
+      li.append(tag);
+    }
+    if (typeof project.blurb === "string" && project.blurb.trim()) {
+      const desc = document.createElement("span");
+      const by = typeof project.author === "string" && project.author.trim() ? ` · by ${project.author.trim()}` : "";
+      desc.textContent = `${project.blurb.trim()}${by}`;
+      li.append(desc);
+    }
+    list.append(li);
+  }
+  if (list.childElementCount > 0) row.hidden = false;
+}
+
+initThemeToggle();
+initCommunityShowcase();
 void initHeroStage();
 initPathTabs();
 initCopyButtons();

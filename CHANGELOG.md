@@ -11,6 +11,9 @@ break the public surface; this file names each break and how to migrate.
 
 ### Added
 
+- **Site polish, adaptive dark mode, and opt-in community showcase scaffolding (`site/`):**
+  - Alternated subtle Holo Violet + Rose radial washes and solid raised surfaces across `/` sections, removed the divider line directly under the hero stage, top-aligned proof ledger rows without row underlines, switched the site contact address to the support address, and added a data-driven opt-in community projects slot (`COMMUNITY_PROJECTS`) with a quiet invite line.
+  - Added CSP-safe light/dark mode (`color-scheme: light dark`, synchronous `/theme-init.js`, and header Sun/Moon toggle synced via `localStorage` and cross-tab `storage` events with zero inline `<script>` tags).
 - **TabletopCV brand system (Holo Violet + Rose), `og-image.png`, self-hosted variable fonts, and `--media` deploy pipeline (`site/`, `.github/banner.svg`, `browser/demo/`, `labeler/`):**
   - Replaced legacy `.github/banner.svg` with TabletopCV's Apache-2.0 vector banner in the brand palette (`#F7F4FA` Warm Paper, `#0E0D14` dark stage, `#C4B5FD` Lock Violet, `#FF6B9D` Hold Rose, `#5CE1E6` Rotated Cyan) and documented shared tokens in `site/tokens.json` and `site/public/brand.css`.
   - Bundled self-hosted Latin variable `.woff2` fonts (`Bricolage Grotesque`, `Inter`, `Martian Mono`) at build time into `site/dist/fonts/` with SIL OFL 1.1 notices in `site/dist/notices.txt`, plus build-time `site/dist/favicon.svg` and `1200×630` `site/dist/og-image.png` rendered via `@resvg/resvg-wasm` (zero binary assets committed to git).
